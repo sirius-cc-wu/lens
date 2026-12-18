@@ -10,7 +10,6 @@ use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, CONTRO
 #[allow(dead_code)] // Scaffolding: consumed in Slice 3
 pub(crate) const MAX_SOURCE_SIZE: u64 = 2 * 1024 * 1024;
 
-#[allow(dead_code)] // Scaffolding: consumed in Slice 2
 const ROUTE_SEGMENT_ENCODE_SET: &AsciiSet = &CONTROLS
     .add(b' ')
     .add(b'"')
@@ -51,35 +50,6 @@ pub(crate) enum SourceResolution {
     NotFoundOrUnauthorized,
 }
 
-const VSCODE_PATH_ENCODE_SET: &AsciiSet = &CONTROLS
-    .add(b' ')
-    .add(b'!')
-    .add(b'"')
-    .add(b'#')
-    .add(b'$')
-    .add(b'%')
-    .add(b'&')
-    .add(b'\'')
-    .add(b'(')
-    .add(b')')
-    .add(b'*')
-    .add(b'+')
-    .add(b',')
-    .add(b';')
-    .add(b'<')
-    .add(b'=')
-    .add(b'>')
-    .add(b'?')
-    .add(b'@')
-    .add(b'[')
-    .add(b'\\')
-    .add(b']')
-    .add(b'^')
-    .add(b'`')
-    .add(b'{')
-    .add(b'|')
-    .add(b'}');
-
 pub(crate) struct SourceLinkResolver {
     document_root: PathBuf,
 }
@@ -88,11 +58,6 @@ impl SourceLinkResolver {
     pub(crate) fn new(document_root: PathBuf) -> Self {
         debug_assert!(document_root.is_absolute());
         Self { document_root }
-    }
-
-    pub(crate) fn resolve(&self, current_document: &Path, destination: &str) -> Option<String> {
-        let (_, canonical_target) = self.resolve_relative_path(current_document, destination)?;
-        vscode_url(&canonical_target)
     }
 
     pub(crate) fn resolve_relative_path(
@@ -212,7 +177,6 @@ impl SourceLinkResolver {
     }
 }
 
-#[allow(dead_code)] // Scaffolding: consumed in Slice 2
 pub(crate) fn encode_route_path(relative_path: &str) -> String {
     relative_path
         .split('/')
@@ -377,39 +341,13 @@ fn has_uri_scheme(destination: &str) -> bool {
         })
 }
 
-fn vscode_url(path: &Path) -> Option<String> {
-    let mut normalized = path.to_str()?.replace('\\', "/");
-    if let Some(verbatim) = normalized.strip_prefix("//?/") {
-        normalized = verbatim
-            .strip_prefix("UNC/")
-            .map_or_else(|| verbatim.to_owned(), |unc| format!("//{unc}"));
-    }
-    let normalized = normalized.strip_prefix('/').unwrap_or(&normalized);
-    if has_ambiguous_vscode_position_suffix(normalized) {
-        return None;
-    }
-    Some(format!(
-        "vscode://file/{}",
-        utf8_percent_encode(normalized, VSCODE_PATH_ENCODE_SET)
-    ))
-}
-
-fn has_ambiguous_vscode_position_suffix(path: &str) -> bool {
-    path.rsplit_once(':').is_some_and(|(_, suffix)| {
-        !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
-    })
-}
-
 #[cfg(test)]
 mod tests {
-    use std::{
-        fs,
-        path::{Path, PathBuf},
-    };
+    use std::{fs, path::PathBuf};
 
     use super::{
-        encode_route_path, normalize_relative_link, read_bounded_utf8_file, vscode_url,
-        AuthorizedSourceFile, SourceLinkResolver, SourceResolution, MAX_SOURCE_SIZE,
+        encode_route_path, normalize_relative_link, read_bounded_utf8_file, AuthorizedSourceFile,
+        SourceLinkResolver, SourceResolution, MAX_SOURCE_SIZE,
     };
 
     struct Fixture {
@@ -461,51 +399,46 @@ mod tests {
     }
 
     #[test]
-    fn source_link_inside_root_then_emits_vscode_file_url() {
+    fn source_link_inside_root_then_resolves_relative_identifier() {
         // Arrange
         let fixture = Fixture::new("inside-root");
         fixture.write("src/lib.rs");
         let resolver = fixture.resolver();
-        #[cfg(not(windows))]
         let canonical_source =
             fs::canonicalize(fixture.root.join("src/lib.rs")).expect("source should canonicalize");
 
         // Act
-        let resolved = resolver.resolve(&fixture.document(), "../src/lib.rs");
+        let resolved = resolver.resolve_relative_path(&fixture.document(), "../src/lib.rs");
 
         // Assert
-        let resolved = resolved.expect("qualifying source should resolve");
-        assert!(resolved.starts_with("vscode://file/"));
-        assert!(resolved.ends_with("/src/lib.rs"));
-        #[cfg(not(windows))]
-        assert_eq!(
-            resolved,
-            format!("vscode://file{}", canonical_source.display())
-        );
+        assert_eq!(resolved, Some(("src/lib.rs".to_owned(), canonical_source)));
     }
 
     #[test]
-    fn source_link_with_spaces_then_percent_encodes_canonical_path() {
+    fn source_link_with_spaces_then_percent_encodes_route_path() {
         // Arrange
         let fixture = Fixture::new("encoded-path");
         fixture.write("src/source file-測試.rs");
         let resolver = fixture.resolver();
 
         // Act
-        let resolved = resolver
-            .resolve(
+        let (relative_id, _) = resolver
+            .resolve_relative_path(
                 &fixture.document(),
                 "../src/source%20file-%E6%B8%AC%E8%A9%A6.rs",
             )
             .expect("qualifying source should resolve");
 
         // Assert
-        assert!(resolved.ends_with("/src/source%20file-%E6%B8%AC%E8%A9%A6.rs"));
+        assert_eq!(
+            encode_route_path(&relative_id),
+            "src/source%20file-%E6%B8%AC%E8%A9%A6.rs"
+        );
     }
 
     #[cfg(unix)]
     #[test]
-    fn source_file_with_numeric_colon_suffix_then_omits_vscode_url() {
+    fn source_file_with_colon_suffix_then_resolves_relative_path() {
         // Arrange
         let fixture = Fixture::new("numeric-colon-suffix");
         fixture.write("src/report:33");
@@ -514,18 +447,29 @@ mod tests {
         let resolver = fixture.resolver();
 
         // Act
-        let line_ambiguous = resolver.resolve(&fixture.document(), "../src/report:33");
-        let column_ambiguous = resolver.resolve(&fixture.document(), "../src/report:33:4");
-        let unambiguous = resolver.resolve(&fixture.document(), "../src/report:section");
+        let line_suffix = resolver.resolve_relative_path(&fixture.document(), "../src/report:33");
+        let column_suffix =
+            resolver.resolve_relative_path(&fixture.document(), "../src/report:33:4");
+        let text_suffix =
+            resolver.resolve_relative_path(&fixture.document(), "../src/report:section");
 
         // Assert
-        assert!(line_ambiguous.is_none());
-        assert!(column_ambiguous.is_none());
-        assert!(unambiguous.is_some());
+        assert_eq!(
+            line_suffix.as_ref().map(|(id, _)| id.as_str()),
+            Some("src/report:33")
+        );
+        assert_eq!(
+            column_suffix.as_ref().map(|(id, _)| id.as_str()),
+            Some("src/report:33:4")
+        );
+        assert_eq!(
+            text_suffix.as_ref().map(|(id, _)| id.as_str()),
+            Some("src/report:section")
+        );
     }
 
     #[test]
-    fn source_link_outside_root_then_omits_vscode_url() {
+    fn source_link_outside_root_then_returns_none() {
         // Arrange
         let fixture = Fixture::new("outside-root");
         fixture.write("src/inside.rs");
@@ -537,8 +481,9 @@ mod tests {
             .to_string_lossy();
 
         // Act
-        let inside = resolver.resolve(&fixture.document(), "../src/inside.rs");
-        let outside = resolver.resolve(&fixture.document(), &format!("../../{}", outside_name));
+        let inside = resolver.resolve_relative_path(&fixture.document(), "../src/inside.rs");
+        let outside =
+            resolver.resolve_relative_path(&fixture.document(), &format!("../../{}", outside_name));
 
         // Assert
         assert!(inside.is_some());
@@ -547,7 +492,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn source_link_through_symlink_then_omits_vscode_url() {
+    fn source_link_through_symlink_then_returns_none() {
         use std::os::unix::fs::symlink;
 
         // Arrange
@@ -561,9 +506,10 @@ mod tests {
         let resolver = fixture.resolver();
 
         // Act
-        let direct = resolver.resolve(&fixture.document(), "../src/real.rs");
-        let linked_file = resolver.resolve(&fixture.document(), "../src/linked.rs");
-        let linked_directory = resolver.resolve(&fixture.document(), "../linked-src/real.rs");
+        let direct = resolver.resolve_relative_path(&fixture.document(), "../src/real.rs");
+        let linked_file = resolver.resolve_relative_path(&fixture.document(), "../src/linked.rs");
+        let linked_directory =
+            resolver.resolve_relative_path(&fixture.document(), "../linked-src/real.rs");
 
         // Assert
         assert!(direct.is_some());
@@ -572,7 +518,7 @@ mod tests {
     }
 
     #[test]
-    fn source_link_beneath_hidden_directory_then_omits_vscode_url() {
+    fn source_link_beneath_hidden_directory_then_returns_none() {
         // Arrange
         let fixture = Fixture::new("hidden");
         fixture.write("src/visible.rs");
@@ -581,9 +527,10 @@ mod tests {
         let resolver = fixture.resolver();
 
         // Act
-        let visible = resolver.resolve(&fixture.document(), "../src/visible.rs");
-        let hidden_directory = resolver.resolve(&fixture.document(), "../.hidden/source.rs");
-        let hidden_file = resolver.resolve(&fixture.document(), "../src/.hidden.rs");
+        let visible = resolver.resolve_relative_path(&fixture.document(), "../src/visible.rs");
+        let hidden_directory =
+            resolver.resolve_relative_path(&fixture.document(), "../.hidden/source.rs");
+        let hidden_file = resolver.resolve_relative_path(&fixture.document(), "../src/.hidden.rs");
 
         // Assert
         assert!(visible.is_some());
@@ -592,16 +539,16 @@ mod tests {
     }
 
     #[test]
-    fn missing_or_directory_source_link_then_omits_vscode_url() {
+    fn missing_or_directory_source_link_then_returns_none() {
         // Arrange
         let fixture = Fixture::new("non-file");
         fixture.write("src/visible.rs");
         let resolver = fixture.resolver();
 
         // Act
-        let visible = resolver.resolve(&fixture.document(), "../src/visible.rs");
-        let missing = resolver.resolve(&fixture.document(), "../src/missing.rs");
-        let directory = resolver.resolve(&fixture.document(), "../src");
+        let visible = resolver.resolve_relative_path(&fixture.document(), "../src/visible.rs");
+        let missing = resolver.resolve_relative_path(&fixture.document(), "../src/missing.rs");
+        let directory = resolver.resolve_relative_path(&fixture.document(), "../src");
 
         // Assert
         assert!(visible.is_some());
@@ -610,16 +557,17 @@ mod tests {
     }
 
     #[test]
-    fn absolute_source_link_then_omits_vscode_url() {
+    fn absolute_source_link_then_returns_none() {
         // Arrange
         let fixture = Fixture::new("absolute");
         fixture.write("src/visible.rs");
         let resolver = fixture.resolver();
 
         // Act
-        let visible = resolver.resolve(&fixture.document(), "../src/visible.rs");
-        let absolute = resolver.resolve(&fixture.document(), "/etc/hosts");
-        let windows_absolute = resolver.resolve(&fixture.document(), r"C:\source\main.rs");
+        let visible = resolver.resolve_relative_path(&fixture.document(), "../src/visible.rs");
+        let absolute = resolver.resolve_relative_path(&fixture.document(), "/etc/hosts");
+        let windows_absolute =
+            resolver.resolve_relative_path(&fixture.document(), r"C:\source\main.rs");
 
         // Assert
         assert!(visible.is_some());
@@ -643,7 +591,7 @@ mod tests {
     }
 
     #[test]
-    fn invalidly_encoded_source_link_then_omits_vscode_url() {
+    fn invalidly_encoded_source_link_then_returns_none() {
         // Arrange
         let fixture = Fixture::new("invalid-encoding");
         fixture.write("src/visible.rs");
@@ -651,27 +599,12 @@ mod tests {
         let resolver = fixture.resolver();
 
         // Act
-        let visible = resolver.resolve(&fixture.document(), "../src/visible.rs");
-        let invalid = resolver.resolve(&fixture.document(), "../src/bad%ZZ.rs");
+        let visible = resolver.resolve_relative_path(&fixture.document(), "../src/visible.rs");
+        let invalid = resolver.resolve_relative_path(&fixture.document(), "../src/bad%ZZ.rs");
 
         // Assert
         assert!(visible.is_some());
         assert!(invalid.is_none());
-    }
-
-    #[test]
-    fn windows_path_then_uses_forward_separators_and_preserves_drive_letter() {
-        // Arrange
-        let path = Path::new(r"C:\Users\Ada Lovelace\專案\main.rs");
-
-        // Act
-        let url = vscode_url(path);
-
-        // Assert
-        assert_eq!(
-            url.as_deref(),
-            Some("vscode://file/C:/Users/Ada%20Lovelace/%E5%B0%88%E6%A1%88/main.rs")
-        );
     }
 
     #[test]

@@ -3,7 +3,7 @@ use std::{collections::BTreeSet, fmt::Write as _, path::Path};
 use pulldown_cmark::{html, CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
 use serde_yaml::{Mapping, Value};
 
-use crate::source_link::{normalize_relative_link, SourceLinkResolver};
+use crate::source_link::{encode_route_path, normalize_relative_link, SourceLinkResolver};
 
 #[derive(Clone, Debug)]
 pub struct Diagram {
@@ -51,7 +51,6 @@ pub fn render(
     let mut events = Vec::new();
     let mut diagrams = Vec::new();
     let mut intercepted_block: Option<InterceptedBlock> = None;
-    let mut source_link_stack = Vec::new();
     let mut image_depth: usize = 0;
 
     for event in parser {
@@ -132,11 +131,8 @@ pub fn render(
                 title,
                 id,
             }) => {
-                let resolved = if link_type == LinkType::Email {
-                    ResolvedLink {
-                        destination: dest_url.to_string(),
-                        opens_in_vscode: false,
-                    }
+                let resolved_destination = if link_type == LinkType::Email {
+                    dest_url.to_string()
                 } else {
                     resolve_link(
                         &dest_url,
@@ -146,20 +142,14 @@ pub fn render(
                         source_links,
                     )
                 };
-                source_link_stack.push(resolved.opens_in_vscode);
                 events.push(Event::Start(Tag::Link {
                     link_type,
-                    dest_url: resolved.destination.into(),
+                    dest_url: resolved_destination.into(),
                     title,
                     id,
                 }));
             }
             Event::End(TagEnd::Link) => {
-                if source_link_stack.pop().unwrap_or(false) {
-                    events.push(Event::Html(
-                        r#"<span class="source-link-indicator"> (opens in VS Code)</span>"#.into(),
-                    ));
-                }
                 events.push(Event::End(TagEnd::Link));
             }
             Event::Start(Tag::Table(alignments)) => {
@@ -397,73 +387,65 @@ fn math_block_placeholder(source: &str) -> String {
     )
 }
 
-struct ResolvedLink {
-    destination: String,
-    opens_in_vscode: bool,
-}
-
-enum SourceLocation {
-    File,
-    Line(u32),
-}
-
 fn resolve_link(
     destination: &str,
     current_document: &str,
     current_document_path: &Path,
     known_documents: &BTreeSet<String>,
     source_links: &SourceLinkResolver,
-) -> ResolvedLink {
+) -> String {
     let (path, suffix) = split_link_suffix(destination);
     if path.is_empty() {
-        return ResolvedLink {
-            destination: destination.to_owned(),
-            opens_in_vscode: false,
-        };
+        return destination.to_owned();
     }
 
     if let Some(candidate) = normalize_relative_link(current_document, path) {
         if known_documents.contains(&candidate) {
-            return ResolvedLink {
-                destination: format!("/documents/{candidate}{suffix}"),
-                opens_in_vscode: false,
-            };
+            return format!("/documents/{}{suffix}", encode_route_path(&candidate));
         }
     }
 
-    let Some(source_location) = source_location(suffix) else {
-        return ResolvedLink {
-            destination: destination.to_owned(),
-            opens_in_vscode: false,
-        };
+    let Some((relative_id, canonical_path)) =
+        source_links.resolve_relative_path(current_document_path, path)
+    else {
+        return destination.to_owned();
     };
 
-    match source_links.resolve(current_document_path, path) {
-        Some(destination) => ResolvedLink {
-            destination: match source_location {
-                SourceLocation::File => destination,
-                SourceLocation::Line(line) => format!("{destination}:{line}:1"),
-            },
-            opens_in_vscode: true,
-        },
-        None => ResolvedLink {
-            destination: destination.to_owned(),
-            opens_in_vscode: false,
-        },
+    if crate::target::document_kind(&canonical_path).is_some() {
+        return format!("/documents/{}{suffix}", encode_route_path(&relative_id));
     }
+
+    if is_valid_source_suffix(suffix) {
+        return format!("/source/{}{suffix}", encode_route_path(&relative_id));
+    }
+
+    destination.to_owned()
 }
 
-fn source_location(suffix: &str) -> Option<SourceLocation> {
+fn is_valid_source_suffix(suffix: &str) -> bool {
     if suffix.is_empty() {
-        return Some(SourceLocation::File);
+        return true;
     }
+    let Some(fragment) = suffix.strip_prefix("#L") else {
+        return false;
+    };
+    if let Some((start, end)) = fragment.split_once("-L") {
+        let Some(start) = parse_positive_line_number(start) else {
+            return false;
+        };
+        let Some(end) = parse_positive_line_number(end) else {
+            return false;
+        };
+        return start <= end;
+    }
+    parse_positive_line_number(fragment).is_some()
+}
 
-    suffix
-        .strip_prefix("#L")?
-        .parse::<u32>()
-        .ok()
-        .filter(|line| *line > 0)
-        .map(SourceLocation::Line)
+fn parse_positive_line_number(value: &str) -> Option<u32> {
+    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    value.parse::<u32>().ok().filter(|line| *line >= 1)
 }
 
 fn split_link_suffix(destination: &str) -> (&str, &str) {
@@ -600,7 +582,53 @@ mod tests {
     }
 
     #[test]
-    fn source_link_with_line_fragment_then_opens_vscode_at_that_line() {
+    fn relative_source_link_then_rewrites_to_source_route_without_vscode_indicator() {
+        // Arrange
+        let root = temporary_source_link_root("relative-source");
+        let document_path = root.join("docs/design.md");
+        let source_path = root.join("src/lib.rs");
+        let spaced_path = root.join("src/example file.rs");
+        let colon_path = root.join("report:section");
+        fs::create_dir_all(source_path.parent().expect("source should have a parent"))
+            .expect("source directory should be created");
+        fs::create_dir_all(
+            document_path
+                .parent()
+                .expect("document should have a parent"),
+        )
+        .expect("document directory should be created");
+        fs::write(&document_path, "# Design").expect("document should be created");
+        fs::write(&source_path, "source").expect("source should be created");
+        fs::write(&spaced_path, "spaced").expect("spaced source should be created");
+        fs::write(&colon_path, "colon").expect("colon source should be created");
+        let document_path = fs::canonicalize(document_path).expect("document should canonicalize");
+        let source_links =
+            SourceLinkResolver::new(fs::canonicalize(&root).expect("root should canonicalize"));
+
+        // Act
+        let document = render(
+            "[Source](../src/lib.rs) [Spaced](../src/example%20file.rs) [Report](../report:section)",
+            0,
+            "docs/design.md",
+            &document_path,
+            &BTreeSet::from(["docs/design.md".to_owned()]),
+            &source_links,
+        );
+
+        // Assert
+        assert!(document.html.contains(r#"href="/source/src/lib.rs""#));
+        assert!(document
+            .html
+            .contains(r#"href="/source/src/example%20file.rs""#));
+        assert!(document.html.contains(r#"href="/source/report%3Asection""#));
+        assert!(!document.html.contains("vscode://"));
+        assert!(!document.html.contains("source-link-indicator"));
+        assert!(!document.html.contains("(opens in VS Code)"));
+        fs::remove_dir_all(root).expect("source-link fixture should be removable");
+    }
+
+    #[test]
+    fn source_link_with_line_and_range_fragments_then_preserves_fragment_on_source_route() {
         // Arrange
         let root = temporary_source_link_root("suffix");
         let document_path = root.join("docs/design.md");
@@ -621,7 +649,7 @@ mod tests {
 
         // Act
         let document = render(
-            "[Source](../src/lib.rs#L10)",
+            "[Line](../src/lib.rs#L10) [Range](../src/lib.rs#L10-L20)",
             0,
             "docs/design.md",
             &document_path,
@@ -630,17 +658,17 @@ mod tests {
         );
 
         // Assert
-        assert!(document.html.contains("href=\"vscode://file/"));
-        assert!(document.html.contains("/src/lib.rs:10:1\""));
+        assert!(document.html.contains(r#"href="/source/src/lib.rs#L10""#));
         assert!(document
             .html
-            .contains(r#"<span class="source-link-indicator"> (opens in VS Code)</span>"#));
-        assert!(!document.html.contains("#L10"));
+            .contains(r#"href="/source/src/lib.rs#L10-L20""#));
+        assert!(!document.html.contains("vscode://"));
+        assert!(!document.html.contains("source-link-indicator"));
         fs::remove_dir_all(root).expect("source-link fixture should be removable");
     }
 
     #[test]
-    fn source_link_with_invalid_line_fragment_then_preserves_authored_destination() {
+    fn source_link_with_invalid_line_or_inverted_range_then_preserves_authored_destination() {
         // Arrange
         let root = temporary_source_link_root("invalid-line");
         let document_path = root.join("docs/design.md");
@@ -661,7 +689,7 @@ mod tests {
 
         // Act
         let document = render(
-            "[Zero](../src/lib.rs#L0) [Malformed](../src/lib.rs#Lx)",
+            "[Zero](../src/lib.rs#L0) [Malformed](../src/lib.rs#Lx) [Inverted](../src/lib.rs#L60-L42) [Query](../src/lib.rs?raw=1)",
             0,
             "docs/design.md",
             &document_path,
@@ -672,6 +700,84 @@ mod tests {
         // Assert
         assert!(document.html.contains("href=\"../src/lib.rs#L0\""));
         assert!(document.html.contains("href=\"../src/lib.rs#Lx\""));
+        assert!(document.html.contains("href=\"../src/lib.rs#L60-L42\""));
+        assert!(document.html.contains("href=\"../src/lib.rs?raw=1\""));
+        assert!(!document.html.contains("source-link-indicator"));
+        fs::remove_dir_all(root).expect("source-link fixture should be removable");
+    }
+
+    #[test]
+    fn known_markdown_document_then_retains_documents_route_precedence() {
+        // Arrange
+        let root = temporary_source_link_root("known-doc-precedence");
+        let document_path = root.join("guides/intro.md");
+        let readme_path = root.join("README.md");
+        fs::create_dir_all(
+            document_path
+                .parent()
+                .expect("document should have a parent"),
+        )
+        .expect("document directory should be created");
+        fs::write(&document_path, "# Intro").expect("document should be created");
+        fs::write(&readme_path, "# Readme").expect("readme should be created");
+        let document_path = fs::canonicalize(document_path).expect("document should canonicalize");
+        let source_links =
+            SourceLinkResolver::new(fs::canonicalize(&root).expect("root should canonicalize"));
+
+        // Act
+        let document = render(
+            "[Read the overview](../README.md#install)",
+            0,
+            "guides/intro.md",
+            &document_path,
+            &BTreeSet::from(["README.md".to_owned(), "guides/intro.md".to_owned()]),
+            &source_links,
+        );
+
+        // Assert
+        assert!(document
+            .html
+            .contains(r#"href="/documents/README.md#install""#));
+        assert!(!document.html.contains("/source/"));
+        fs::remove_dir_all(root).expect("source-link fixture should be removable");
+    }
+
+    #[test]
+    fn newly_created_markdown_and_plantuml_files_then_rewrite_to_documents_route() {
+        // Arrange
+        let root = temporary_source_link_root("newly-created-docs");
+        let document_path = root.join("docs/design.md");
+        let new_md_path = root.join("docs/requirements/host-selection.md");
+        let new_puml_path = root.join("diagrams/new flow.puml");
+        fs::create_dir_all(new_md_path.parent().expect("new md parent"))
+            .expect("requirements directory should be created");
+        fs::create_dir_all(new_puml_path.parent().expect("new puml parent"))
+            .expect("diagrams directory should be created");
+        fs::write(&document_path, "# Design").expect("document should be created");
+        fs::write(&new_md_path, "# Host Selection").expect("new md should be created");
+        fs::write(&new_puml_path, "@startuml\n@enduml").expect("new puml should be created");
+        let document_path = fs::canonicalize(document_path).expect("document should canonicalize");
+        let source_links =
+            SourceLinkResolver::new(fs::canonicalize(&root).expect("root should canonicalize"));
+
+        // Act
+        let document = render(
+            "[Host](requirements/host-selection.md#overview) [Flow](../diagrams/new%20flow.puml?view=1)",
+            0,
+            "docs/design.md",
+            &document_path,
+            &BTreeSet::from(["docs/design.md".to_owned()]),
+            &source_links,
+        );
+
+        // Assert
+        assert!(document
+            .html
+            .contains(r#"href="/documents/docs/requirements/host-selection.md#overview""#));
+        assert!(document
+            .html
+            .contains(r#"href="/documents/diagrams/new%20flow.puml?view=1""#));
+        assert!(!document.html.contains("/source/"));
         assert!(!document.html.contains("source-link-indicator"));
         fs::remove_dir_all(root).expect("source-link fixture should be removable");
     }

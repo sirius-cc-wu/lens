@@ -321,8 +321,12 @@ mod tests {
             .documents
             .read()
             .expect("viewer documents lock should not be poisoned");
-        assert!(documents[0].rendered.html.contains("href=\"vscode://file/"));
-        assert!(documents[0].rendered.html.contains("/src/lib.rs\""));
+        assert!(documents[0]
+            .rendered
+            .html
+            .contains(r#"href="/source/src/lib.rs""#));
+        assert!(!documents[0].rendered.html.contains("vscode://"));
+        assert!(!documents[0].rendered.html.contains("source-link-indicator"));
         drop(documents);
         fs::remove_dir_all(root).expect("test fixture should be removable");
     }
