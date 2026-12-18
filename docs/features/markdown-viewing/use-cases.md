@@ -16,10 +16,9 @@ Status: implemented and refined through C9
 
 | Actor | Goal |
 |---|---|
-| Developer or technical writer | Read repository documentation and move from an implementation reference to its source file in VS Code. |
+| Developer or technical writer | Read repository documentation and inspect referenced repository files directly in the Lens browser viewer. |
 | PlantUML server | Converts PlantUML source into an image at the server destination fixed when a viewing session starts. |
-| Operating system browser | Displays the local Lens view and hands a selected `vscode:` URL to the operating system. |
-| Visual Studio Code | Opens a validated local file after the operating system invokes its registered URL handler. |
+| Operating system browser | Displays the local Lens view, rendered Markdown/PlantUML documents, and in-browser source views. |
 
 ## Use-Case List
 
@@ -40,9 +39,9 @@ specifying the entire product. E2 adds the document-root and navigation detail
 for `UC-02` through `UC-04`; ADR-004 deferred `UC-06` from V1, and D5 refines
 it as a post-V1 editor handoff. PR 16 added client-side Mermaid diagram
 rendering, and `UC-11` specifies viewing rendered Mermaid diagrams in a
-standalone scalable SVG page. ADR-025 and `UC-12` supersede the editor-only
-handoff of `UC-06` to render qualifying source files directly in the browser
-with optional VS Code handoff.
+standalone scalable SVG page. ADR-025 and `UC-12` supersede `UC-06` to render
+qualifying source files directly in the browser and remove all VS Code
+integration.
 
 ## UC-01: View a Markdown File with PlantUML Blocks
 
@@ -165,8 +164,12 @@ Special requirements:
   broader than the target.
 - `--scope target` preserves an explicit narrow session for privacy,
   compatibility, or reduced discovery work.
-- Repository discovery remains fixed when the session starts. Links and
-  browser requests cannot add documents to the document set.
+- On-demand admission within the fixed session root allows visible,
+  non-symlink `.md`, `.markdown`, and `.puml` files created after session
+  startup (up to 2 MB and 1,024 admitted documents per session) to be routed to
+  `/documents/...` and admitted via `GET /documents/*` without rescanning
+  arbitrary repository files or exposing hidden, symlinked, or out-of-root
+  paths.
 
 ## UC-10: View a Standalone PlantUML File
 
@@ -208,16 +211,19 @@ Main success scenario:
 
 Extensions:
 
-- 2a. If the link target is not a discovered Markdown document, Lens returns a
-  Lens-owned 404 guidance page. It does not resolve the requested URL into a
-  filesystem path.
+- `2a`. If the link target is not a known or newly authorized visible
+  `.md`/`.markdown`/`.puml` document inside the session root, Lens returns a
+  Lens-owned 404 guidance page. It never exposes hidden, symlinked,
+  out-of-root, or arbitrary non-document files under `/documents/...`.
 - 2b. External links and same-document fragment links retain their standard
   browser behavior.
 
 Special requirements:
 
-- Lens maps links only to the discovered document set. It must not use a link
-  URL as a filesystem path or an arbitrary renderer URL.
+- Document routes admit only discovered documents and authorized visible,
+  non-symlink `.md`/`.markdown`/`.puml` files inside the session root (`<= 2 MB`,
+  capped at 1,024 on-demand admissions). Link URLs must not expose arbitrary
+  filesystem paths or renderer URLs.
 
 ## UC-06: Open a Referenced Repository File in VS Code
 
@@ -357,15 +363,15 @@ Trigger: The user clicks the source-file link.
 
 Main success scenario:
 1. The browser requests `/source/{percent-encoded-path}?token={token}`.
-2. Lens validates that the path is within the document root, non-hidden, non-symlink, and a regular readable file.
-3. Lens verifies the file size is <= 2 MB and that content is valid UTF-8.
-4. Lens renders the source code page with line numbers, anchor targets (`#L{n}`), and an optional "Open in VS Code" action link.
-5. The browser displays the source code and scrolls to the specified line fragment if present.
+2. Lens validates the session token, rejects `.md`/`.markdown`/`.puml` extensions, and verifies that the path is inside the document root, non-hidden, non-symlink, and a regular readable file.
+3. Lens verifies the file size is <= 2 MB and that content is valid UTF-8 with no NUL bytes.
+4. Lens renders the source code page with line numbers and anchor targets (`#L{n}` / `#L{start}-L{end}`), with zero external editor links.
+5. The browser displays the source code and scrolls to and highlights the specified line or line range if present.
 
 Extensions:
-- 2a. If the path escapes the root, is hidden, or is a symlink, Lens returns the document unavailable page.
+- 2a. If the path targets a `.md`/`.markdown`/`.puml` file, escapes the root, is hidden, missing, unreadable, or is a symlink or directory, Lens returns HTTP 404 (`Document unavailable`).
 - 3a. If the file exceeds 2 MB, Lens displays an oversized file notice.
-- 3b. If the file is binary, Lens displays a binary file notice.
+- 3b. If the file is binary (`<= 2 MB`), Lens displays a binary file notice.
 
 ## Open Questions
 
@@ -377,7 +383,7 @@ Extensions:
 
 - [Source code in-browser rendering requirements](source-rendering-requirements.md) (`UC-12`)
 - [Source code in-browser rendering technical design](source-rendering-technical-design.md)
-- [Request source document operation contract](oc-07-request-source-document.md) (`OC-07`)
+- [Request source document operation contract](oc-07-request-source-document.md) (`OC-08`)
 - [Mermaid standalone SVG view requirements](mermaid-svg-requirements.md) (`UC-11`)
 - [Mermaid standalone SVG view technical design](mermaid-svg-technical-design.md)
 - [Client-side Mermaid diagram rendering specification](mermaid-rendering-spec.md)
