@@ -7,7 +7,6 @@ use std::{
 
 use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, CONTROLS};
 
-#[allow(dead_code)] // Scaffolding: consumed in Slice 3
 pub(crate) const MAX_SOURCE_SIZE: u64 = 2 * 1024 * 1024;
 
 const ROUTE_SEGMENT_ENCODE_SET: &AsciiSet = &CONTROLS
@@ -22,7 +21,6 @@ const ROUTE_SEGMENT_ENCODE_SET: &AsciiSet = &CONTROLS
     .add(b'>')
     .add(b'?');
 
-#[allow(dead_code)] // Scaffolding: consumed in Slice 3
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) struct AuthorizedSourceFile {
     pub(crate) relative_identifier: String,
@@ -33,7 +31,6 @@ pub(crate) struct AuthorizedSourceFile {
     pub(crate) revision: String,
 }
 
-#[allow(dead_code)] // Scaffolding: consumed in Slice 3
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum SourceResolution {
     Authorized(AuthorizedSourceFile),
@@ -74,7 +71,6 @@ impl SourceLinkResolver {
         self.resolve_validated_segments(relative_path)
     }
 
-    #[allow(dead_code)] // Scaffolding: consumed in Slice 3
     pub(crate) fn resolve_source_content(&self, relative_path: &str) -> SourceResolution {
         let Some((relative_identifier, canonical_path)) =
             self.resolve_authorized_path(relative_path)
@@ -122,7 +118,6 @@ impl SourceLinkResolver {
         }
     }
 
-    #[allow(dead_code)] // Scaffolding: consumed in Slice 3
     pub(crate) fn source_revision(&self, relative_path: &str) -> Option<String> {
         let (_, canonical_path) = self.resolve_authorized_path(relative_path)?;
         if crate::target::document_kind(&canonical_path).is_some() {
@@ -185,14 +180,12 @@ pub(crate) fn encode_route_path(relative_path: &str) -> String {
         .join("/")
 }
 
-#[allow(dead_code)] // Scaffolding: consumed in Slice 3
 enum BoundedRead {
     Ok { bytes: Vec<u8>, revision: String },
     TooLarge { byte_size: u64, revision: String },
     Unreadable,
 }
 
-#[allow(dead_code)] // Scaffolding: consumed in Slice 3
 fn read_bounded_bytes(path: &Path, max_bytes: u64) -> BoundedRead {
     let Some(file) = open_regular_file(path) else {
         return BoundedRead::Unreadable;
@@ -221,7 +214,6 @@ fn read_bounded_bytes(path: &Path, max_bytes: u64) -> BoundedRead {
     BoundedRead::Ok { bytes, revision }
 }
 
-#[allow(dead_code)] // Scaffolding: consumed in Slice 3
 pub(crate) fn read_bounded_utf8_file(path: &Path, max_bytes: u64) -> Option<String> {
     let BoundedRead::Ok { bytes, .. } = read_bounded_bytes(path, max_bytes) else {
         return None;
@@ -257,7 +249,6 @@ fn open_nonblocking_nofollow(path: &Path) -> std::io::Result<File> {
     OpenOptions::new().read(true).open(path)
 }
 
-#[allow(dead_code)] // Scaffolding: consumed in Slice 3
 fn revision_from_metadata(metadata: &fs::Metadata) -> String {
     let duration = metadata
         .modified()

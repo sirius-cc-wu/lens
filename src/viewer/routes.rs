@@ -12,17 +12,21 @@ use axum::{
 use super::{
     page::{
         app_script, app_stylesheet, content_security_policy, document_unavailable_page,
-        katex_script, katex_stylesheet, mermaid_script, page,
+        format_byte_size, katex_script, katex_stylesheet, mermaid_script, page, source_notice_page,
+        source_page,
     },
     rendering::request_diagram,
     state::ViewerState,
 };
+use crate::source_link::SourceResolution;
 
 pub(super) fn router(state: Arc<ViewerState>) -> Router {
     Router::new()
         .route("/", get(initial_document_view))
         .route("/documents/*document_id", get(document_view))
         .route("/revisions/*document_id", get(document_revision))
+        .route("/source/*source_path", get(source_view))
+        .route("/source-revisions/*source_path", get(source_revision))
         .route("/app.css", get(stylesheet))
         .route("/app.js", get(script))
         .route("/katex.css", get(katex_stylesheet_route))
@@ -67,16 +71,21 @@ async fn session_auth_middleware<B>(
 }
 
 async fn initial_document_view(State(state): State<Arc<ViewerState>>) -> Response {
-    rendered_document_response(&state, state.initial_document)
+    rendered_document_response(&state, state.initial_document).await
 }
 
 async fn document_view(
     State(state): State<Arc<ViewerState>>,
     Path(document_id): Path<String>,
 ) -> Response {
-    let document_id = document_id.trim_start_matches('/');
-    match state.known_documents.index(document_id) {
-        Some(known_document) => rendered_document_response(&state, known_document),
+    let state_clone = state.clone();
+    let resolved =
+        tokio::task::spawn_blocking(move || state_clone.resolve_or_admit_document(&document_id))
+            .await
+            .ok()
+            .flatten();
+    match resolved {
+        Some(known_document) => rendered_document_response(&state, known_document).await,
         None => not_found(State(state)).await.into_response(),
     }
 }
@@ -85,8 +94,7 @@ async fn document_revision(
     State(state): State<Arc<ViewerState>>,
     Path(document_id): Path<String>,
 ) -> Response {
-    let document_id = document_id.trim_start_matches('/');
-    match state.known_documents.index(document_id) {
+    match state.known_document_index(&document_id) {
         Some(document_id) => (
             [(header::CACHE_CONTROL, "no-store")],
             state
@@ -99,20 +107,86 @@ async fn document_revision(
     }
 }
 
-fn rendered_document_response(state: &ViewerState, document_id: usize) -> Response {
-    let documents = state
-        .documents
-        .read()
-        .expect("viewer documents lock should not be poisoned");
-    let document = &documents[document_id];
-    (
-        [(header::CONTENT_SECURITY_POLICY, content_security_policy())],
-        Html(page(
-            &document.identifier,
-            document.rendered.html.clone(),
-            Some((&document.identifier, document.revision)),
+async fn source_view(
+    State(state): State<Arc<ViewerState>>,
+    Path(source_path): Path<String>,
+) -> Response {
+    let state_clone = state.clone();
+    let resolution =
+        tokio::task::spawn_blocking(move || state_clone.resolve_source_content(&source_path))
+            .await
+            .unwrap_or(SourceResolution::NotFoundOrUnauthorized);
+    match resolution {
+        SourceResolution::Authorized(file) => html_csp_response(source_page(
+            &file.relative_identifier,
+            &file.content,
+            file.line_count,
+            file.byte_size,
+            &file.revision,
             &state.session_token,
         )),
+        SourceResolution::TooLarge {
+            relative_identifier,
+            byte_size,
+            max_allowed,
+            revision,
+        } => html_csp_response(source_notice_page(
+            &relative_identifier,
+            "File too large to display",
+            &format!(
+                "File size ({}) exceeds maximum supported view limit ({}).",
+                format_byte_size(byte_size),
+                format_byte_size(max_allowed),
+            ),
+            &revision,
+            &state.session_token,
+        )),
+        SourceResolution::Binary {
+            relative_identifier,
+            revision,
+        } => html_csp_response(source_notice_page(
+            &relative_identifier,
+            "Binary file",
+            "Binary file cannot be displayed as text.",
+            &revision,
+            &state.session_token,
+        )),
+        SourceResolution::NotFoundOrUnauthorized => not_found(State(state)).await.into_response(),
+    }
+}
+
+async fn source_revision(
+    State(state): State<Arc<ViewerState>>,
+    Path(source_path): Path<String>,
+) -> Response {
+    let state_clone = state.clone();
+    let revision = tokio::task::spawn_blocking(move || state_clone.source_revision(&source_path))
+        .await
+        .ok()
+        .flatten();
+    match revision {
+        Some(revision) => ([(header::CACHE_CONTROL, "no-store")], revision).into_response(),
+        None => not_found(State(state)).await.into_response(),
+    }
+}
+
+async fn rendered_document_response(state: &Arc<ViewerState>, document_id: usize) -> Response {
+    let Some((identifier, rendered_html, revision)) = state.rendered_document_snapshot(document_id)
+    else {
+        return not_found(State(state.clone())).await.into_response();
+    };
+    html_csp_response(page(
+        &identifier,
+        rendered_html,
+        Some((&identifier, revision)),
+        &state.session_token,
+    ))
+}
+
+fn html_csp_response(body: String) -> Response {
+    (
+        [(header::CONTENT_SECURITY_POLICY, content_security_policy())],
+        Html(body),
     )
         .into_response()
 }
@@ -164,14 +238,7 @@ async fn diagram(
     State(state): State<Arc<ViewerState>>,
     Path((document_id, diagram_id)): Path<(usize, usize)>,
 ) -> Response {
-    let diagram = state
-        .documents
-        .read()
-        .expect("viewer documents lock should not be poisoned")
-        .get(document_id)
-        .and_then(|document| document.rendered.diagrams.get(diagram_id))
-        .cloned();
-    let Some(diagram) = diagram else {
+    let Some(diagram) = state.diagram_source(document_id, diagram_id) else {
         return (StatusCode::NOT_FOUND, "Diagram not found").into_response();
     };
 
@@ -552,5 +619,344 @@ mod tests {
             axum::http::StatusCode::UNAUTHORIZED,
             "unauthenticated request to /katex.css should be rejected"
         );
+    }
+
+    struct SourceRouteFixture {
+        root: std::path::PathBuf,
+        app: axum::Router,
+    }
+
+    impl SourceRouteFixture {
+        fn new(name: &str) -> Self {
+            let root = std::env::temp_dir()
+                .join(format!("lens-routes-source-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(root.join("src")).expect("src dir should be creatable");
+            std::fs::create_dir_all(root.join("source")).expect("source dir should be creatable");
+            std::fs::create_dir_all(root.join("docs")).expect("docs dir should be creatable");
+            let readme = root.join("README.md");
+            let guide_in_source = root.join("source/guide.md");
+            std::fs::write(&readme, "# Root\n\n[Code](src/lib.rs#L1)\n")
+                .expect("readme should be writable");
+            std::fs::write(&guide_in_source, "# Guide under source dir\n")
+                .expect("source/guide.md should be writable");
+            let canonical_root = std::fs::canonicalize(&root).expect("root should canonicalize");
+            let documents = vec![
+                MarkdownDocument {
+                    identifier: "README.md".to_owned(),
+                    canonical_path: std::fs::canonicalize(&readme)
+                        .expect("readme should canonicalize"),
+                    source: "# Root\n\n[Code](src/lib.rs#L1)\n".to_owned(),
+                    kind: DocumentKind::Markdown,
+                },
+                MarkdownDocument {
+                    identifier: "source/guide.md".to_owned(),
+                    canonical_path: std::fs::canonicalize(&guide_in_source)
+                        .expect("source/guide.md should canonicalize"),
+                    source: "# Guide under source dir\n".to_owned(),
+                    kind: DocumentKind::Markdown,
+                },
+            ];
+            let app = router(viewer_state(
+                canonical_root,
+                documents,
+                0,
+                renderer_client().expect("test client should initialize"),
+                test_server(),
+                TEST_TOKEN.to_owned(),
+            ));
+            Self { root, app }
+        }
+    }
+
+    impl Drop for SourceRouteFixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[tokio::test]
+    async fn authenticated_request_to_valid_source_then_returns_html_with_lines_and_token() {
+        // Arrange
+        let fixture = SourceRouteFixture::new("valid-source");
+        std::fs::write(
+            fixture.root.join("src/lib.rs"),
+            "pub fn ok() -> bool {\n    true\n}\n",
+        )
+        .expect("source should be writable");
+        let request = authed_request("/source/src/lib.rs");
+
+        // Act
+        let response = fixture
+            .app
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("router should respond");
+
+        // Assert
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        assert!(response
+            .headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .is_some());
+        let body = response_body_string(response).await;
+        assert!(body.contains("data-source-path=\"src/lib.rs\""));
+        assert!(body.contains("data-source-revision="));
+        assert!(body.contains(&format!("data-session-token=\"{TEST_TOKEN}\"")));
+        assert!(body.contains(&format!(
+            "href=\"/?token={TEST_TOKEN}\">← Documentation</a>"
+        )));
+        assert!(body.contains("<tr id=\"L1\" class=\"source-line\">"));
+        assert!(body.contains("pub fn ok() -&gt; bool {"));
+    }
+
+    #[tokio::test]
+    async fn unauthenticated_request_to_source_then_returns_unauthorized() {
+        // Arrange
+        let fixture = SourceRouteFixture::new("unauth-source");
+        std::fs::write(fixture.root.join("src/lib.rs"), "fn main() {}")
+            .expect("source should be writable");
+
+        // Act & Assert
+        for path in ["/source/src/lib.rs", "/source-revisions/src/lib.rs"] {
+            let request = Request::builder()
+                .uri(path)
+                .body(Body::empty())
+                .expect("request should build");
+            let response = fixture
+                .app
+                .clone()
+                .oneshot(request)
+                .await
+                .expect("router should respond");
+            assert_eq!(response.status(), axum::http::StatusCode::UNAUTHORIZED);
+        }
+    }
+
+    #[tokio::test]
+    async fn request_to_unauthorized_source_or_markdown_document_then_returns_document_unavailable_page(
+    ) {
+        // Arrange
+        let fixture = SourceRouteFixture::new("unauth-targets");
+        std::fs::write(fixture.root.join(".env"), "SECRET=1").expect("hidden should be writable");
+        std::fs::write(fixture.root.join("src/lib.rs"), "fn main() {}")
+            .expect("source should be writable");
+
+        // Act & Assert
+        for path in [
+            "/source/../../etc/passwd",
+            "/source/.env",
+            "/source/src",
+            "/source/src/missing.rs",
+            "/source//src/lib.rs",
+            "/source/README.md",
+            "/source/source/guide.md",
+            "/source-revisions/README.md",
+            "/source-revisions/.env",
+        ] {
+            let response = fixture
+                .app
+                .clone()
+                .oneshot(authed_request(path))
+                .await
+                .expect("router should respond");
+            assert_eq!(
+                response.status(),
+                axum::http::StatusCode::NOT_FOUND,
+                "expected 404 for {path}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn request_to_binary_file_then_returns_binary_notice_with_refresh_attributes() {
+        // Arrange
+        let fixture = SourceRouteFixture::new("binary-notice");
+        std::fs::write(fixture.root.join("src/blob.bin"), b"\x00\xff\x00")
+            .expect("binary should be writable");
+
+        // Act
+        let response = fixture
+            .app
+            .clone()
+            .oneshot(authed_request("/source/src/blob.bin"))
+            .await
+            .expect("router should respond");
+
+        // Assert
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let body = response_body_string(response).await;
+        assert!(body.contains("Binary file cannot be displayed as text."));
+        assert!(body.contains("data-source-path=\"src/blob.bin\""));
+        assert!(body.contains("data-source-revision="));
+        assert!(body.contains(&format!(
+            "href=\"/?token={TEST_TOKEN}\">← Documentation</a>"
+        )));
+    }
+
+    #[tokio::test]
+    async fn request_to_oversized_file_then_returns_size_limit_notice_with_refresh_attributes() {
+        // Arrange
+        let fixture = SourceRouteFixture::new("oversized-notice");
+        std::fs::write(
+            fixture.root.join("src/huge.bin"),
+            vec![0u8; 10 * 1024 * 1024],
+        )
+        .expect("oversized file should be writable");
+
+        // Act
+        let response = fixture
+            .app
+            .clone()
+            .oneshot(authed_request("/source/src/huge.bin"))
+            .await
+            .expect("router should respond");
+
+        // Assert
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let body = response_body_string(response).await;
+        assert!(body.contains("File size (10.0 MB) exceeds maximum supported view limit (2.0 MB)."));
+        assert!(body.contains("data-source-path=\"src/huge.bin\""));
+        assert!(body.contains("data-source-revision="));
+        assert!(body.contains(&format!(
+            "href=\"/?token={TEST_TOKEN}\">← Documentation</a>"
+        )));
+    }
+
+    #[tokio::test]
+    async fn document_under_source_directory_then_uses_document_revision_without_collision() {
+        // Arrange
+        let fixture = SourceRouteFixture::new("source-dir-doc");
+
+        // Act
+        let doc_rev = fixture
+            .app
+            .clone()
+            .oneshot(authed_request("/revisions/source/guide.md"))
+            .await
+            .expect("router should respond");
+        let source_rev = fixture
+            .app
+            .clone()
+            .oneshot(authed_request("/source-revisions/source/guide.md"))
+            .await
+            .expect("router should respond");
+
+        // Assert
+        assert_eq!(doc_rev.status(), axum::http::StatusCode::OK);
+        assert_eq!(response_body_string(doc_rev).await, "0");
+        assert_eq!(source_rev.status(), axum::http::StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn newly_created_markdown_document_then_admits_on_view_and_keeps_revision_readonly_until_admitted(
+    ) {
+        // Arrange
+        let fixture = SourceRouteFixture::new("on-demand-admit");
+        std::fs::write(
+            fixture.root.join("docs/new.md"),
+            "# Newly created doc\n\nHello world.\n",
+        )
+        .expect("new markdown should be writable");
+
+        // Act
+        let rev_before = fixture
+            .app
+            .clone()
+            .oneshot(authed_request("/revisions/docs/new.md"))
+            .await
+            .expect("router should respond");
+        let view = fixture
+            .app
+            .clone()
+            .oneshot(authed_request("/documents/docs/new.md"))
+            .await
+            .expect("router should respond");
+        let rev_after = fixture
+            .app
+            .clone()
+            .oneshot(authed_request("/revisions/docs/new.md"))
+            .await
+            .expect("router should respond");
+
+        // Assert
+        assert_eq!(rev_before.status(), axum::http::StatusCode::NOT_FOUND);
+        assert_eq!(view.status(), axum::http::StatusCode::OK);
+        let body = response_body_string(view).await;
+        assert!(body.contains("Newly created doc"));
+        assert_eq!(rev_after.status(), axum::http::StatusCode::OK);
+        assert_eq!(response_body_string(rev_after).await, "0");
+    }
+
+    #[tokio::test]
+    async fn newly_created_hidden_or_oversized_markdown_document_then_returns_not_found() {
+        // Arrange
+        let fixture = SourceRouteFixture::new("on-demand-reject");
+        std::fs::write(fixture.root.join(".private.md"), "# Secret")
+            .expect("hidden markdown should be writable");
+        std::fs::write(
+            fixture.root.join("docs/huge.md"),
+            vec![b'a'; 3 * 1024 * 1024],
+        )
+        .expect("huge markdown should be writable");
+
+        // Act
+        let hidden = fixture
+            .app
+            .clone()
+            .oneshot(authed_request("/documents/.private.md"))
+            .await
+            .expect("router should respond");
+        let huge = fixture
+            .app
+            .clone()
+            .oneshot(authed_request("/documents/docs/huge.md"))
+            .await
+            .expect("router should respond");
+        let double_slash = fixture
+            .app
+            .clone()
+            .oneshot(authed_request("/documents//README.md"))
+            .await
+            .expect("router should respond");
+
+        // Assert
+        assert_eq!(hidden.status(), axum::http::StatusCode::NOT_FOUND);
+        assert_eq!(huge.status(), axum::http::StatusCode::NOT_FOUND);
+        assert_eq!(double_slash.status(), axum::http::StatusCode::NOT_FOUND);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn posix_colon_source_path_then_renders_for_raw_and_percent_encoded_requests() {
+        // Arrange
+        let fixture = SourceRouteFixture::new("posix-colon-route");
+        std::fs::write(fixture.root.join("report:section"), "section-body\n")
+            .expect("colon source file should be writable");
+
+        // Act
+        let raw_response = fixture
+            .app
+            .clone()
+            .oneshot(authed_request("/source/report:section"))
+            .await
+            .expect("router should respond");
+        let encoded_response = fixture
+            .app
+            .clone()
+            .oneshot(authed_request("/source/report%3Asection"))
+            .await
+            .expect("router should respond");
+
+        // Assert
+        assert_eq!(raw_response.status(), axum::http::StatusCode::OK);
+        assert_eq!(encoded_response.status(), axum::http::StatusCode::OK);
+        assert!(response_body_string(raw_response)
+            .await
+            .contains("section-body"));
+        assert!(response_body_string(encoded_response)
+            .await
+            .contains("section-body"));
     }
 }

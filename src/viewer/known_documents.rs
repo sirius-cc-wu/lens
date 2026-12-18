@@ -14,6 +14,10 @@ impl KnownDocuments {
     pub(super) fn index(&self, identifier: &str) -> Option<usize> {
         self.document_indices.get(identifier).copied()
     }
+
+    pub(super) fn insert(&mut self, identifier: String, index: usize) {
+        self.document_indices.insert(identifier, index);
+    }
 }
 
 #[cfg(test)]
@@ -45,5 +49,17 @@ mod tests {
 
         // Assert
         assert_eq!(document_index, None);
+    }
+
+    #[test]
+    fn inserted_identifier_then_returns_new_document_index() {
+        // Arrange
+        let mut known_documents = KnownDocuments::new([("README.md".to_owned(), 0)]);
+
+        // Act
+        known_documents.insert("docs/new.md".to_owned(), 1);
+
+        // Assert
+        assert_eq!(known_documents.index("docs/new.md"), Some(1));
     }
 }
