@@ -66,7 +66,7 @@ Extend [Lens](../../../README.md) to render qualifying repository source files n
 | Symbol | Signature / Contract | Purpose |
 |---|---|---|
 | `MAX_SOURCE_SIZE` | `pub(crate) const MAX_SOURCE_SIZE: u64 = 2 * 1024 * 1024;` | 2 MB cap shared by `/source/*` and document admission |
-| `AuthorizedSourceFile` | `relative_identifier`, `canonical_path`, `content`, `line_count`, `byte_size`, `revision` | Validated source payload |
+| `AuthorizedSourceFile` | `relative_identifier`, `content`, `line_count`, `byte_size`, `revision` | Validated source payload |
 | `SourceResolution` | `Authorized(AuthorizedSourceFile)` / `TooLarge { relative_identifier, byte_size, max_allowed, revision }` / `Binary { relative_identifier, revision }` / `NotFoundOrUnauthorized` | Distinct outcomes matching `OC-08` precedence with atomic `revision` |
 | `resolve_relative_path` | `(&self, current_document: &Path, destination: &str) -> Option<(String, PathBuf)>` | Resolves relative Markdown links under `document_root` |
 | `resolve_authorized_path` | `(&self, relative_path: &str) -> Option<(String, PathBuf)>` | Validates decoded route path (`canonical_path.strip_prefix(&self.document_root)` as canonical ID) |
