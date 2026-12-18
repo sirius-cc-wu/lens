@@ -208,11 +208,72 @@ if (documentView) {
   }, 500);
 }
 
+const sourceView = document.querySelector('[data-source-path][data-source-revision]');
+if (sourceView) {
+  const sourcePath = sourceView.dataset.sourcePath;
+  const sessionToken = sourceView.dataset.sessionToken;
+  const revision = sourceView.dataset.sourceRevision;
+  let reloading = false;
+  let inFlight = false;
+
+  window.setInterval(async () => {
+    if (reloading || inFlight) return;
+    inFlight = true;
+    try {
+      const tokenParam = sessionToken ? `?token=${encodeURIComponent(sessionToken)}` : '';
+      const response = await fetch(`/source-revisions/${encodeURIComponent(sourcePath)}${tokenParam}`, { cache: 'no-store' });
+      if (!response.ok) return;
+      const currentRevision = await response.text();
+      if (currentRevision !== revision && !reloading) {
+        reloading = true;
+        window.location.reload();
+      }
+    } catch {
+      return;
+    } finally {
+      inFlight = false;
+    }
+  }, 500);
+}
+
+function highlightSourceRange() {
+  for (const row of document.querySelectorAll('.source-table tr.source-line-targeted')) {
+    row.classList.remove('source-line-targeted');
+  }
+
+  const match = window.location.hash.match(/^#L(\d+)-L(\d+)$/);
+  if (!match) return;
+
+  const rows = document.querySelectorAll('.source-table tbody tr');
+  if (rows.length === 0) return;
+
+  const start = Number.parseInt(match[1], 10);
+  const end = Math.min(Number.parseInt(match[2], 10), rows.length);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 1 || start > end) {
+    return;
+  }
+
+  for (let line = start; line <= end; line += 1) {
+    const row = document.getElementById(`L${line}`);
+    if (row) {
+      row.classList.add('source-line-targeted');
+    }
+  }
+
+  const firstRow = document.getElementById(`L${start}`);
+  if (firstRow) {
+    firstRow.scrollIntoView({ block: 'center' });
+  }
+}
+
+highlightSourceRange();
+window.addEventListener('hashchange', highlightSourceRange);
+
 document.addEventListener('click', (event) => {
   const link = event.target.closest('a[href]');
   if (!link) return;
   const href = link.getAttribute('href');
-  if (!href || href.startsWith('#') || href.startsWith('javascript:') || href.startsWith('vscode:') || href.startsWith('mailto:') || href.startsWith('blob:')) {
+  if (!href || href.startsWith('#') || href.startsWith('javascript:') || href.startsWith('mailto:') || href.startsWith('blob:')) {
     return;
   }
   const documentView = document.querySelector('[data-session-token]');

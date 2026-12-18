@@ -6,8 +6,22 @@ main { width: min(920px, calc(100% - 2rem)); margin: 3rem auto 5rem; }
 .document-header h1 { margin: 0; color: #555147; font-family: system-ui, sans-serif; font-size: 1rem; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
 article h1 { font-size: clamp(2rem, 5vw, 3.5rem); line-height: 1.05; margin: 0 0 1.2rem; overflow-wrap: anywhere; }
 .eyebrow { flex: none; margin: 0; color: #8b3f21; font-family: system-ui, sans-serif; font-size: .75rem; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; }
+.eyebrow a { color: inherit; text-decoration: none; }
+.eyebrow a:hover { text-decoration: underline; }
 article > :first-child { margin-top: 0; }
-.source-link-indicator { font-family: system-ui, sans-serif; font-size: .8em; font-weight: 700; white-space: nowrap; }
+.source-header-row { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: baseline; justify-content: space-between; min-width: 0; flex: 1; }
+.source-meta { color: #5c5a54; font-family: system-ui, sans-serif; font-size: .85rem; white-space: nowrap; }
+.source-content { overflow-x: auto; border: 1px solid #b6b0a4; background: #fffdf8; }
+.source-table { width: 100%; border-collapse: collapse; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .875rem; line-height: 1.5; }
+.line-num { width: 1%; min-width: 3rem; padding: 0 12px; border-right: 1px solid #e0dbd1; color: #7a756b; text-align: right; user-select: none; vertical-align: top; }
+.line-num a { color: inherit; text-decoration: none; display: block; }
+.line-num a:hover { color: #8b3f21; text-decoration: underline; }
+.line-code { padding: 0 16px; white-space: pre; tab-size: 4; }
+.source-table tr:target, .source-table tr.source-line-targeted { background: #fff2c6; scroll-margin-top: 4rem; }
+.source-table tr:target .line-num, .source-table tr.source-line-targeted .line-num { background: #f8e19b; color: #5a2712; font-weight: 700; }
+.source-notice-body { padding: 1.25rem; border: 1px solid #b6b0a4; background: #fffdf8; font-family: system-ui, sans-serif; }
+.source-notice-body h2 { margin: 0 0 .5rem; font-size: 1.1rem; color: #1d2826; }
+.source-notice-body p { margin: 0; color: #555147; }
 pre { overflow: auto; padding: 1rem; background: #e5e0d7; }
 code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
 .markdown-table { margin: 1.5rem 0; overflow-x: auto; border: 1px solid #b6b0a4; background: #fffdf8; }

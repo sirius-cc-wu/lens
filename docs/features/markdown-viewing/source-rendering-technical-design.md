@@ -2,14 +2,14 @@
 
 ## Objective
 
-Extend [Lens](file:///home/ccwu/lens/README.md) to render qualifying repository source files natively in the browser viewer and **entirely remove** all VS Code URL generation, external scheme handling, and vestigial editor contracts, keeping Lens 100% self-contained and offline.
+Extend [Lens](../../../README.md) to render qualifying repository source files natively in the browser viewer, support bounded on-demand admission of newly created `.md`/`.markdown`/`.puml` documents within the session root, and **entirely remove** all VS Code URL generation, external scheme handling, and vestigial editor contracts.
 
 ## Tech Stack
 
 - **Language / Runtime:** Rust 1.75+ (2021 edition)
 - **HTTP / Loopback Server:** `axum` (v0.6.20)
-- **HTML Escaping & Markdown AST:** `pulldown-cmark` (v0.9.3)
-- **Styling:** Semantic HTML5 table with native CSS `:target` selectors and line gutters
+- **HTML Escaping & Markdown AST:** `pulldown-cmark` (v0.13.4)
+- **Styling:** Semantic HTML5 table with CSS `:target` / `.source-line-targeted` highlighting and line gutters
 - **Target OS:** Cross-platform (Linux, macOS, Windows)
 
 ## Architecture Overview
@@ -17,179 +17,110 @@ Extend [Lens](file:///home/ccwu/lens/README.md) to render qualifying repository 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │                            Markdown Document View                           │
-│  [Source Link](src/markdown.rs#L42)                                        │
-└──────────────────────────────────────┬──────────────────────────────────────┘
-                                       │ Rewritten to /source/...
-                                       ▼
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                       Axum Route: GET /source/*path                         │
-│  1. Session Auth (token == session_token)                                   │
-│  2. SourceLinkResolver::resolve_source_content(path)                        │
-│     - Rejects .. traversal, hidden parts, symlinks, directories             │
-│     - Validates canonical path starts with document_root                    │
-│  3. Content Boundary Checks                                                 │
-│     - Size <= 2 MB                                                          │
-│     - UTF-8 text encoding check                                             │
-└──────────────────────────────────────┬──────────────────────────────────────┘
-                                       │
-                                       ▼
+│  [Source Link](src/markdown.rs#L42)  /  [New Doc](docs/new.md)              │
+└──────────────────┬───────────────────────────────────┬──────────────────────┘
+                   │ /source/...                       │ /documents/...
+                   ▼                                   ▼
+┌──────────────────────────────────────┐  ┌───────────────────────────────────┐
+│ GET /source/*source_path             │  │ GET /documents/*document_id       │
+│ 1. Session Auth (HTTP 401)           │  │ 1. Session Auth (HTTP 401)        │
+│ 2. Non-doc + Path Containment (404)  │  │ 2. Lookup known_documents         │
+│ 3. Single-open FD: size<=2MB, UTF-8  │  │ 3. If absent: bounded on-demand   │
+│ 4. Render source or notice HTML      │  │    admission (.md/.markdown/.puml │
+└──────────────────┬───────────────────┘  │    <=2MB, <=1024 docs) -> render  │
+                   │                      └───────────────────────────────────┘
+                   ▼
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │                        Rendered Source Code HTML Page                       │
-│  - Document Header: Breadcrumb (← Documentation), path, line count, size    │
-│  - Semantic Code Gutter: <tr id="L42"><td>42</td><td>...</td></tr>         │
-│  - CSS :target highlight rule: amber background tint & scroll position      │
-│  - Auto-refresh polling hook: data-source-path="src/markdown.rs"            │
+│  - Header: Back link (← Documentation), path, line count, byte size         │
+│  - Semantic Code Gutter: <tr id="L42" class="source-line">                  │
+│      <td class="line-num">...</td><td class="line-code">...</td>            │
+│  - Highlighting: CSS :target (#L42) + app.js .source-line-targeted (#L42-L60)│
+│  - Auto-refresh: data-source-path + data-source-revision -> /source-revisions/*
 │  - ZERO external editor links or vscode:// references                       │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ## Vestigial Contract & Code Pruning Audit
 
-Under the `audit-vestigial-contracts` methodology, removing VS Code integration allows pruning obsolete helpers, constants, and parameters:
+1. **`src/source_link.rs`:** Delete `VSCODE_PATH_ENCODE_SET`, `fn vscode_url`, `fn has_ambiguous_vscode_position_suffix`, and all `vscode://` URL formatting tests.
+2. **`src/markdown.rs`:** Delete `ResolvedLink::opens_in_vscode`, `source_link_stack`, `<span class="source-link-indicator"> (opens in VS Code)</span>`, and `:line:1` suffix translation.
+3. **`src/viewer/assets/app.css`:** Delete `.source-link-indicator`.
+4. **`src/viewer/assets/app.js`:** Remove `href.startsWith('vscode:')` special-case in the click handler.
 
-1. **`src/source_link.rs` Pruning:**
-   - **Delete constant:** `VSCODE_PATH_ENCODE_SET` (AsciiSet used only for `vscode://file/`).
-   - **Delete helper:** `fn vscode_url(path: &Path) -> Option<String>`.
-   - **Delete helper:** `fn has_ambiguous_vscode_position_suffix(path: &str) -> bool` (previously needed because VS Code parsed trailing `:digits` as `:line:col`).
-   - **Prune tests:** Remove tests asserting `vscode://file/...` URI formatting, Windows drive colon preservation, and colon-digit suffix rejection.
-2. **`src/markdown.rs` Pruning:**
-   - **Remove field:** `ResolvedLink::opens_in_vscode`.
-   - **Delete state:** `source_link_stack: Vec<bool>` (previously pushed boolean to emit indicator).
-   - **Delete markup insertion:** `<span class="source-link-indicator"> (opens in VS Code)</span>`.
-   - **Simplify suffix parsing:** Supported line fragments (`#L42`) are directly preserved on the `/source/...` path instead of being translated into `:line:1`.
-3. **`src/viewer/assets/app.css` Pruning:**
-   - **Remove class:** `.source-link-indicator` (and any associated styling).
-
-## Module Contracts & Additions
+## Module Contracts & Boundaries
 
 ### 1. Link Rewriter (`src/markdown.rs`)
 
-Modify `resolve_link`:
-- If `known_documents.contains(&candidate)`: returns `/documents/{candidate}{suffix}`.
-- If target qualifies as a regular source file:
-  - Formats destination as `/source/{normalized_path}{suffix}`.
-  - Emits clean anchor without any indicator text or external scheme.
-- Disallowed paths retain authored destination (falling through to 404).
+| Link Candidate | Rewritten Destination | Notes |
+|---|---|---|
+| Empty path (same-doc `#fragment`) | Authored destination unchanged | No route rewrite |
+| Known document in `known_documents` | `/documents/{encode_route_path(candidate)}{suffix}` | Highest precedence |
+| Authorized visible regular file (`document_kind` is `Some`) | `/documents/{encode_route_path(relative_id)}{suffix}` | Covers newly created `.md`/`.markdown`/`.puml` |
+| Authorized visible non-doc regular file + valid `#L<pos>` or `#L<start>-L<end>` (`1 <= start <= end`) or empty suffix | `/source/{encode_route_path(relative_id)}{suffix}` | Clean anchor, zero indicator span |
+| Authorized visible non-doc regular file + invalid line fragment (`#L0`, `#Lx`, `#L60-L42`) or query suffix | Authored destination unchanged | Only non-document source links restrict suffixes; doc links preserve `#heading` and queries |
+| Disallowed / hidden / symlink / missing / external / `mailto:` | Authored destination unchanged | Standard Lens 404 or browser link |
 
 ### 2. Source Authorization & Content Resolution (`src/source_link.rs`)
 
-`SourceLinkResolver` becomes the sole domain authority for repository source inspection:
+| Symbol | Signature / Contract | Purpose |
+|---|---|---|
+| `MAX_SOURCE_SIZE` | `pub(crate) const MAX_SOURCE_SIZE: u64 = 2 * 1024 * 1024;` | 2 MB cap shared by `/source/*` and document admission |
+| `AuthorizedSourceFile` | `relative_identifier`, `content`, `line_count`, `byte_size`, `revision` | Validated source payload |
+| `SourceResolution` | `Authorized(AuthorizedSourceFile)` / `TooLarge { relative_identifier, byte_size, max_allowed, revision }` / `Binary { relative_identifier, revision }` / `NotFoundOrUnauthorized` | Distinct outcomes matching `OC-08` precedence with atomic `revision` |
+| `resolve_relative_path` | `(&self, current_document: &Path, destination: &str) -> Option<(String, PathBuf)>` | Resolves relative Markdown links under `document_root` |
+| `resolve_authorized_path` | `(&self, relative_path: &str) -> Option<(String, PathBuf, File)>` | Validates decoded route path (`canonical_path.strip_prefix(&self.document_root)` as canonical ID) and returns the single-open descriptor |
+| `resolve_source_content` | `(&self, relative_path: &str) -> SourceResolution` | Single-open FD check (`TooLarge` before NUL/UTF-8 `Binary`, reports `metadata.len().max(bytes.len() as u64)` on mid-read overflow) |
+| `source_revision` | `(&self, relative_path: &str) -> Option<String>` | Rejects `document_kind.is_some()`, opens regular file once (readability check), returns `{mtime_secs}:{mtime_nanos}:{byte_size}` (pre-1970 falls back to `0`) |
+| `encode_route_path` | `(relative_path: &str) -> String` | Percent-encodes `%`, `#`, `?`, `&`, `'`, `"`, `<`, `>`, `:`, space, controls, non-ASCII per `/` segment |
 
-```rust
-pub(crate) struct AuthorizedSourceFile {
-    pub(crate) relative_identifier: String,
-    pub(crate) canonical_path: PathBuf,
-    pub(crate) content: String,
-    pub(crate) line_count: usize,
-    pub(crate) byte_size: u64,
-}
+#### Authorization & Single-Open Invariants:
+1. Axum `Path<String>` already percent-decodes route captures; `resolve_authorized_path` must not double-decode.
+2. `resolve_authorized_path` rejects: empty path, leading/trailing `/`, empty interior segments (`//`), `\`, embedded `\0`, `Path::is_absolute` / Windows `Component::Prefix`, `.`/`..`/`.`-prefixed components, symlinks (`symlink_metadata`), non-regular files, and canonical paths outside `self.document_root`. It does **not** run `has_uri_scheme`, so POSIX filenames containing `:` (authored as `./report:section` in Markdown or requested as `/source/report:section` / `/source/report%3Asection`) round-trip cleanly while `normalize_relative_link` keeps `mailto:`/`https:`/`vscode:` schemes intact.
+3. Canonical identifier normalization derives `relative_identifier` from `canonical_path.strip_prefix(&self.document_root)` using `/` separators so case-variant or duplicate path spellings map to one key.
+4. `resolve_source_content` and `source_revision` reject `document_kind(&canonical_path).is_some()` as `NotFoundOrUnauthorized`/`None`, pair pre-open `symlink_metadata().is_file()` with Unix `O_NOFOLLOW | O_NONBLOCK` + `File::open` and `file.metadata()?.is_file()`. `resolve_source_content` checks `metadata.len() > MAX_SOURCE_SIZE`, reads via `file.take(MAX_SOURCE_SIZE + 1)` (returning `TooLarge` with `metadata.len().max(bytes.len() as u64)` if exceeded), and checks `bytes.contains(&0)` or `String::from_utf8(bytes)` error -> `Binary`, capturing `revision` from that same opened descriptor's `metadata`.
 
-pub(crate) enum SourceResolution {
-    Authorized(AuthorizedSourceFile),
-    TooLarge { byte_size: u64, max_allowed: u64 },
-    Binary,
-    NotFoundOrUnauthorized,
-}
+### 3. On-Demand Document Admission & `DocumentStore` (`src/viewer/state.rs`, `src/viewer/known_documents.rs`)
 
-impl SourceLinkResolver {
-    pub(crate) fn resolve_source_content(&self, relative_path: &str) -> SourceResolution;
-}
-```
+- Consolidate `documents`, `known_documents`, `known_document_ids`, and `admitted_count: usize` inside one `RwLock<DocumentStore>` on `ViewerState`, plus a dedicated `admission_lock: std::sync::Mutex<()>` on `ViewerState`.
+- Define `MAX_ADMITTED_DOCUMENTS: usize = 1024`.
+- `ViewerState::resolve_or_admit_document(&self, document_id: &str) -> Option<usize>` (invoked **only** by `document_view`; `document_revision` uses a read-only `known_document_index` lookup preserving `OC-04`):
+  1. Fast path (read lock): return existing index if present in `known_documents`.
+  2. Slow path (serialized under `admission_lock` inside `tokio::task::spawn_blocking`, never blocking normal `store.read()` readers):
+     - Authorize via `source_links.resolve_authorized_path(document_id)?` -> `(canonical_id, canonical_path)`.
+     - Check `store.read()` for `known_documents.index(&canonical_id)` **before** checking `admitted_count < MAX_ADMITTED_DOCUMENTS` so non-canonical spellings of already-known docs still resolve at cap.
+     - Verify `crate::target::document_kind(&canonical_path)?` and `admitted_count < MAX_ADMITTED_DOCUMENTS`.
+     - Single-open read (`symlink_metadata().is_file()`, `O_NOFOLLOW | O_NONBLOCK`, `file.metadata()?.is_file()`) bounded by `MAX_SOURCE_SIZE` as valid UTF-8 with no NUL bytes.
+     - Brief `store.read()`: snapshot `next_index = store.documents.len()` and `known_ids = store.known_document_ids.clone()`.
+     - Render outside any `store` lock via `render_document(..., next_index, ...)` so baked `/diagrams/{document_id}/{diagram_id}` URLs match `next_index`.
+     - Brief `store.write()`: insert `ViewerDocument` at `next_index` (guaranteed identical to `documents.len()` under `admission_lock`), register `canonical_id` in `known_documents` and `known_document_ids`, increment `admitted_count`, and return `Some(next_index)`.
+- `refresh_known_documents` snapshots tracked documents under read lock, guards file reads with non-symlink regular-file checks + `MAX_SOURCE_SIZE` cap, re-renders changed files outside any lock against the current `known_document_ids`, and applies updates under write lock.
 
-#### Authorization Invariants:
-1. Candidate path components must not start with `.`.
-2. No component may be a symbolic link (`symlink_metadata`).
-3. Must be a regular file (`metadata.is_file()`).
-4. Canonical path must begin with `self.document_root`.
-5. Size check: File size must not exceed `MAX_SOURCE_SIZE = 2 * 1024 * 1024` (2 MB).
-6. Binary & Encoding check: Read file bytes into a buffer. If `bytes.contains(&0)` or `String::from_utf8(bytes)` returns an error, classify as `SourceResolution::Binary`. Rejecting NUL bytes prevents ASCII-range binary files from masquerading as text.
+### 4. Route Handlers (`src/viewer/routes.rs`)
 
-### 3. Route Handlers (`src/viewer/routes.rs`)
+| Route | Handler | Behavior |
+|---|---|---|
+| `GET /documents/*document_id` | `document_view` | Calls `resolve_or_admit_document`; 200 HTML or 404 `document_unavailable_page` |
+| `GET /revisions/*document_id` | `document_revision` | Strictly read-only `known_document_index`; 200 `u64` or 404 |
+| `GET /source/*source_path` | `source_view` | Calls `resolve_source_content` (offloaded cleanly if blocking); 200 `source_page`/`source_notice_page` or 404 |
+| `GET /source-revisions/*source_path` | `source_revision` | Disjoint top-level prefix (no `matchit` collision with `/revisions/*`); 200 revision token (`Cache-Control: no-store`) or 404 |
 
-Add routes to `router`:
-```rust
-.route("/source/*source_path", get(source_view))
-.route("/revisions/source/*source_path", get(source_revision))
-```
+- Axum 0.6 wildcard `Path<String>` already strips the single route delimiter `/`, so `document_view`, `source_view`, and `source_revision` pass the captured path directly to `resolve_authorized_path` without an extra `strip_prefix('/')` (ensuring `/documents//foo` and `/source//foo` retain a leading `/` and fail empty-segment validation cleanly), while offloading blocking filesystem I/O and HTML rendering via `tokio::task::spawn_blocking`.
+- Both `source_page` and `source_notice_page` set `Content-Security-Policy` and `<meta name="referrer" content="no-referrer">`, and do **not** run `inject_capability` over rendered source lines.
 
-- `source_view`:
-  - Validates session token via existing `session_auth_middleware`.
-  - Calls `state.source_resolver.resolve_source_content(source_path)`.
-  - Returns `Html(source_page(...))` with appropriate headers (CSP, no-referrer).
-- `source_revision`:
-  - Returns the mtime timestamp of the source file for live refresh.
+### 5. Page Template, Script & Stylesheet (`src/viewer/page.rs`, `app.js`, `app.css`)
 
-### 4. Page Template & HTML Generation (`src/viewer/page.rs`)
-
-Add `source_page`:
-```rust
-pub(super) fn source_page(
-    relative_path: &str,
-    source: &str,
-    session_token: &str,
-) -> String
-```
-
-Generates markup:
-```html
-<main class="source-view" data-source-path="{escaped_path}" data-session-token="{token}">
-  <header class="document-header">
-    <p class="eyebrow"><a href="/?token={token}">← Documentation</a></p>
-    <div class="source-header-row">
-      <h1>{escaped_path}</h1>
-      <span class="source-meta">{lines} lines • {size}</span>
-    </div>
-  </header>
-  <article class="source-content">
-    <table class="source-table">
-      <tbody>
-        <tr id="L1"><td class="line-num"><a href="#L1">1</a></td><td class="line-code">...</td></tr>
-        ...
-      </tbody>
-    </table>
-  </article>
-</main>
-```
-
-Update `inject_capability`:
-- Ensure `href="/source/"` URLs have `?token={token}` injected dynamically.
-
-### 5. Stylesheet (`src/viewer/assets/app.css`)
-
-Add CSS styles for source table and `:target` highlight:
-```css
-.source-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
-  font-size: 0.875rem;
-  line-height: 1.5;
-}
-
-.source-table tr:target {
-  background-color: rgba(234, 179, 8, 0.2); /* Soft amber highlight */
-  border-left: 3px solid #eab308;
-}
-
-.line-num {
-  width: 1%;
-  min-width: 48px;
-  padding: 0 12px;
-  text-align: right;
-  user-select: none;
-  color: #888;
-  border-right: 1px solid #e5e7eb;
-}
-
-.line-code {
-  padding: 0 16px;
-  white-space: pre;
-}
-```
+- `CAPABILITY_ATTRIBUTES` adds `{ tag: "a", attr: "href", url_prefix: "/source/" }`.
+- `source_page` renders full `<!doctype html>` shell with `<main class="source-view" data-source-path="..." data-source-revision="..." data-session-token="...">`, header (`<a href="/?token={session_token}">← Documentation</a>`, relative path, `{line_count} lines • {byte_size}`), and `<article class="source-content"><table class="source-table"><tbody>...` with `<tr id="L{n}" class="source-line"><td class="line-num"><a href="#L{n}">{n}</a></td><td class="line-code">{escaped}</td></tr>`. Empty 0-byte files render cleanly (`0 lines`, empty table body) and `\r\n` strips `\r` consistently.
+- `source_notice_page` renders full `<!doctype html>` shell with `<a href="/?token={session_token}">← Documentation</a>`, `data-source-path`, atomic `data-source-revision`, and `data-session-token="{session_token}"` so editing an oversized/binary file back to valid text auto-refreshes into source view.
+- `app.js`:
+  - Polls `/source-revisions/${encodeURIComponent(sourcePath)}?token=${encodeURIComponent(sessionToken)}` every 500 ms with `{ cache: 'no-store' }` and an in-flight guard; reloads on mismatch (preserving `#L...` hash); ignores non-OK (404) responses cleanly.
+  - Parses `#L(\d+)-L(\d+)` on initial load and `hashchange` (clearing prior `.source-line-targeted` classes first, clamping `end` to the rendered row count, and when `1 <= start <= end` adding `.source-line-targeted` to rows `start..=end` and scrolling `L{start}` into view).
+- `app.css`:
+  - Adds `.source-content { overflow-x: auto; }`, `.source-table`, `.line-num`, `.line-code` (`white-space: pre`), and `.source-table tr:target, .source-table tr.source-line-targeted` amber highlight + `scroll-margin-top`.
 
 ## Security Invariants
 
-1. **Root Containment:** No request to `/source/` can access files outside `ViewerState.document_root`.
-2. **Hidden File Masking:** `.git`, `.env`, and other dot-files cannot be accessed.
-3. **Memory Protection:** 2 MB size ceiling prevents high memory usage from accidental links to large log files or binaries.
-4. **Content-Type & XSS Defense:** Strict HTML entity escaping for all code content; strict CSP headers (`default-src 'self'`).
+1. **Root Containment:** Neither `/source/*` nor on-demand `/documents/*` can access files outside the canonical document root, hidden entries, or symlinks.
+2. **Bounded Memory & Concurrency:** 2 MB file ceiling, 1,024 admitted-document ceiling, single-open regular-file verification (preventing FIFO hangs), and zero rendering inside `RwLock` write guards.
+3. **Content-Type & XSS Defense:** Strict HTML escaping for all source content and metadata, `Content-Security-Policy` headers, and `Referrer-Policy: no-referrer`.

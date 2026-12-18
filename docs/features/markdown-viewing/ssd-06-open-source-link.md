@@ -5,7 +5,8 @@ description: "Shows Lens returning a validated editor link and the user-selected
 id: "SSD-06"
 use_case: "UC-06"
 scenario: "Render and follow a qualifying source-file link."
-status: "active"
+status: "superseded"
+superseded_by: "SSD-08"
 tags: [analysis, ssd, source-link]
 ---
 

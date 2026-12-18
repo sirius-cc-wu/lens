@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -454,39 +454,70 @@ test("direct_file_link_outside_repository_then_returns_guidance_without_source",
   }
 });
 
-test("source_link_inside_root_then_renders_accessible_vscode_destination", async ({ page }) => {
+test("source_link_inside_root_then_opens_in_browser_source_view_without_vscode_indicator", async ({
+  page,
+}) => {
   // Arrange
   const fixture = await startBrowserFixture({ sourceLinks: true });
 
   try {
     await page.goto(fixture.lens.url);
-    const initialUrl = page.url();
-    const sourceLink = page.getByRole("link", {
-      name: "Source file (opens in VS Code)",
-    });
-    const sourceLineLink = page.getByRole("link", {
-      name: "Source line (opens in VS Code)",
-    });
-    const spacedSourceLink = page.getByRole("link", {
-      name: "Source with space (opens in VS Code)",
-    });
-    const expectedSourceUrl = vscodeUrl(
-      await realpath(join(fixture.repository.directory, "src", "example.rs")),
+    await expect(page.locator(".source-link-indicator")).toHaveCount(0);
+    await expect(page.locator("article")).not.toContainText("(opens in VS Code)");
+    const sourceLink = page.getByRole("link", { name: "Source file", exact: true });
+    const sourceLineLink = page.getByRole("link", { name: "Source line", exact: true });
+    const sourceRangeLink = page.getByRole("link", { name: "Source range", exact: true });
+    const spacedSourceLink = page.getByRole("link", { name: "Source with space", exact: true });
+
+    await expect(sourceLink).toHaveAttribute(
+      "href",
+      `/source/src/example.rs?token=${fixture.lens.token}`,
     );
-    const expectedSpacedSourceUrl = vscodeUrl(
-      await realpath(join(fixture.repository.directory, "src", "example file.rs")),
+    await expect(sourceLineLink).toHaveAttribute(
+      "href",
+      `/source/src/example.rs?token=${fixture.lens.token}#L1`,
+    );
+    await expect(sourceRangeLink).toHaveAttribute(
+      "href",
+      `/source/src/example.rs?token=${fixture.lens.token}#L1-L2`,
+    );
+    await expect(spacedSourceLink).toHaveAttribute(
+      "href",
+      `/source/src/example%20file.rs?token=${fixture.lens.token}`,
     );
 
     // Act
-    await sourceLink.hover();
+    await sourceRangeLink.click();
 
     // Assert
-    await expect(sourceLink).toHaveAttribute("href", expectedSourceUrl);
-    await expect(sourceLineLink).toHaveAttribute("href", `${expectedSourceUrl}:1:1`);
-    await expect(spacedSourceLink).toHaveAttribute("href", expectedSpacedSourceUrl);
-    await expect(sourceLink.locator(".source-link-indicator")).toHaveText(" (opens in VS Code)");
-    await expect(sourceLink.locator(".source-link-indicator")).toBeVisible();
-    expect(page.url()).toBe(initialUrl);
+    expect(new URL(page.url()).pathname).toBe("/source/src/example.rs");
+    expect(new URL(page.url()).hash).toBe("#L1-L2");
+    await expect(page.locator(".document-header h1")).toHaveText("src/example.rs");
+    await expect(page.locator(".source-meta")).toContainText("3 lines");
+    await expect(page.locator("#L1")).toHaveClass(/source-line-targeted/);
+    await expect(page.locator("#L2")).toHaveClass(/source-line-targeted/);
+    await expect(page.locator("#L3")).not.toHaveClass(/source-line-targeted/);
+    await expect(page.locator("#L1 .line-code")).toContainText("line one: a < b");
+
+    await page.evaluate(() => {
+      window.location.hash = "#L2-L3";
+    });
+    await expect(page.locator("#L1")).not.toHaveClass(/source-line-targeted/);
+    await expect(page.locator("#L2")).toHaveClass(/source-line-targeted/);
+    await expect(page.locator("#L3")).toHaveClass(/source-line-targeted/);
+
+    await page.getByRole("link", { name: "← Documentation" }).click();
+    expect(new URL(page.url()).pathname).toBe("/");
+    await expect(page.getByRole("heading", { level: 1, name: "Source links" })).toBeVisible();
+
+    await page.getByRole("link", { name: "Source with space", exact: true }).click();
+    expect(new URL(page.url()).pathname).toBe("/source/src/example%20file.rs");
+    await expect(page.locator(".source-table")).toContainText("Spaced browser source fixture");
+
+    await page.getByRole("link", { name: "← Documentation" }).click();
+    await page.getByRole("link", { name: "Source line", exact: true }).click();
+    expect(new URL(page.url()).hash).toBe("#L1");
+    await expect(page.locator("#L1")).toBeVisible();
   } finally {
     await fixture.stop();
   }
@@ -580,26 +611,157 @@ test("document_external_and_fragment_links_then_preserve_browser_destinations", 
   }
 });
 
-test("source_link_then_does_not_add_source_content_route", async ({ page }) => {
+test("source_view_live_refresh_then_updates_content_and_preserves_line_hash", async ({
+  page,
+}) => {
+  // Arrange
+  const fixture = await startBrowserFixture({ sourceLinks: true });
+
+  try {
+    await page.goto(`${fixture.lens.urlFor("/source/src/example.rs")}#L1`);
+    await expect(page.locator("#L1 .line-code")).toContainText("line one: a < b");
+
+    // Act
+    await writeFile(
+      join(fixture.repository.directory, "src", "example.rs"),
+      "updated line one\nupdated line two\n",
+    );
+
+    // Assert
+    await expect(page.locator("#L1 .line-code")).toContainText("updated line one");
+    await expect(page.locator("#L2 .line-code")).toContainText("updated line two");
+    expect(new URL(page.url()).hash).toBe("#L1");
+  } finally {
+    await fixture.stop();
+  }
+});
+
+test("binary_and_oversized_source_files_then_display_notices_and_recover_on_edit", async ({
+  page,
+}) => {
+  // Arrange
+  const fixture = await startBrowserFixture({ sourceLinks: true });
+
+  try {
+    const binaryPath = join(fixture.repository.directory, "src", "blob.bin");
+    const hugePath = join(fixture.repository.directory, "src", "huge.bin");
+    await writeFile(binaryPath, Buffer.from([0x00, 0xff, 0x01, 0x02]));
+    await writeFile(hugePath, Buffer.alloc(10 * 1024 * 1024, 0x41));
+
+    // Act & Assert (Binary notice + recovery)
+    await page.goto(fixture.lens.urlFor("/source/src/blob.bin"));
+    await expect(page.locator(".source-notice-body")).toContainText(
+      "Binary file cannot be displayed as text.",
+    );
+    await expect(page.getByRole("link", { name: "← Documentation" })).toHaveAttribute(
+      "href",
+      `/?token=${fixture.lens.token}`,
+    );
+
+    await writeFile(binaryPath, "recovered binary text\n");
+    await expect(page.locator(".source-table")).toContainText("recovered binary text");
+
+    // Act & Assert (Oversized notice + recovery)
+    await page.goto(fixture.lens.urlFor("/source/src/huge.bin"));
+    await expect(page.locator(".source-notice-body")).toContainText(
+      "File size (10.0 MB) exceeds maximum supported view limit (2.0 MB).",
+    );
+    await expect(page.getByRole("link", { name: "← Documentation" })).toHaveAttribute(
+      "href",
+      `/?token=${fixture.lens.token}`,
+    );
+
+    await writeFile(hugePath, "shrunk source text\n");
+    await expect(page.locator(".source-table")).toContainText("shrunk source text");
+  } finally {
+    await fixture.stop();
+  }
+});
+
+test("unauthorized_source_route_requests_then_return_404_or_401", async ({ page }) => {
+  // Arrange
+  const fixture = await startBrowserFixture({ sourceLinks: true });
+
+  try {
+    // Act
+    const unauthSource = await page.request.get(`${fixture.lens.origin}/source/src/example.rs`);
+    const unauthRevision = await page.request.get(
+      `${fixture.lens.origin}/source-revisions/src/example.rs`,
+    );
+    const traversal = await page.request.get(fixture.lens.urlFor("/source/../../etc/passwd"));
+    const hidden = await page.request.get(fixture.lens.urlFor("/source/.hidden/secret.rs"));
+    const symlinkTarget = await page.request.get(fixture.lens.urlFor("/source/src/linked.rs"));
+    const directory = await page.request.get(fixture.lens.urlFor("/source/src"));
+    const markdownSource = await page.request.get(fixture.lens.urlFor("/source/README.md"));
+    const pumlSource = await page.request.get(fixture.lens.urlFor("/source/architecture.puml"));
+    const documentRouteForSource = await page.request.get(
+      fixture.lens.urlFor("/documents/src/example.rs"),
+    );
+
+    // Assert
+    expect(unauthSource.status()).toBe(401);
+    expect(unauthRevision.status()).toBe(401);
+    for (const response of [
+      traversal,
+      hidden,
+      symlinkTarget,
+      directory,
+      markdownSource,
+      pumlSource,
+      documentRouteForSource,
+    ]) {
+      expect(response.status()).toBe(404);
+      const body = await response.text();
+      expect(body).not.toContain("line one: a < b");
+      expect(body).not.toContain("Hidden browser source fixture");
+    }
+  } finally {
+    await fixture.stop();
+  }
+});
+
+test("newly_created_markdown_document_after_session_start_then_renders_as_markdown_not_source", async ({
+  page,
+}) => {
   // Arrange
   const fixture = await startBrowserFixture({ sourceLinks: true });
 
   try {
     await page.goto(fixture.lens.url);
+    const newDocPath = join(fixture.repository.directory, "guides", "newly-created.md");
+    await writeFile(newDocPath, "# Newly Created Guide\n\nDynamic admission works.\n");
+    await writeFile(
+      fixture.repository.readmePath,
+      `${fixture.repository.sourceLinksMarkdown}\n\n[Newly created guide](guides/newly-created.md#dynamic)\n`,
+    );
+
+    const newLink = page.getByRole("link", { name: "Newly created guide" });
+    await expect(newLink).toBeVisible();
+    await expect(newLink).toHaveAttribute(
+      "href",
+      `/documents/guides/newly-created.md?token=${fixture.lens.token}#dynamic`,
+    );
+    await expect(page.locator(".source-link-indicator")).toHaveCount(0);
+
+    const revisionBefore = await page.request.get(
+      fixture.lens.urlFor("/revisions/guides/newly-created.md"),
+    );
+    expect(revisionBefore.status()).toBe(404);
 
     // Act
-    const sourceRoute = await page.request.get(
-      `${fixture.lens.origin}/source?token=${fixture.lens.token}&path=src%2Fexample.rs`,
-    );
-    const documentRoute = await page.request.get(
-      fixture.lens.urlFor("/documents/src/example.rs"),
-    );
+    await newLink.click();
 
     // Assert
-    expect(sourceRoute.status()).toBe(404);
-    expect(documentRoute.status()).toBe(404);
-    expect(await sourceRoute.text()).not.toContain("Browser source fixture");
-    expect(await documentRoute.text()).not.toContain("Browser source fixture");
+    expect(new URL(page.url()).pathname).toBe("/documents/guides/newly-created.md");
+    await expect(page.getByRole("heading", { level: 1, name: "Newly Created Guide" })).toBeVisible();
+    await expect(page.locator("article")).toContainText("Dynamic admission works.");
+    const revisionAfter = await page.request.get(
+      fixture.lens.urlFor("/revisions/guides/newly-created.md"),
+    );
+    expect(revisionAfter.status()).toBe(200);
+
+    await writeFile(newDocPath, "# Newly Created Guide\n\nUpdated dynamic content.\n");
+    await expect(page.locator("article")).toContainText("Updated dynamic content.");
   } finally {
     await fixture.stop();
   }
@@ -1699,6 +1861,8 @@ async function createDocumentationRepository({
     "",
     "[Source line](src/example.rs#L1)",
     "",
+    "[Source range](src/example.rs#L1-L2)",
+    "",
     "[Source with space](src/example%20file.rs)",
     "",
     "[Guide document](guides/guide.md)",
@@ -1759,7 +1923,10 @@ async function createDocumentationRepository({
     ];
     if (sourceLinks) {
       files.push(
-        writeFile(join(directory, "src", "example.rs"), "Browser source fixture"),
+        writeFile(
+          join(directory, "src", "example.rs"),
+          "line one: a < b\nline two: b > c\nline three\n",
+        ),
         writeFile(join(directory, "src", "example file.rs"), "Spaced browser source fixture"),
         writeFile(join(directory, ".hidden", "secret.rs"), "Hidden browser source fixture"),
         symlink(
@@ -1792,12 +1959,6 @@ async function createDocumentationRepository({
     }
     throw error;
   }
-}
-
-function vscodeUrl(path) {
-  const normalized = path.replaceAll("\\", "/");
-  const rooted = normalized.startsWith("/") ? normalized : `/${normalized}`;
-  return `vscode://file${encodeURI(rooted)}`;
 }
 
 async function startRenderer({ status = 200, statuses } = {}) {

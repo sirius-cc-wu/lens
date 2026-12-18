@@ -1,4 +1,6 @@
-use crate::markdown::escape_html;
+use std::fmt::Write as _;
+
+use crate::markdown::{escape_html, escape_html_into};
 
 const APP_SCRIPT: &str = include_str!("assets/app.js");
 const APP_STYLESHEET: &str = include_str!("assets/app.css");
@@ -89,6 +91,121 @@ pub(super) fn document_unavailable_page(session_token: &str) -> String {
     )
 }
 
+pub(super) fn source_page(
+    relative_path: &str,
+    content: &str,
+    line_count: usize,
+    byte_size: u64,
+    revision: &str,
+    session_token: &str,
+) -> String {
+    let mut rows = String::with_capacity(content.len() + line_count * 96);
+    for (index, line) in content.lines().enumerate() {
+        let line_number = index + 1;
+        write!(
+            rows,
+            r##"<tr id="L{line_number}" class="source-line"><td class="line-num"><a href="#L{line_number}">{line_number}</a></td><td class="line-code">"##,
+        )
+        .expect("writing source line markup to a string cannot fail");
+        escape_html_into(line, &mut rows);
+        rows.push_str("</td></tr>");
+    }
+    let meta = format!(
+        r#"<span class="source-meta">{line_count} lines • {}</span>"#,
+        format_byte_size(byte_size),
+    );
+    let body = format!(
+        r#"<article class="source-content"><table class="source-table"><tbody>{rows}</tbody></table></article>"#
+    );
+    source_shell(
+        "source-view",
+        relative_path,
+        revision,
+        &meta,
+        &body,
+        session_token,
+    )
+}
+
+pub(super) fn source_notice_page(
+    relative_path: &str,
+    heading: &str,
+    message: &str,
+    revision: &str,
+    session_token: &str,
+) -> String {
+    let body = format!(
+        r#"<article class="source-notice-body"><h2>{}</h2><p>{}</p></article>"#,
+        escape_html(heading),
+        escape_html(message),
+    );
+    source_shell(
+        "source-view source-notice",
+        relative_path,
+        revision,
+        "",
+        &body,
+        session_token,
+    )
+}
+
+pub(super) fn format_oversized_notice_message(byte_size: u64, max_allowed: u64) -> String {
+    let formatted_size = format_byte_size(byte_size);
+    let formatted_limit = format_byte_size(max_allowed);
+    if byte_size > max_allowed && formatted_size == formatted_limit {
+        format!(
+            "File size ({formatted_size}, {byte_size} B) exceeds maximum supported view limit ({formatted_limit}, {max_allowed} B)."
+        )
+    } else {
+        format!(
+            "File size ({formatted_size}) exceeds maximum supported view limit ({formatted_limit})."
+        )
+    }
+}
+
+fn format_byte_size(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    }
+}
+
+fn source_shell(
+    main_classes: &str,
+    relative_path: &str,
+    revision: &str,
+    header_meta: &str,
+    body_html: &str,
+    session_token: &str,
+) -> String {
+    let escaped_path = escape_html(relative_path);
+    let escaped_revision = escape_html(revision);
+    format!(
+        r#"<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Lens: {escaped_path}</title>
+  <link rel="stylesheet" href="/app.css?token={session_token}">
+</head>
+<body>
+  <main class="{main_classes}" data-source-path="{escaped_path}" data-source-revision="{escaped_revision}" data-session-token="{session_token}">
+    <section class="document-content">
+      <header class="document-header"><p class="eyebrow"><a href="/?token={session_token}">← Documentation</a></p><div class="source-header-row"><h1>{escaped_path}</h1>{header_meta}</div></header>
+      {body_html}
+    </section>
+  </main>
+  <script src="/app.js?token={session_token}"></script>
+</body>
+</html>"#
+    )
+}
+
 struct CapabilityAttribute {
     tag: &'static str,
     attr: &'static str,
@@ -100,6 +217,11 @@ const CAPABILITY_ATTRIBUTES: &[CapabilityAttribute] = &[
         tag: "a",
         attr: "href",
         url_prefix: "/documents/",
+    },
+    CapabilityAttribute {
+        tag: "a",
+        attr: "href",
+        url_prefix: "/source/",
     },
     CapabilityAttribute {
         tag: "img",
@@ -388,7 +510,10 @@ pub(super) fn content_security_policy() -> &'static str {
 mod tests {
     use std::collections::BTreeSet;
 
-    use super::{document_unavailable_page, inject_capability, katex_stylesheet, page};
+    use super::{
+        document_unavailable_page, format_oversized_notice_message, inject_capability,
+        katex_stylesheet, page, source_notice_page, source_page,
+    };
     use crate::{markdown::render, source_link::SourceLinkResolver};
 
     const TEST_TOKEN: &str = "test-token";
@@ -875,6 +1000,110 @@ mod tests {
         assert!(
             mermaid_js_pos < app_js_pos,
             "mermaid.js should appear before app.js"
+        );
+    }
+
+    #[test]
+    fn inject_capability_then_attaches_token_to_source_urls_preserving_fragments() {
+        // Arrange
+        let html = r#"<p><a href="/source/src/lib.rs#L10-L20">Source</a></p>"#;
+
+        // Act
+        let injected = inject_capability(html, TEST_TOKEN);
+
+        // Assert
+        assert_eq!(
+            injected,
+            r#"<p><a href="/source/src/lib.rs?token=test-token#L10-L20">Source</a></p>"#
+        );
+    }
+
+    #[test]
+    fn source_page_then_renders_escaped_lines_back_link_and_refresh_attributes() {
+        // Arrange
+        let content = "if a < b && b > c {\n    println!(\"ok\");\n}\n";
+
+        // Act
+        let rendered = source_page("src/lib.rs", content, 3, 42, "100:200:42", TEST_TOKEN);
+
+        // Assert
+        assert!(rendered.contains(r#"<meta name="referrer" content="no-referrer">"#));
+        assert!(rendered.contains(r#"class="source-view""#));
+        assert!(rendered.contains(r#"data-source-path="src/lib.rs""#));
+        assert!(rendered.contains(r#"data-source-revision="100:200:42""#));
+        assert!(rendered.contains(r#"data-session-token="test-token""#));
+        assert!(rendered.contains(r#"href="/?token=test-token">← Documentation</a>"#));
+        assert!(rendered.contains("3 lines • 42 B"));
+        assert!(rendered.contains(r##"<tr id="L1" class="source-line"><td class="line-num"><a href="#L1">1</a></td><td class="line-code">if a &lt; b &amp;&amp; b &gt; c {</td></tr>"##));
+        assert!(!rendered.contains("vscode://"));
+        assert!(!rendered.contains("(opens in VS Code)"));
+    }
+
+    #[test]
+    fn source_page_with_empty_and_crlf_content_then_renders_consistent_rows() {
+        // Arrange
+        let empty = "";
+        let crlf = "alpha\r\nbeta\r\n";
+
+        // Act
+        let empty_html = source_page("empty.txt", empty, 0, 0, "1:0:0", TEST_TOKEN);
+        let crlf_html = source_page("crlf.txt", crlf, 2, 12, "1:0:12", TEST_TOKEN);
+
+        // Assert
+        assert!(empty_html.contains("0 lines • 0 B"));
+        assert!(empty_html.contains("<tbody></tbody>"));
+        assert!(crlf_html.contains(r##"<tr id="L1" class="source-line"><td class="line-num"><a href="#L1">1</a></td><td class="line-code">alpha</td></tr>"##));
+        assert!(crlf_html.contains(r##"<tr id="L2" class="source-line"><td class="line-num"><a href="#L2">2</a></td><td class="line-code">beta</td></tr>"##));
+        assert!(!crlf_html.contains('\r'));
+    }
+
+    #[test]
+    fn source_notice_page_then_renders_notice_and_refresh_attributes() {
+        // Arrange
+        let message = "File size (10.0 MB) exceeds maximum supported view limit (2.0 MB).";
+
+        // Act
+        let rendered = source_notice_page(
+            "fixtures/huge.bin",
+            "File too large to display",
+            message,
+            "10:20:10485760",
+            TEST_TOKEN,
+        );
+
+        // Assert
+        assert!(rendered.contains(r#"class="source-view source-notice""#));
+        assert!(rendered.contains(r#"data-source-path="fixtures/huge.bin""#));
+        assert!(rendered.contains(r#"data-source-revision="10:20:10485760""#));
+        assert!(rendered.contains(r#"data-session-token="test-token""#));
+        assert!(rendered.contains(r#"href="/?token=test-token">← Documentation</a>"#));
+        assert!(rendered.contains("<h1>fixtures/huge.bin</h1>"));
+        assert!(rendered.contains(message));
+    }
+
+    #[test]
+    fn near_threshold_oversized_notice_then_includes_exact_bytes_when_rounded_units_match() {
+        // Arrange
+        let max_allowed = 2 * 1024 * 1024;
+        let near_threshold = max_allowed + 1;
+        let clearly_larger = 10 * 1024 * 1024;
+
+        // Act
+        let near_message = format_oversized_notice_message(near_threshold, max_allowed);
+        let large_message = format_oversized_notice_message(clearly_larger, max_allowed);
+
+        // Assert
+        assert_ne!(
+            near_message,
+            "File size (2.0 MB) exceeds maximum supported view limit (2.0 MB)."
+        );
+        assert_eq!(
+            near_message,
+            "File size (2.0 MB, 2097153 B) exceeds maximum supported view limit (2.0 MB, 2097152 B)."
+        );
+        assert_eq!(
+            large_message,
+            "File size (10.0 MB) exceeds maximum supported view limit (2.0 MB)."
         );
     }
 }

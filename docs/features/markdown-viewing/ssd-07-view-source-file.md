@@ -1,15 +1,15 @@
 ---
 type: "System Sequence Diagram"
-title: "SSD-07: View a Referenced Repository Source File"
+title: "SSD-08: View a Referenced Repository Source File"
 description: "Shows Lens returning an in-browser source document route and rendering line-numbered source code with zero external editor dependencies."
-id: "SSD-07"
+id: "SSD-08"
 use_case: "UC-12"
 scenario: "Render and view a qualifying repository source file inside Lens."
 status: "active"
 tags: [analysis, ssd, source-code, viewer]
 ---
 
-# SSD-07: View a Referenced Repository Source File
+# SSD-08: View a Referenced Repository Source File
 
 Use case: `UC-12`
 
@@ -32,13 +32,15 @@ Developer             Browser                      Lens Loopback                
     │───────────────────>│                               │                              │
     │                    │ 2. GET /source/{path}?token   │                              │
     │                    │──────────────────────────────>│                              │
-    │                    │                               │ 3. Resolve & authorize path  │
+    │                    │                               │ 3. Validate token, path,     │
+    │                    │                               │    non-doc ext, containment  │
     │                    │                               │─────────────────────────────>│
-    │                    │                               │ 4. Read metadata & content   │
+    │                    │                               │ 4. Single-open FD, check     │
+    │                    │                               │    size <= 2MB, UTF-8 text   │
     │                    │                               │<─────────────────────────────│
     │                    │                               │                              │
-    │                    │                               │ 5. Validate containment,     │
-    │                    │                               │    size <= 2MB, UTF-8 text   │
+    │                    │                               │ 5. Render source or notice   │
+    │                    │                               │    HTML + atomic revision    │
     │                    │                               │                              │
     │                    │ 6. HTTP 200 (HTML with lines, │                              │
     │                    │    gutter & line anchors)     │                              │
@@ -46,16 +48,18 @@ Developer             Browser                      Lens Loopback                
     │                    │                               │                              │
     │ 7. View code,      │                               │                              │
     │    scroll to #L42  │                               │                              │
+    │    (or #L42-L60)   │                               │                              │
     │<───────────────────│                               │                              │
 ```
 
 ## Discovered System Operations
 
-- `request_source(source_path)`: Resolves an on-demand relative path against the fixed session root, enforces filesystem containment, validates regular file readability, verifies UTF-8 text and size limits, and returns a fully styled HTML page with line numbers and anchors.
-- `request_source_revision(source_path)`: Polls the modification time of an authorized source file to trigger client-side auto-refresh when changes are detected.
+- `request_source(source_path)`: Validates session authentication, resolves an on-demand non-document relative path against the fixed session root, enforces filesystem containment via single-open descriptor validation, checks `<= 2 MB` and UTF-8/non-NUL content boundaries, and returns a styled HTML page with line numbers, anchors, and `data-source-path`/`data-source-revision`.
+- `request_source_revision(source_path)`: Polls `GET /source-revisions/{path}?token=...` for `{mtime_secs}:{mtime_nanos}:{byte_size}` to trigger client-side auto-refresh when changes are detected.
 
 ## Extensions & Failure Cases
 
-- **Containment or Access Failure:** If the requested path escapes the document root, attempts directory traversal, targets a hidden file or directory, targets a symlink, or does not exist, Lens returns HTTP 404 with the standard document unavailable guidance.
-- **Binary Content:** If the file contains non-UTF-8 bytes or null characters, Lens returns a styled diagnostic notification explaining that binary assets cannot be rendered as text.
-- **Oversized Content:** If the file exceeds 2 MB, Lens returns a diagnostic notification reporting the file size and the view limit, preventing browser hangs.
+- **Authentication Failure:** Missing or invalid `?token=` returns HTTP 401 before inspecting the filesystem.
+- **Containment, Extension, or Access Failure:** If the requested path targets a `.md`/`.markdown`/`.puml` document, escapes the document root, targets a hidden entry, targets a symlink or non-regular file, or is missing/unreadable, Lens returns HTTP 404 with the standard document unavailable guidance.
+- **Oversized Content (> 2 MB):** If an authorized non-document file exceeds 2,097,152 bytes, Lens returns HTTP 200 with a diagnostic notice reporting the file size and the 2.0 MB limit without reading full content or evaluating binary status.
+- **Binary Content (<= 2 MB):** If an authorized file at or below 2 MB contains NUL bytes or non-UTF-8 bytes, Lens returns HTTP 200 with a diagnostic notice explaining that binary assets cannot be displayed as text.

@@ -7,8 +7,6 @@ does not depend on Obsidian.
 ## Requirements
 
 - A browser to open the loopback URL Lens prints.
-- Optional: Visual Studio Code with its stable `vscode:` URL handler registered
-  to open source-file links from rendered documents.
 - Rust 1.75 or newer to build from source.
 - Network access to the selected PlantUML server. Lens uses
   `https://www.plantuml.com/plantuml` by default.
@@ -73,10 +71,12 @@ session is ready, prints that loopback URL, and returns control to the terminal.
 Open the URL in your preferred browser. Run another `lens <target>` from the
 same terminal to create a separate view alongside the existing one.
 
-Each command gets its own loopback listener, fixed document set, target scope,
+Each command gets its own loopback listener, document set, target scope,
 source-link boundary, and PlantUML server selection. Reusing the process does
-not merge repositories or admit newly created documents to an older session.
-Saving a document already in a session continues to refresh that session.
+not merge repositories across commands. Authorized visible, non-symlink `.md`,
+`.markdown`, and `.puml` files created under the session's root after startup
+can be admitted on demand when opened via `/documents/...`, while saving a
+tracked document continues to refresh the session automatically.
 
 If target validation fails, Lens reports the CLI error and prints no URL. If
 the background process stops, every URL it owned stops with it; the next Lens
@@ -99,14 +99,17 @@ selection.
 
 Lens discovers `.md`, `.markdown`, and `.puml` files under the document root.
 It excludes hidden entries and symbolic links. Relative Markdown links resolve
-to discovered Markdown and PlantUML documents inside Lens. A relative link to
-another existing visible regular file inside the same fixed root opens its
-canonical local path in Visual Studio Code. All other local paths retain Lens's
-guidance behavior without exposing file contents. Authored links and browser
-history support review of meaningful document relationships. To review an
-unlinked document, start Lens with that document as the target. A standalone
-`.puml` file renders as one diagram when selected directly or requested through
-its known document URL during the active session.
+to Markdown and PlantUML documents inside Lens (including newly created
+visible, non-symlink `.md`, `.markdown`, and `.puml` files inside the session
+root, admitted on demand up to 2 MB and 1,024 documents per session). A
+relative link to another existing visible non-document regular file inside the
+same root opens directly inside Lens's in-browser source viewer (`/source/...`).
+All other local paths retain Lens's guidance behavior without exposing file
+contents. Authored links and browser history support review of meaningful
+document relationships. To review an unlinked document, start Lens with that
+document as the target. A standalone `.puml` file renders as one diagram when
+selected directly or requested through its document URL during the active
+session.
 
 A repository-scoped session reads supported visible documents throughout that
 repository during discovery and refresh. The fixed discovered set authorizes
@@ -125,31 +128,29 @@ directory with target scope:
 lens --scope target .hidden/docs
 ```
 
-## VS Code Source Links
+## In-Browser Source Links
 
-A qualifying local-file link includes the visible text **(opens in VS Code)**.
-Selecting it gives the browser a percent-encoded `vscode://file/` URL for the
-file's validated canonical path. The browser may ask for confirmation before
-handing that URL to the operating system.
+A relative link to a qualifying non-document repository file inside the
+session's canonical document root rewrites to `/source/{path}` and opens
+directly inside the Lens browser viewer with line numbers, `#L{n}` /
+`#L{start}-L{end}` highlighting, a `← Documentation` back-link, and automatic
+refresh when edited on disk.
 
-Lens generates an editor URL only for a relative link whose current target is a
-readable, visible, non-symbolic regular file inside the session's fixed
-document root. It never generates one for a missing file, directory, hidden
-path, symbolic link, absolute path, or target outside that root. Known Markdown
-and PlantUML documents continue to open in Lens.
+Lens serves source files only when the target is a readable, visible,
+non-symbolic regular non-document file inside the session's canonical document
+root. It never serves a missing file, directory, hidden path, symbolic link,
+absolute path, target outside that root, or `.md`/`.markdown`/`.puml` document
+on `/source/...` (documents route exclusively to `/documents/...`). Files
+exceeding 2 MB or containing binary/non-UTF-8 content display clean browser
+notices instead of failing or hanging, and Lens has zero external editor or
+VS Code dependencies.
 
 The root rule follows the selected session scope. For example, `lens docs`
 inside a repository normally uses the repository root, so a link from
-`docs/design.md` to `../src/lib.rs` can open in VS Code. With
-`lens --scope target docs`, the same source file is outside the fixed root and
-does not receive an editor URL.
-
-VS Code is optional: if it is missing or its URL handler is not registered,
-Lens still starts and the document remains usable while the browser reports
-that it cannot open the link. Lens supports the stable `vscode:` scheme only;
-it does not automatically choose the separate `vscode-insiders:` scheme. Lens
-does not serve source-file contents, add a source-file browser route, or start a
-`code` process.
+`docs/design.md` to `../src/lib.rs#L10` opens in Lens's in-browser source view.
+With `lens --scope target docs`, the same source file is outside the session
+root and retains its authored destination (returning Lens's 404 guidance page
+if opened).
 
 ## PlantUML
 

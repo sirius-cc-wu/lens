@@ -1,8 +1,7 @@
 use std::{
     collections::BTreeSet,
-    fs,
     path::PathBuf,
-    sync::{Arc, RwLock},
+    sync::{Arc, Mutex, RwLock},
     time::Duration,
 };
 
@@ -10,17 +9,27 @@ use reqwest::Client;
 
 use super::known_documents::KnownDocuments;
 use crate::{
-    markdown::{render, render_standalone_plantuml, RenderedDocument},
-    source_link::SourceLinkResolver,
-    target::{DocumentKind, MarkdownDocument},
+    markdown::{render, render_standalone_plantuml, Diagram, RenderedDocument},
+    source_link::{
+        read_bounded_utf8_file, read_bounded_utf8_from_file, SourceLinkResolver, SourceResolution,
+        MAX_SOURCE_SIZE,
+    },
+    target::{document_kind, DocumentKind, MarkdownDocument},
 };
 
 const REFRESH_INTERVAL: Duration = Duration::from_millis(500);
+const MAX_ADMITTED_DOCUMENTS: usize = 1024;
+
+struct DocumentStore {
+    documents: Vec<ViewerDocument>,
+    known_documents: KnownDocuments,
+    known_document_ids: BTreeSet<String>,
+    admitted_count: usize,
+}
 
 pub(super) struct ViewerState {
-    pub(super) documents: RwLock<Vec<ViewerDocument>>,
-    pub(super) known_documents: KnownDocuments,
-    known_document_ids: BTreeSet<String>,
+    store: RwLock<DocumentStore>,
+    admission_lock: Mutex<()>,
     source_links: SourceLinkResolver,
     pub(super) initial_document: usize,
     pub(super) client: Client,
@@ -29,19 +38,126 @@ pub(super) struct ViewerState {
 }
 
 impl ViewerState {
-    pub(super) fn document_revision(&self, document_id: usize) -> Option<u64> {
-        self.documents
+    pub(super) fn known_document_index(&self, document_id: &str) -> Option<usize> {
+        self.store
             .read()
-            .expect("viewer documents lock should not be poisoned")
+            .expect("viewer document store lock should not be poisoned")
+            .known_documents
+            .index(document_id)
+    }
+
+    pub(super) fn document_revision(&self, document_id: usize) -> Option<u64> {
+        self.store
+            .read()
+            .expect("viewer document store lock should not be poisoned")
+            .documents
             .get(document_id)
             .map(|document| document.revision)
     }
 
+    pub(super) fn rendered_document_snapshot(
+        &self,
+        document_id: usize,
+    ) -> Option<(String, String, u64)> {
+        self.store
+            .read()
+            .expect("viewer document store lock should not be poisoned")
+            .documents
+            .get(document_id)
+            .map(|document| {
+                (
+                    document.identifier.clone(),
+                    document.rendered.html.clone(),
+                    document.revision,
+                )
+            })
+    }
+
+    pub(super) fn diagram_source(&self, document_id: usize, diagram_id: usize) -> Option<Diagram> {
+        self.store
+            .read()
+            .expect("viewer document store lock should not be poisoned")
+            .documents
+            .get(document_id)
+            .and_then(|document| document.rendered.diagrams.get(diagram_id))
+            .cloned()
+    }
+
+    pub(super) fn resolve_source_content(&self, relative_path: &str) -> SourceResolution {
+        self.source_links.resolve_source_content(relative_path)
+    }
+
+    pub(super) fn source_revision(&self, relative_path: &str) -> Option<String> {
+        self.source_links.source_revision(relative_path)
+    }
+
+    pub(super) fn resolve_or_admit_document(&self, document_id: &str) -> Option<usize> {
+        if let Some(index) = self.known_document_index(document_id) {
+            return Some(index);
+        }
+
+        let (canonical_id, canonical_path, file) =
+            self.source_links.resolve_authorized_path(document_id)?;
+        let kind = document_kind(&canonical_path)?;
+
+        let _admission_guard = self
+            .admission_lock
+            .lock()
+            .expect("viewer document admission lock should not be poisoned");
+
+        let (next_index, mut known_ids) = {
+            let store = self
+                .store
+                .read()
+                .expect("viewer document store lock should not be poisoned");
+            if let Some(index) = store.known_documents.index(&canonical_id) {
+                return Some(index);
+            }
+            if store.admitted_count >= MAX_ADMITTED_DOCUMENTS {
+                return None;
+            }
+            (store.documents.len(), store.known_document_ids.clone())
+        };
+
+        let source = read_bounded_utf8_from_file(file, MAX_SOURCE_SIZE)?;
+        known_ids.insert(canonical_id.clone());
+        let rendered = render_document(
+            &source,
+            next_index,
+            &canonical_id,
+            &canonical_path,
+            kind,
+            &known_ids,
+            &self.source_links,
+        );
+
+        let mut store = self
+            .store
+            .write()
+            .expect("viewer document store lock should not be poisoned");
+        debug_assert_eq!(store.documents.len(), next_index);
+        store.documents.push(ViewerDocument {
+            identifier: canonical_id.clone(),
+            canonical_path,
+            source,
+            kind,
+            rendered,
+            revision: 0,
+        });
+        store
+            .known_documents
+            .insert(canonical_id.clone(), next_index);
+        store.known_document_ids.insert(canonical_id);
+        store.admitted_count += 1;
+        Some(next_index)
+    }
+
     fn refresh_known_documents(&self) {
         let documents = self
-            .documents
+            .store
             .read()
-            .expect("viewer documents lock should not be poisoned")
+            .expect("viewer document store lock should not be poisoned")
+            .documents
             .iter()
             .enumerate()
             .map(|(document_id, document)| {
@@ -56,27 +172,33 @@ impl ViewerState {
             .collect::<Vec<_>>();
 
         for (document_id, identifier, canonical_path, stored_source, kind) in documents {
-            let Ok(source) = fs::read_to_string(&canonical_path) else {
+            let Some(source) = read_bounded_utf8_file(&canonical_path, MAX_SOURCE_SIZE) else {
                 continue;
             };
             if source == stored_source {
                 continue;
             }
 
+            let known_document_ids = self
+                .store
+                .read()
+                .expect("viewer document store lock should not be poisoned")
+                .known_document_ids
+                .clone();
             let rendered = render_document(
                 &source,
                 document_id,
                 &identifier,
                 &canonical_path,
                 kind,
-                &self.known_document_ids,
+                &known_document_ids,
                 &self.source_links,
             );
-            let mut documents = self
-                .documents
+            let mut store = self
+                .store
                 .write()
-                .expect("viewer documents lock should not be poisoned");
-            let document = &mut documents[document_id];
+                .expect("viewer document store lock should not be poisoned");
+            let document = &mut store.documents[document_id];
             if document.source == stored_source {
                 document.replace(source, rendered);
             }
@@ -84,13 +206,13 @@ impl ViewerState {
     }
 }
 
-pub(super) struct ViewerDocument {
-    pub(super) identifier: String,
-    pub(super) canonical_path: PathBuf,
+struct ViewerDocument {
+    identifier: String,
+    canonical_path: PathBuf,
     source: String,
     kind: DocumentKind,
-    pub(super) rendered: RenderedDocument,
-    pub(super) revision: u64,
+    rendered: RenderedDocument,
+    revision: u64,
 }
 
 impl ViewerDocument {
@@ -145,9 +267,13 @@ pub(super) fn viewer_state(
         .collect();
 
     Arc::new(ViewerState {
-        documents: RwLock::new(documents),
-        known_documents,
-        known_document_ids,
+        store: RwLock::new(DocumentStore {
+            documents,
+            known_documents,
+            known_document_ids,
+            admitted_count: 0,
+        }),
+        admission_lock: Mutex::new(()),
         source_links,
         initial_document,
         client,
@@ -190,9 +316,10 @@ pub(super) async fn watch_documents(state: Arc<ViewerState>) {
 mod tests {
     use std::{fs, path::PathBuf};
 
-    use super::viewer_state;
+    use super::{viewer_state, MAX_ADMITTED_DOCUMENTS};
     use crate::{
         plantuml::PUBLIC_SERVER,
+        source_link::MAX_SOURCE_SIZE,
         target::{DocumentKind, MarkdownDocument},
         viewer::rendering::renderer_client,
     };
@@ -237,13 +364,16 @@ mod tests {
 
         // Assert
         let revision = state.document_revision(0);
-        let documents = state
-            .documents
+        let store = state
+            .store
             .read()
-            .expect("viewer documents lock should not be poisoned");
+            .expect("viewer document store lock should not be poisoned");
         assert_eq!(revision, Some(1));
-        assert!(documents[0].rendered.html.contains("After refresh"));
-        assert!(documents[0].rendered.html.contains("Changed content."));
+        assert!(store.documents[0].rendered.html.contains("After refresh"));
+        assert!(store.documents[0]
+            .rendered
+            .html
+            .contains("Changed content."));
         fs::remove_file(path).expect("test document should be removable");
     }
 
@@ -272,12 +402,15 @@ mod tests {
 
         // Assert
         let revision = state.document_revision(0);
-        let documents = state
-            .documents
+        let store = state
+            .store
             .read()
-            .expect("viewer documents lock should not be poisoned");
+            .expect("viewer document store lock should not be poisoned");
         assert_eq!(revision, Some(0));
-        assert!(documents[0].rendered.html.contains("Readable document"));
+        assert!(store.documents[0]
+            .rendered
+            .html
+            .contains("Readable document"));
     }
 
     #[test]
@@ -317,13 +450,99 @@ mod tests {
         state.refresh_known_documents();
 
         // Assert
-        let documents = state
-            .documents
+        let store = state
+            .store
             .read()
-            .expect("viewer documents lock should not be poisoned");
-        assert!(documents[0].rendered.html.contains("href=\"vscode://file/"));
-        assert!(documents[0].rendered.html.contains("/src/lib.rs\""));
-        drop(documents);
+            .expect("viewer document store lock should not be poisoned");
+        assert!(store.documents[0]
+            .rendered
+            .html
+            .contains(r#"href="/source/src/lib.rs""#));
+        assert!(!store.documents[0].rendered.html.contains("vscode://"));
+        assert!(!store.documents[0]
+            .rendered
+            .html
+            .contains("source-link-indicator"));
+        drop(store);
+        fs::remove_dir_all(root).expect("test fixture should be removable");
+    }
+
+    #[test]
+    fn newly_created_document_then_admits_under_cap_and_rejects_after_cap() {
+        // Arrange
+        let root = std::env::temp_dir().join(format!("lens-admission-cap-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("docs")).expect("docs directory should be creatable");
+        let readme_path = root.join("README.md");
+        fs::write(&readme_path, "# Initial").expect("readme should be writable");
+        let canonical_root = fs::canonicalize(&root).expect("root should canonicalize");
+        let canonical_readme = fs::canonicalize(readme_path).expect("readme should canonicalize");
+        let state = viewer_state(
+            canonical_root,
+            vec![file_backed_test_document(canonical_readme, "# Initial")],
+            0,
+            renderer_client().expect("test client should initialize"),
+            test_server(),
+            "test-session-token".to_owned(),
+        );
+        for index in 0..MAX_ADMITTED_DOCUMENTS {
+            let relative = format!("docs/doc-{index}.md");
+            fs::write(root.join(&relative), format!("# Doc {index}"))
+                .expect("admitted doc should be writable");
+            assert!(
+                state.resolve_or_admit_document(&relative).is_some(),
+                "admission {index} should succeed"
+            );
+        }
+        let extra = "docs/extra.md";
+        fs::write(root.join(extra), "# Extra").expect("extra doc should be writable");
+
+        // Act
+        let over_cap = state.resolve_or_admit_document(extra);
+        let existing_known = state.resolve_or_admit_document("README.md");
+        let existing_admitted = state.resolve_or_admit_document("docs/doc-0.md");
+
+        // Assert
+        assert_eq!(over_cap, None);
+        assert_eq!(existing_known, Some(0));
+        assert_eq!(existing_admitted, Some(1));
+        fs::remove_dir_all(root).expect("test fixture should be removable");
+    }
+
+    #[test]
+    fn newly_created_document_then_rejects_non_document_hidden_oversized_and_binary() {
+        // Arrange
+        let root =
+            std::env::temp_dir().join(format!("lens-admission-reject-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("src")).expect("src directory should be creatable");
+        let readme_path = root.join("README.md");
+        fs::write(&readme_path, "# Initial").expect("readme should be writable");
+        fs::write(root.join("src/main.rs"), "fn main() {}").expect("rs should be writable");
+        fs::write(root.join(".hidden.md"), "# Hidden").expect("hidden md should be writable");
+        fs::write(
+            root.join("huge.md"),
+            vec![b'a'; (MAX_SOURCE_SIZE as usize) + 1],
+        )
+        .expect("huge md should be writable");
+        fs::write(root.join("corrupt.md"), b"# Bad\0md").expect("corrupt md should be writable");
+        let canonical_root = fs::canonicalize(&root).expect("root should canonicalize");
+        let canonical_readme = fs::canonicalize(readme_path).expect("readme should canonicalize");
+        let state = viewer_state(
+            canonical_root,
+            vec![file_backed_test_document(canonical_readme, "# Initial")],
+            0,
+            renderer_client().expect("test client should initialize"),
+            test_server(),
+            "test-session-token".to_owned(),
+        );
+
+        // Act & Assert
+        assert_eq!(state.resolve_or_admit_document("src/main.rs"), None);
+        assert_eq!(state.resolve_or_admit_document(".hidden.md"), None);
+        assert_eq!(state.resolve_or_admit_document("huge.md"), None);
+        assert_eq!(state.resolve_or_admit_document("corrupt.md"), None);
+        assert_eq!(state.resolve_or_admit_document("missing.md"), None);
         fs::remove_dir_all(root).expect("test fixture should be removable");
     }
 }
