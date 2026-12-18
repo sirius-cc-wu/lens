@@ -1,6 +1,9 @@
 use std::fmt::Write as _;
 
-use crate::markdown::{escape_html, escape_html_into};
+use crate::{
+    markdown::{escape_html, escape_html_into},
+    source_link::AuthorizedSourceFile,
+};
 
 const APP_SCRIPT: &str = include_str!("assets/app.js");
 const APP_STYLESHEET: &str = include_str!("assets/app.css");
@@ -91,16 +94,24 @@ pub(super) fn document_unavailable_page(session_token: &str) -> String {
     )
 }
 
-pub(super) fn source_page(
-    relative_path: &str,
-    content: &str,
-    line_count: usize,
-    byte_size: u64,
-    revision: &str,
-    session_token: &str,
-) -> String {
-    let mut rows = String::with_capacity(content.len() + line_count * 96);
-    for (index, line) in content.lines().enumerate() {
+pub(super) struct SourceNotice<'a> {
+    pub(super) relative_path: &'a str,
+    pub(super) heading: &'a str,
+    pub(super) message: &'a str,
+    pub(super) revision: &'a str,
+}
+
+struct SourceShell<'a> {
+    main_classes: &'a str,
+    relative_path: &'a str,
+    revision: &'a str,
+    header_meta: &'a str,
+    body_html: &'a str,
+}
+
+pub(super) fn source_page(file: &AuthorizedSourceFile, session_token: &str) -> String {
+    let mut rows = String::with_capacity(file.content.len() + file.line_count * 96);
+    for (index, line) in file.content.lines().enumerate() {
         let line_number = index + 1;
         write!(
             rows,
@@ -111,40 +122,39 @@ pub(super) fn source_page(
         rows.push_str("</td></tr>");
     }
     let meta = format!(
-        r#"<span class="source-meta">{line_count} lines • {}</span>"#,
-        format_byte_size(byte_size),
+        r#"<span class="source-meta">{} lines • {}</span>"#,
+        file.line_count,
+        format_byte_size(file.byte_size),
     );
     let body = format!(
         r#"<article class="source-content"><table class="source-table"><tbody>{rows}</tbody></table></article>"#
     );
     source_shell(
-        "source-view",
-        relative_path,
-        revision,
-        &meta,
-        &body,
+        SourceShell {
+            main_classes: "source-view",
+            relative_path: &file.relative_identifier,
+            revision: &file.revision,
+            header_meta: &meta,
+            body_html: &body,
+        },
         session_token,
     )
 }
 
-pub(super) fn source_notice_page(
-    relative_path: &str,
-    heading: &str,
-    message: &str,
-    revision: &str,
-    session_token: &str,
-) -> String {
+pub(super) fn source_notice_page(notice: SourceNotice<'_>, session_token: &str) -> String {
     let body = format!(
         r#"<article class="source-notice-body"><h2>{}</h2><p>{}</p></article>"#,
-        escape_html(heading),
-        escape_html(message),
+        escape_html(notice.heading),
+        escape_html(notice.message),
     );
     source_shell(
-        "source-view source-notice",
-        relative_path,
-        revision,
-        "",
-        &body,
+        SourceShell {
+            main_classes: "source-view source-notice",
+            relative_path: notice.relative_path,
+            revision: notice.revision,
+            header_meta: "",
+            body_html: &body,
+        },
         session_token,
     )
 }
@@ -173,16 +183,12 @@ fn format_byte_size(bytes: u64) -> String {
     }
 }
 
-fn source_shell(
-    main_classes: &str,
-    relative_path: &str,
-    revision: &str,
-    header_meta: &str,
-    body_html: &str,
-    session_token: &str,
-) -> String {
-    let escaped_path = escape_html(relative_path);
-    let escaped_revision = escape_html(revision);
+fn source_shell(shell: SourceShell<'_>, session_token: &str) -> String {
+    let escaped_path = escape_html(shell.relative_path);
+    let escaped_revision = escape_html(shell.revision);
+    let main_classes = shell.main_classes;
+    let header_meta = shell.header_meta;
+    let body_html = shell.body_html;
     format!(
         r#"<!doctype html>
 <html lang="en">
@@ -512,9 +518,12 @@ mod tests {
 
     use super::{
         document_unavailable_page, format_oversized_notice_message, inject_capability,
-        katex_stylesheet, page, source_notice_page, source_page,
+        katex_stylesheet, page, source_notice_page, source_page, SourceNotice,
     };
-    use crate::{markdown::render, source_link::SourceLinkResolver};
+    use crate::{
+        markdown::render,
+        source_link::{AuthorizedSourceFile, SourceLinkResolver},
+    };
 
     const TEST_TOKEN: &str = "test-token";
 
@@ -1021,10 +1030,16 @@ mod tests {
     #[test]
     fn source_page_then_renders_escaped_lines_back_link_and_refresh_attributes() {
         // Arrange
-        let content = "if a < b && b > c {\n    println!(\"ok\");\n}\n";
+        let file = AuthorizedSourceFile {
+            relative_identifier: "src/lib.rs".to_owned(),
+            content: "if a < b && b > c {\n    println!(\"ok\");\n}\n".to_owned(),
+            line_count: 3,
+            byte_size: 42,
+            revision: "100:200:42".to_owned(),
+        };
 
         // Act
-        let rendered = source_page("src/lib.rs", content, 3, 42, "100:200:42", TEST_TOKEN);
+        let rendered = source_page(&file, TEST_TOKEN);
 
         // Assert
         assert!(rendered.contains(r#"<meta name="referrer" content="no-referrer">"#));
@@ -1042,12 +1057,24 @@ mod tests {
     #[test]
     fn source_page_with_empty_and_crlf_content_then_renders_consistent_rows() {
         // Arrange
-        let empty = "";
-        let crlf = "alpha\r\nbeta\r\n";
+        let empty = AuthorizedSourceFile {
+            relative_identifier: "empty.txt".to_owned(),
+            content: String::new(),
+            line_count: 0,
+            byte_size: 0,
+            revision: "1:0:0".to_owned(),
+        };
+        let crlf = AuthorizedSourceFile {
+            relative_identifier: "crlf.txt".to_owned(),
+            content: "alpha\r\nbeta\r\n".to_owned(),
+            line_count: 2,
+            byte_size: 12,
+            revision: "1:0:12".to_owned(),
+        };
 
         // Act
-        let empty_html = source_page("empty.txt", empty, 0, 0, "1:0:0", TEST_TOKEN);
-        let crlf_html = source_page("crlf.txt", crlf, 2, 12, "1:0:12", TEST_TOKEN);
+        let empty_html = source_page(&empty, TEST_TOKEN);
+        let crlf_html = source_page(&crlf, TEST_TOKEN);
 
         // Assert
         assert!(empty_html.contains("0 lines • 0 B"));
@@ -1064,10 +1091,12 @@ mod tests {
 
         // Act
         let rendered = source_notice_page(
-            "fixtures/huge.bin",
-            "File too large to display",
-            message,
-            "10:20:10485760",
+            SourceNotice {
+                relative_path: "fixtures/huge.bin",
+                heading: "File too large to display",
+                message,
+                revision: "10:20:10485760",
+            },
             TEST_TOKEN,
         );
 

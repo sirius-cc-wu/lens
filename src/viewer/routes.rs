@@ -13,7 +13,7 @@ use super::{
     page::{
         app_script, app_stylesheet, content_security_policy, document_unavailable_page,
         format_oversized_notice_message, katex_script, katex_stylesheet, mermaid_script, page,
-        source_notice_page, source_page,
+        source_notice_page, source_page, SourceNotice,
     },
     rendering::request_diagram,
     state::ViewerState,
@@ -114,34 +114,36 @@ async fn source_view(
     let state_clone = state.clone();
     let rendered_page = tokio::task::spawn_blocking(move || {
         match state_clone.resolve_source_content(&source_path) {
-            SourceResolution::Authorized(file) => Some(source_page(
-                &file.relative_identifier,
-                &file.content,
-                file.line_count,
-                file.byte_size,
-                &file.revision,
-                &state_clone.session_token,
-            )),
+            SourceResolution::Authorized(file) => {
+                Some(source_page(&file, &state_clone.session_token))
+            }
             SourceResolution::TooLarge {
                 relative_identifier,
                 byte_size,
                 max_allowed,
                 revision,
-            } => Some(source_notice_page(
-                &relative_identifier,
-                "File too large to display",
-                &format_oversized_notice_message(byte_size, max_allowed),
-                &revision,
-                &state_clone.session_token,
-            )),
+            } => {
+                let message = format_oversized_notice_message(byte_size, max_allowed);
+                Some(source_notice_page(
+                    SourceNotice {
+                        relative_path: &relative_identifier,
+                        heading: "File too large to display",
+                        message: &message,
+                        revision: &revision,
+                    },
+                    &state_clone.session_token,
+                ))
+            }
             SourceResolution::Binary {
                 relative_identifier,
                 revision,
             } => Some(source_notice_page(
-                &relative_identifier,
-                "Binary file",
-                "Binary file cannot be displayed as text.",
-                &revision,
+                SourceNotice {
+                    relative_path: &relative_identifier,
+                    heading: "Binary file",
+                    message: "Binary file cannot be displayed as text.",
+                    revision: &revision,
+                },
                 &state_clone.session_token,
             )),
             SourceResolution::NotFoundOrUnauthorized => None,
