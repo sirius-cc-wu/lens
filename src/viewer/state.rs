@@ -27,6 +27,28 @@ struct DocumentStore {
     admitted_count: usize,
 }
 
+impl DocumentStore {
+    fn push_admitted(&mut self, expected_index: usize, document: ViewerDocument) -> usize {
+        debug_assert_eq!(self.documents.len(), expected_index);
+        let identifier = document.identifier.clone();
+        self.documents.push(document);
+        self.known_documents
+            .insert(identifier.clone(), expected_index);
+        self.known_document_ids.insert(identifier);
+        self.admitted_count += 1;
+        expected_index
+    }
+}
+
+enum AdmissionSlot {
+    Existing(usize),
+    Ready {
+        next_index: usize,
+        known_ids: BTreeSet<String>,
+    },
+    CapReached,
+}
+
 pub(super) struct ViewerState {
     store: RwLock<DocumentStore>,
     admission_lock: Mutex<()>,
@@ -91,6 +113,23 @@ impl ViewerState {
         self.source_links.source_revision(relative_path)
     }
 
+    fn reserve_admission_slot(&self, canonical_id: &str) -> AdmissionSlot {
+        let store = self
+            .store
+            .read()
+            .expect("viewer document store lock should not be poisoned");
+        if let Some(index) = store.known_documents.index(canonical_id) {
+            return AdmissionSlot::Existing(index);
+        }
+        if store.admitted_count >= MAX_ADMITTED_DOCUMENTS {
+            return AdmissionSlot::CapReached;
+        }
+        AdmissionSlot::Ready {
+            next_index: store.documents.len(),
+            known_ids: store.known_document_ids.clone(),
+        }
+    }
+
     pub(super) fn resolve_or_admit_document(&self, document_id: &str) -> Option<usize> {
         if let Some(index) = self.known_document_index(document_id) {
             return Some(index);
@@ -105,18 +144,13 @@ impl ViewerState {
             .lock()
             .expect("viewer document admission lock should not be poisoned");
 
-        let (next_index, mut known_ids) = {
-            let store = self
-                .store
-                .read()
-                .expect("viewer document store lock should not be poisoned");
-            if let Some(index) = store.known_documents.index(&canonical_id) {
-                return Some(index);
-            }
-            if store.admitted_count >= MAX_ADMITTED_DOCUMENTS {
-                return None;
-            }
-            (store.documents.len(), store.known_document_ids.clone())
+        let (next_index, mut known_ids) = match self.reserve_admission_slot(&canonical_id) {
+            AdmissionSlot::Existing(index) => return Some(index),
+            AdmissionSlot::CapReached => return None,
+            AdmissionSlot::Ready {
+                next_index,
+                known_ids,
+            } => (next_index, known_ids),
         };
 
         let source = read_bounded_utf8_from_file(file, MAX_SOURCE_SIZE)?;
@@ -131,25 +165,22 @@ impl ViewerState {
             &self.source_links,
         );
 
-        let mut store = self
+        let index = self
             .store
             .write()
-            .expect("viewer document store lock should not be poisoned");
-        debug_assert_eq!(store.documents.len(), next_index);
-        store.documents.push(ViewerDocument {
-            identifier: canonical_id.clone(),
-            canonical_path,
-            source,
-            kind,
-            rendered,
-            revision: 0,
-        });
-        store
-            .known_documents
-            .insert(canonical_id.clone(), next_index);
-        store.known_document_ids.insert(canonical_id);
-        store.admitted_count += 1;
-        Some(next_index)
+            .expect("viewer document store lock should not be poisoned")
+            .push_admitted(
+                next_index,
+                ViewerDocument {
+                    identifier: canonical_id,
+                    canonical_path,
+                    source,
+                    kind,
+                    rendered,
+                    revision: 0,
+                },
+            );
+        Some(index)
     }
 
     fn refresh_known_documents(&self) {

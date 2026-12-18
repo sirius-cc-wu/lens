@@ -1,6 +1,10 @@
 use std::fmt::Write as _;
 
-use crate::markdown::{escape_html, escape_html_into};
+use super::capability::inject_capability;
+use crate::{
+    markdown::{escape_html, escape_html_into},
+    source_link::AuthorizedSourceFile,
+};
 
 const APP_SCRIPT: &str = include_str!("assets/app.js");
 const APP_STYLESHEET: &str = include_str!("assets/app.css");
@@ -91,16 +95,24 @@ pub(super) fn document_unavailable_page(session_token: &str) -> String {
     )
 }
 
-pub(super) fn source_page(
-    relative_path: &str,
-    content: &str,
-    line_count: usize,
-    byte_size: u64,
-    revision: &str,
-    session_token: &str,
-) -> String {
-    let mut rows = String::with_capacity(content.len() + line_count * 96);
-    for (index, line) in content.lines().enumerate() {
+pub(super) struct SourceNotice<'a> {
+    pub(super) relative_path: &'a str,
+    pub(super) heading: &'a str,
+    pub(super) message: &'a str,
+    pub(super) revision: &'a str,
+}
+
+struct SourceShell<'a> {
+    main_classes: &'a str,
+    relative_path: &'a str,
+    revision: &'a str,
+    header_meta: &'a str,
+    body_html: &'a str,
+}
+
+pub(super) fn source_page(file: &AuthorizedSourceFile, session_token: &str) -> String {
+    let mut rows = String::with_capacity(file.content.len() + file.line_count * 96);
+    for (index, line) in file.content.lines().enumerate() {
         let line_number = index + 1;
         write!(
             rows,
@@ -111,40 +123,39 @@ pub(super) fn source_page(
         rows.push_str("</td></tr>");
     }
     let meta = format!(
-        r#"<span class="source-meta">{line_count} lines • {}</span>"#,
-        format_byte_size(byte_size),
+        r#"<span class="source-meta">{} lines • {}</span>"#,
+        file.line_count,
+        format_byte_size(file.byte_size),
     );
     let body = format!(
         r#"<article class="source-content"><table class="source-table"><tbody>{rows}</tbody></table></article>"#
     );
     source_shell(
-        "source-view",
-        relative_path,
-        revision,
-        &meta,
-        &body,
+        SourceShell {
+            main_classes: "source-view",
+            relative_path: &file.relative_identifier,
+            revision: &file.revision,
+            header_meta: &meta,
+            body_html: &body,
+        },
         session_token,
     )
 }
 
-pub(super) fn source_notice_page(
-    relative_path: &str,
-    heading: &str,
-    message: &str,
-    revision: &str,
-    session_token: &str,
-) -> String {
+pub(super) fn source_notice_page(notice: SourceNotice<'_>, session_token: &str) -> String {
     let body = format!(
         r#"<article class="source-notice-body"><h2>{}</h2><p>{}</p></article>"#,
-        escape_html(heading),
-        escape_html(message),
+        escape_html(notice.heading),
+        escape_html(notice.message),
     );
     source_shell(
-        "source-view source-notice",
-        relative_path,
-        revision,
-        "",
-        &body,
+        SourceShell {
+            main_classes: "source-view source-notice",
+            relative_path: notice.relative_path,
+            revision: notice.revision,
+            header_meta: "",
+            body_html: &body,
+        },
         session_token,
     )
 }
@@ -173,16 +184,12 @@ fn format_byte_size(bytes: u64) -> String {
     }
 }
 
-fn source_shell(
-    main_classes: &str,
-    relative_path: &str,
-    revision: &str,
-    header_meta: &str,
-    body_html: &str,
-    session_token: &str,
-) -> String {
-    let escaped_path = escape_html(relative_path);
-    let escaped_revision = escape_html(revision);
+fn source_shell(shell: SourceShell<'_>, session_token: &str) -> String {
+    let escaped_path = escape_html(shell.relative_path);
+    let escaped_revision = escape_html(shell.revision);
+    let main_classes = shell.main_classes;
+    let header_meta = shell.header_meta;
+    let body_html = shell.body_html;
     format!(
         r#"<!doctype html>
 <html lang="en">
@@ -206,302 +213,6 @@ fn source_shell(
     )
 }
 
-struct CapabilityAttribute {
-    tag: &'static str,
-    attr: &'static str,
-    url_prefix: &'static str,
-}
-
-const CAPABILITY_ATTRIBUTES: &[CapabilityAttribute] = &[
-    CapabilityAttribute {
-        tag: "a",
-        attr: "href",
-        url_prefix: "/documents/",
-    },
-    CapabilityAttribute {
-        tag: "a",
-        attr: "href",
-        url_prefix: "/source/",
-    },
-    CapabilityAttribute {
-        tag: "img",
-        attr: "src",
-        url_prefix: "/diagrams/",
-    },
-];
-
-pub(super) fn inject_capability(html: &str, token: &str) -> String {
-    scan(html, token)
-}
-
-fn is_capability_attribute(tag: &str, attr: &str, url: &str) -> bool {
-    CAPABILITY_ATTRIBUTES.iter().any(|cap| {
-        tag.eq_ignore_ascii_case(cap.tag)
-            && attr.eq_ignore_ascii_case(cap.attr)
-            && url.starts_with(cap.url_prefix)
-    })
-}
-
-fn find_fragment_delimiter(url: &str) -> Option<usize> {
-    url.match_indices('#').find_map(|(idx, _)| {
-        if idx > 0 && url.as_bytes()[idx - 1] == b'&' {
-            None
-        } else {
-            Some(idx)
-        }
-    })
-}
-
-fn push_capability_url(result: &mut String, url: &str, token: &str) {
-    let fragment_start = find_fragment_delimiter(url);
-    let (base, fragment) = match fragment_start {
-        Some(pos) => (&url[..pos], Some(&url[pos + 1..])),
-        None => (url, None),
-    };
-    result.push_str(base);
-    if base.contains('?') {
-        result.push_str("&token=");
-    } else {
-        result.push_str("?token=");
-    }
-    result.push_str(token);
-    if let Some(f) = fragment {
-        result.push('#');
-        result.push_str(f);
-    }
-}
-
-fn find_tag_end(html: &str, start: usize) -> Option<usize> {
-    let bytes = html.as_bytes();
-    let mut i = start;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'>' => return Some(i + 1),
-            b'"' => {
-                i += 1;
-                while i < bytes.len() && bytes[i] != b'"' {
-                    i += 1;
-                }
-                if i < bytes.len() {
-                    i += 1;
-                }
-            }
-            b'\'' => {
-                i += 1;
-                while i < bytes.len() && bytes[i] != b'\'' {
-                    i += 1;
-                }
-                if i < bytes.len() {
-                    i += 1;
-                }
-            }
-            _ => i += 1,
-        }
-    }
-    None
-}
-
-fn scan(html: &str, token: &str) -> String {
-    let mut result = String::with_capacity(html.len() + 128);
-    let bytes = html.as_bytes();
-    let mut cursor = 0;
-
-    while cursor < bytes.len() {
-        let Some(rel_lt) = bytes[cursor..].iter().position(|&b| b == b'<') else {
-            result.push_str(&html[cursor..]);
-            break;
-        };
-
-        let tag_start = cursor + rel_lt;
-        result.push_str(&html[cursor..tag_start]);
-
-        let after_lt = tag_start + 1;
-        if after_lt >= bytes.len() {
-            result.push('<');
-            break;
-        }
-
-        if html[after_lt..].starts_with("!--") {
-            if let Some(end_offset) = html[after_lt + 3..].find("-->") {
-                let end = after_lt + 3 + end_offset + 3;
-                result.push_str(&html[tag_start..end]);
-                cursor = end;
-            } else {
-                result.push_str(&html[tag_start..]);
-                break;
-            }
-            continue;
-        }
-
-        if bytes[after_lt] == b'/' || bytes[after_lt] == b'!' || bytes[after_lt] == b'?' {
-            if let Some(gt_offset) = bytes[after_lt..].iter().position(|&b| b == b'>') {
-                let end = after_lt + gt_offset + 1;
-                result.push_str(&html[tag_start..end]);
-                cursor = end;
-            } else {
-                result.push_str(&html[tag_start..]);
-                break;
-            }
-            continue;
-        }
-
-        if !bytes[after_lt].is_ascii_alphabetic() {
-            result.push('<');
-            cursor = after_lt;
-            continue;
-        }
-
-        let mut name_end = after_lt + 1;
-        while name_end < bytes.len()
-            && !bytes[name_end].is_ascii_whitespace()
-            && bytes[name_end] != b'>'
-            && bytes[name_end] != b'/'
-        {
-            name_end += 1;
-        }
-        let tag_name = &html[after_lt..name_end];
-
-        let Some(tag_end) = find_tag_end(html, name_end) else {
-            result.push_str(&html[tag_start..]);
-            break;
-        };
-
-        let matches_capability_tag = CAPABILITY_ATTRIBUTES
-            .iter()
-            .any(|cap| tag_name.eq_ignore_ascii_case(cap.tag));
-
-        if !matches_capability_tag {
-            result.push_str(&html[tag_start..tag_end]);
-            cursor = tag_end;
-            continue;
-        }
-
-        result.push_str(&html[tag_start..name_end]);
-        let mut idx = name_end;
-
-        while idx < tag_end {
-            let ws_start = idx;
-            while idx < tag_end && bytes[idx].is_ascii_whitespace() {
-                idx += 1;
-            }
-            result.push_str(&html[ws_start..idx]);
-            if idx >= tag_end {
-                break;
-            }
-
-            if bytes[idx] == b'>' {
-                result.push_str(&html[idx..tag_end]);
-                break;
-            }
-            if bytes[idx] == b'/' {
-                if idx + 1 < tag_end && bytes[idx + 1] == b'>' {
-                    result.push_str("/>");
-                    break;
-                } else {
-                    result.push('/');
-                    idx += 1;
-                    continue;
-                }
-            }
-
-            let attr_name_start = idx;
-            while idx < tag_end
-                && !bytes[idx].is_ascii_whitespace()
-                && bytes[idx] != b'='
-                && bytes[idx] != b'>'
-                && bytes[idx] != b'/'
-                && bytes[idx] != b'"'
-                && bytes[idx] != b'\''
-            {
-                idx += 1;
-            }
-            if idx == attr_name_start {
-                result.push(bytes[idx] as char);
-                idx += 1;
-                continue;
-            }
-            let attr_name = &html[attr_name_start..idx];
-            result.push_str(attr_name);
-
-            let ws_eq_start = idx;
-            while idx < tag_end && bytes[idx].is_ascii_whitespace() {
-                idx += 1;
-            }
-
-            if idx >= tag_end || bytes[idx] != b'=' {
-                result.push_str(&html[ws_eq_start..idx]);
-                continue;
-            }
-
-            result.push_str(&html[ws_eq_start..idx + 1]);
-            idx += 1;
-
-            let ws_val_start = idx;
-            while idx < tag_end && bytes[idx].is_ascii_whitespace() {
-                idx += 1;
-            }
-            result.push_str(&html[ws_val_start..idx]);
-            if idx >= tag_end {
-                break;
-            }
-
-            if bytes[idx] == b'"' {
-                result.push('"');
-                let val_start = idx + 1;
-                let mut val_end = val_start;
-                while val_end < tag_end && bytes[val_end] != b'"' {
-                    val_end += 1;
-                }
-                let val = &html[val_start..val_end];
-                if is_capability_attribute(tag_name, attr_name, val) {
-                    push_capability_url(&mut result, val, token);
-                } else {
-                    result.push_str(val);
-                }
-                if val_end < tag_end && bytes[val_end] == b'"' {
-                    result.push('"');
-                    idx = val_end + 1;
-                } else {
-                    idx = val_end;
-                }
-            } else if bytes[idx] == b'\'' {
-                result.push('\'');
-                let val_start = idx + 1;
-                let mut val_end = val_start;
-                while val_end < tag_end && bytes[val_end] != b'\'' {
-                    val_end += 1;
-                }
-                let val = &html[val_start..val_end];
-                if is_capability_attribute(tag_name, attr_name, val) {
-                    push_capability_url(&mut result, val, token);
-                } else {
-                    result.push_str(val);
-                }
-                if val_end < tag_end && bytes[val_end] == b'\'' {
-                    result.push('\'');
-                    idx = val_end + 1;
-                } else {
-                    idx = val_end;
-                }
-            } else {
-                let val_start = idx;
-                while idx < tag_end && !bytes[idx].is_ascii_whitespace() && bytes[idx] != b'>' {
-                    idx += 1;
-                }
-                let val = &html[val_start..idx];
-                if is_capability_attribute(tag_name, attr_name, val) {
-                    push_capability_url(&mut result, val, token);
-                } else {
-                    result.push_str(val);
-                }
-            }
-        }
-        cursor = tag_end;
-    }
-
-    result
-}
-
 pub(super) fn content_security_policy() -> &'static str {
     "default-src 'self'; base-uri 'none'; font-src 'self' data:; img-src 'self' data:; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'"
 }
@@ -511,10 +222,13 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::{
-        document_unavailable_page, format_oversized_notice_message, inject_capability,
-        katex_stylesheet, page, source_notice_page, source_page,
+        document_unavailable_page, format_oversized_notice_message, katex_stylesheet, page,
+        source_notice_page, source_page, SourceNotice,
     };
-    use crate::{markdown::render, source_link::SourceLinkResolver};
+    use crate::{
+        markdown::render,
+        source_link::{AuthorizedSourceFile, SourceLinkResolver},
+    };
 
     const TEST_TOKEN: &str = "test-token";
 
@@ -606,20 +320,6 @@ mod tests {
                 "All fonts in KaTeX CSS must be inlined data: URIs, found: {url}"
             );
         }
-    }
-
-    #[test]
-    fn inject_capability_then_attaches_token_to_document_and_diagram_urls() {
-        // Arrange
-        let html = r#"<p><a href="/documents/README.md#install">Install</a></p><img src="/diagrams/0/0" alt="Diagram"><a href="https://example.com">External</a>"#;
-
-        // Act
-        let injected = inject_capability(html, TEST_TOKEN);
-
-        // Assert
-        assert!(injected.contains(r#"href="/documents/README.md?token=test-token#install""#));
-        assert!(injected.contains(r#"src="/diagrams/0/0?token=test-token""#));
-        assert!(injected.contains(r#"href="https://example.com""#));
     }
 
     #[test]
@@ -720,201 +420,6 @@ mod tests {
     }
 
     #[test]
-    fn body_text_resembling_document_attribute_then_remains_byte_identical() {
-        // Arrange
-        let html = r#"<p>href="/documents/a.md"</p>"#;
-
-        // Act
-        let injected = inject_capability(html, TEST_TOKEN);
-
-        // Assert
-        assert_eq!(injected, html);
-    }
-
-    #[test]
-    fn code_text_resembling_anchor_markup_then_remains_byte_identical() {
-        // Arrange
-        let html = r#"<pre><code>&lt;a href="/documents/a.md"&gt;</code></pre>"#;
-
-        // Act
-        let injected = inject_capability(html, TEST_TOKEN);
-
-        // Assert
-        assert_eq!(injected, html);
-    }
-
-    #[test]
-    fn attribute_name_ending_in_href_then_is_not_rewritten() {
-        // Arrange
-        let html = r#"<a title="x" data-href="/documents/a.md" href="https://example.com">"#;
-
-        // Act
-        let injected = inject_capability(html, TEST_TOKEN);
-
-        // Assert
-        assert_eq!(injected, html);
-    }
-
-    #[test]
-    fn capability_attribute_on_other_element_then_is_not_rewritten() {
-        // Arrange
-        let html = r#"<link href="/documents/a.md"><h1 src="/diagrams/0/0">Title</h1>"#;
-
-        // Act
-        let injected = inject_capability(html, TEST_TOKEN);
-
-        // Assert
-        assert_eq!(injected, html);
-    }
-
-    #[test]
-    fn document_link_with_apostrophe_then_preserves_path_and_fragment() {
-        // Arrange
-        let html = r#"<a href="/documents/O&#x27;Reilly.md#intro">"#;
-
-        // Act
-        let injected = inject_capability(html, TEST_TOKEN);
-
-        // Assert
-        assert_eq!(
-            injected,
-            r#"<a href="/documents/O&#x27;Reilly.md?token=test-token#intro">"#
-        );
-    }
-
-    #[test]
-    fn document_link_with_fragment_then_inserts_token_before_fragment() {
-        // Arrange
-        let html = r#"<a href="/documents/guide.md#install">"#;
-
-        // Act
-        let injected = inject_capability(html, TEST_TOKEN);
-
-        // Assert
-        assert_eq!(
-            injected,
-            r#"<a href="/documents/guide.md?token=test-token#install">"#
-        );
-    }
-
-    #[test]
-    fn document_link_with_existing_query_then_appends_token_with_ampersand() {
-        // Arrange
-        let html = r#"<a href="/documents/guide.md?preview=true">"#;
-
-        // Act
-        let injected = inject_capability(html, TEST_TOKEN);
-
-        // Assert
-        assert_eq!(
-            injected,
-            r#"<a href="/documents/guide.md?preview=true&token=test-token">"#
-        );
-    }
-
-    #[test]
-    fn document_link_with_query_and_fragment_then_preserves_query_and_fragment() {
-        // Arrange
-        let html = r#"<a href="/documents/guide.md?preview=true#install">"#;
-
-        // Act
-        let injected = inject_capability(html, TEST_TOKEN);
-
-        // Assert
-        assert_eq!(
-            injected,
-            r#"<a href="/documents/guide.md?preview=true&token=test-token#install">"#
-        );
-    }
-
-    #[test]
-    fn diagram_image_with_trailing_boolean_attribute_then_appends_token() {
-        // Arrange
-        let html = r#"<img src="/diagrams/0/0" alt="d" data-diagram>"#;
-
-        // Act
-        let injected = inject_capability(html, TEST_TOKEN);
-
-        // Assert
-        assert_eq!(
-            injected,
-            r#"<img src="/diagrams/0/0?token=test-token" alt="d" data-diagram>"#
-        );
-    }
-
-    #[test]
-    fn truncated_tag_then_copies_remainder_unchanged() {
-        // Arrange
-        let html = r#"<a href="/documents/a.md""#;
-
-        // Act
-        let injected = inject_capability(html, TEST_TOKEN);
-
-        // Assert
-        assert_eq!(injected, html);
-    }
-
-    #[test]
-    fn non_ascii_text_around_tags_then_is_preserved() {
-        // Arrange
-        let html = r#"<p>你好 <a href="/documents/指南.md#安装">安装</a> 世界 🚀</p>"#;
-
-        // Act
-        let injected = inject_capability(html, TEST_TOKEN);
-
-        // Assert
-        assert_eq!(
-            injected,
-            r#"<p>你好 <a href="/documents/指南.md?token=test-token#安装">安装</a> 世界 🚀</p>"#
-        );
-    }
-
-    #[test]
-    fn document_link_with_decimal_apostrophe_entity_then_preserves_path_and_fragment() {
-        // Arrange
-        let html = r#"<a href="/documents/O&#39;Reilly.md#intro">"#;
-
-        // Act
-        let injected = inject_capability(html, TEST_TOKEN);
-
-        // Assert
-        assert_eq!(
-            injected,
-            r#"<a href="/documents/O&#39;Reilly.md?token=test-token#intro">"#
-        );
-    }
-
-    #[test]
-    fn document_link_with_entity_and_no_fragment_then_appends_token() {
-        // Arrange
-        let html = r#"<a href="/documents/O&#x27;Reilly.md">"#;
-
-        // Act
-        let injected = inject_capability(html, TEST_TOKEN);
-
-        // Assert
-        assert_eq!(
-            injected,
-            r#"<a href="/documents/O&#x27;Reilly.md?token=test-token">"#
-        );
-    }
-
-    #[test]
-    fn document_link_with_encoded_ampersand_before_fragment_then_splits_at_fragment() {
-        // Arrange
-        let html = r#"<a href="/documents/guide.md?foo=1&amp;#intro">"#;
-
-        // Act
-        let injected = inject_capability(html, TEST_TOKEN);
-
-        // Assert
-        assert_eq!(
-            injected,
-            r#"<a href="/documents/guide.md?foo=1&amp;&token=test-token#intro">"#
-        );
-    }
-
-    #[test]
     fn markdown_code_span_with_document_anchor_text_then_page_adds_no_token_to_code() {
         // Arrange
         let markdown = "Here is a code span: `<a href=\"/documents/a.md\">`";
@@ -1004,27 +509,18 @@ mod tests {
     }
 
     #[test]
-    fn inject_capability_then_attaches_token_to_source_urls_preserving_fragments() {
-        // Arrange
-        let html = r#"<p><a href="/source/src/lib.rs#L10-L20">Source</a></p>"#;
-
-        // Act
-        let injected = inject_capability(html, TEST_TOKEN);
-
-        // Assert
-        assert_eq!(
-            injected,
-            r#"<p><a href="/source/src/lib.rs?token=test-token#L10-L20">Source</a></p>"#
-        );
-    }
-
-    #[test]
     fn source_page_then_renders_escaped_lines_back_link_and_refresh_attributes() {
         // Arrange
-        let content = "if a < b && b > c {\n    println!(\"ok\");\n}\n";
+        let file = AuthorizedSourceFile {
+            relative_identifier: "src/lib.rs".to_owned(),
+            content: "if a < b && b > c {\n    println!(\"ok\");\n}\n".to_owned(),
+            line_count: 3,
+            byte_size: 42,
+            revision: "100:200:42".to_owned(),
+        };
 
         // Act
-        let rendered = source_page("src/lib.rs", content, 3, 42, "100:200:42", TEST_TOKEN);
+        let rendered = source_page(&file, TEST_TOKEN);
 
         // Assert
         assert!(rendered.contains(r#"<meta name="referrer" content="no-referrer">"#));
@@ -1042,12 +538,24 @@ mod tests {
     #[test]
     fn source_page_with_empty_and_crlf_content_then_renders_consistent_rows() {
         // Arrange
-        let empty = "";
-        let crlf = "alpha\r\nbeta\r\n";
+        let empty = AuthorizedSourceFile {
+            relative_identifier: "empty.txt".to_owned(),
+            content: String::new(),
+            line_count: 0,
+            byte_size: 0,
+            revision: "1:0:0".to_owned(),
+        };
+        let crlf = AuthorizedSourceFile {
+            relative_identifier: "crlf.txt".to_owned(),
+            content: "alpha\r\nbeta\r\n".to_owned(),
+            line_count: 2,
+            byte_size: 12,
+            revision: "1:0:12".to_owned(),
+        };
 
         // Act
-        let empty_html = source_page("empty.txt", empty, 0, 0, "1:0:0", TEST_TOKEN);
-        let crlf_html = source_page("crlf.txt", crlf, 2, 12, "1:0:12", TEST_TOKEN);
+        let empty_html = source_page(&empty, TEST_TOKEN);
+        let crlf_html = source_page(&crlf, TEST_TOKEN);
 
         // Assert
         assert!(empty_html.contains("0 lines • 0 B"));
@@ -1064,10 +572,12 @@ mod tests {
 
         // Act
         let rendered = source_notice_page(
-            "fixtures/huge.bin",
-            "File too large to display",
-            message,
-            "10:20:10485760",
+            SourceNotice {
+                relative_path: "fixtures/huge.bin",
+                heading: "File too large to display",
+                message,
+                revision: "10:20:10485760",
+            },
             TEST_TOKEN,
         );
 
