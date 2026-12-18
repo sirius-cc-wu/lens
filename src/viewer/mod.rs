@@ -3,6 +3,7 @@ use std::{future::Future, net::TcpListener};
 use anyhow::{Context, Result};
 use tokio::{sync::oneshot, task::JoinHandle};
 
+mod capability;
 mod known_documents;
 mod page;
 mod rendering;
