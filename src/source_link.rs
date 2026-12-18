@@ -606,7 +606,7 @@ mod tests {
         // Arrange
         let fixture = Fixture::new("valid-source-content");
         let path = fixture.root.join("src/main.rs");
-        fs::write(&path, "fn main() {}\nprintln!(\"hi\");\n")
+        fs::write(path, "fn main() {}\nprintln!(\"hi\");\n")
             .expect("source fixture should be writable");
         let resolver = fixture.resolver();
 
@@ -694,7 +694,7 @@ mod tests {
         // Arrange
         let fixture = Fixture::new("authorized-hidden");
         let hidden = fixture.root.join(".env");
-        fs::write(&hidden, vec![0u8; (MAX_SOURCE_SIZE as usize) + 10])
+        fs::write(hidden, vec![0u8; (MAX_SOURCE_SIZE as usize) + 10])
             .expect("hidden file should be writable");
         let resolver = fixture.resolver();
 
@@ -787,7 +787,7 @@ mod tests {
         // Arrange
         let fixture = Fixture::new("oversized-binary");
         let path = fixture.root.join("src/huge.bin");
-        fs::write(&path, vec![0u8; (MAX_SOURCE_SIZE as usize) + 100])
+        fs::write(path, vec![0u8; (MAX_SOURCE_SIZE as usize) + 100])
             .expect("oversized binary file should be writable");
         let resolver = fixture.resolver();
 

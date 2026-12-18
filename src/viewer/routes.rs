@@ -645,14 +645,14 @@ mod tests {
             let documents = vec![
                 MarkdownDocument {
                     identifier: "README.md".to_owned(),
-                    canonical_path: std::fs::canonicalize(&readme)
+                    canonical_path: std::fs::canonicalize(readme)
                         .expect("readme should canonicalize"),
                     source: "# Root\n\n[Code](src/lib.rs#L1)\n".to_owned(),
                     kind: DocumentKind::Markdown,
                 },
                 MarkdownDocument {
                     identifier: "source/guide.md".to_owned(),
-                    canonical_path: std::fs::canonicalize(&guide_in_source)
+                    canonical_path: std::fs::canonicalize(guide_in_source)
                         .expect("source/guide.md should canonicalize"),
                     source: "# Guide under source dir\n".to_owned(),
                     kind: DocumentKind::Markdown,

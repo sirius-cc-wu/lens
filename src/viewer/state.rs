@@ -476,7 +476,7 @@ mod tests {
         let readme_path = root.join("README.md");
         fs::write(&readme_path, "# Initial").expect("readme should be writable");
         let canonical_root = fs::canonicalize(&root).expect("root should canonicalize");
-        let canonical_readme = fs::canonicalize(&readme_path).expect("readme should canonicalize");
+        let canonical_readme = fs::canonicalize(readme_path).expect("readme should canonicalize");
         let state = viewer_state(
             canonical_root,
             vec![file_backed_test_document(canonical_readme, "# Initial")],
@@ -527,7 +527,7 @@ mod tests {
         .expect("huge md should be writable");
         fs::write(root.join("corrupt.md"), b"# Bad\0md").expect("corrupt md should be writable");
         let canonical_root = fs::canonicalize(&root).expect("root should canonicalize");
-        let canonical_readme = fs::canonicalize(&readme_path).expect("readme should canonicalize");
+        let canonical_readme = fs::canonicalize(readme_path).expect("readme should canonicalize");
         let state = viewer_state(
             canonical_root,
             vec![file_backed_test_document(canonical_readme, "# Initial")],

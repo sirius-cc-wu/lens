@@ -599,7 +599,7 @@ mod tests {
         .expect("document directory should be created");
         fs::write(&document_path, "# Design").expect("document should be created");
         fs::write(&source_path, "source").expect("source should be created");
-        fs::write(&spaced_path, "spaced").expect("spaced source should be created");
+        fs::write(spaced_path, "spaced").expect("spaced source should be created");
         let document_path = fs::canonicalize(document_path).expect("document should canonicalize");
         let source_links =
             SourceLinkResolver::new(fs::canonicalize(&root).expect("root should canonicalize"));
@@ -640,8 +640,8 @@ mod tests {
         )
         .expect("document directory should be created");
         fs::write(&document_path, "# Design").expect("document should be created");
-        fs::write(&sibling_colon_path, "sibling").expect("sibling colon source should be created");
-        fs::write(&parent_colon_path, "parent").expect("parent colon source should be created");
+        fs::write(sibling_colon_path, "sibling").expect("sibling colon source should be created");
+        fs::write(parent_colon_path, "parent").expect("parent colon source should be created");
         let document_path = fs::canonicalize(document_path).expect("document should canonicalize");
         let source_links =
             SourceLinkResolver::new(fs::canonicalize(&root).expect("root should canonicalize"));
@@ -756,7 +756,7 @@ mod tests {
         )
         .expect("document directory should be created");
         fs::write(&document_path, "# Intro").expect("document should be created");
-        fs::write(&readme_path, "# Readme").expect("readme should be created");
+        fs::write(readme_path, "# Readme").expect("readme should be created");
         let document_path = fs::canonicalize(document_path).expect("document should canonicalize");
         let source_links =
             SourceLinkResolver::new(fs::canonicalize(&root).expect("root should canonicalize"));
@@ -791,8 +791,8 @@ mod tests {
         fs::create_dir_all(new_puml_path.parent().expect("new puml parent"))
             .expect("diagrams directory should be created");
         fs::write(&document_path, "# Design").expect("document should be created");
-        fs::write(&new_md_path, "# Host Selection").expect("new md should be created");
-        fs::write(&new_puml_path, "@startuml\n@enduml").expect("new puml should be created");
+        fs::write(new_md_path, "# Host Selection").expect("new md should be created");
+        fs::write(new_puml_path, "@startuml\n@enduml").expect("new puml should be created");
         let document_path = fs::canonicalize(document_path).expect("document should canonicalize");
         let source_links =
             SourceLinkResolver::new(fs::canonicalize(&root).expect("root should canonicalize"));
