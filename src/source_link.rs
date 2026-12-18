@@ -1,9 +1,55 @@
 use std::{
-    fs::{self, File},
-    path::{Path, PathBuf},
+    fs::{self, File, OpenOptions},
+    io::Read,
+    path::{Component, Path, PathBuf},
+    time::UNIX_EPOCH,
 };
 
 use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, CONTROLS};
+
+#[allow(dead_code)] // Scaffolding: consumed in Slice 3
+pub(crate) const MAX_SOURCE_SIZE: u64 = 2 * 1024 * 1024;
+
+#[allow(dead_code)] // Scaffolding: consumed in Slice 2
+const ROUTE_SEGMENT_ENCODE_SET: &AsciiSet = &CONTROLS
+    .add(b' ')
+    .add(b'"')
+    .add(b'#')
+    .add(b'%')
+    .add(b'&')
+    .add(b'\'')
+    .add(b':')
+    .add(b'<')
+    .add(b'>')
+    .add(b'?');
+
+#[allow(dead_code)] // Scaffolding: consumed in Slice 3
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct AuthorizedSourceFile {
+    pub(crate) relative_identifier: String,
+    pub(crate) canonical_path: PathBuf,
+    pub(crate) content: String,
+    pub(crate) line_count: usize,
+    pub(crate) byte_size: u64,
+    pub(crate) revision: String,
+}
+
+#[allow(dead_code)] // Scaffolding: consumed in Slice 3
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum SourceResolution {
+    Authorized(AuthorizedSourceFile),
+    TooLarge {
+        relative_identifier: String,
+        byte_size: u64,
+        max_allowed: u64,
+        revision: String,
+    },
+    Binary {
+        relative_identifier: String,
+        revision: String,
+    },
+    NotFoundOrUnauthorized,
+}
 
 const VSCODE_PATH_ENCODE_SET: &AsciiSet = &CONTROLS
     .add(b' ')
@@ -45,33 +91,221 @@ impl SourceLinkResolver {
     }
 
     pub(crate) fn resolve(&self, current_document: &Path, destination: &str) -> Option<String> {
+        let (_, canonical_target) = self.resolve_relative_path(current_document, destination)?;
+        vscode_url(&canonical_target)
+    }
+
+    pub(crate) fn resolve_relative_path(
+        &self,
+        current_document: &Path,
+        destination: &str,
+    ) -> Option<(String, PathBuf)> {
         let current_document = identifier_relative_to(&self.document_root, current_document)?;
         let target_identifier = normalize_relative_link(&current_document, destination)?;
-        let mut candidate = self.document_root.clone();
-        let components = target_identifier.split('/').collect::<Vec<_>>();
+        self.resolve_validated_segments(&target_identifier)
+    }
 
-        for (index, component) in components.iter().enumerate() {
-            if component.starts_with('.') {
+    pub(crate) fn resolve_authorized_path(&self, relative_path: &str) -> Option<(String, PathBuf)> {
+        self.resolve_validated_segments(relative_path)
+    }
+
+    #[allow(dead_code)] // Scaffolding: consumed in Slice 3
+    pub(crate) fn resolve_source_content(&self, relative_path: &str) -> SourceResolution {
+        let Some((relative_identifier, canonical_path)) =
+            self.resolve_authorized_path(relative_path)
+        else {
+            return SourceResolution::NotFoundOrUnauthorized;
+        };
+        if crate::target::document_kind(&canonical_path).is_some() {
+            return SourceResolution::NotFoundOrUnauthorized;
+        }
+        match read_bounded_bytes(&canonical_path, MAX_SOURCE_SIZE) {
+            BoundedRead::Ok { bytes, revision } => {
+                if bytes.contains(&0) {
+                    return SourceResolution::Binary {
+                        relative_identifier,
+                        revision,
+                    };
+                }
+                let Ok(content) = String::from_utf8(bytes) else {
+                    return SourceResolution::Binary {
+                        relative_identifier,
+                        revision,
+                    };
+                };
+                let line_count = content.lines().count();
+                let byte_size = content.len() as u64;
+                SourceResolution::Authorized(AuthorizedSourceFile {
+                    relative_identifier,
+                    canonical_path,
+                    content,
+                    line_count,
+                    byte_size,
+                    revision,
+                })
+            }
+            BoundedRead::TooLarge {
+                byte_size,
+                revision,
+            } => SourceResolution::TooLarge {
+                relative_identifier,
+                byte_size,
+                max_allowed: MAX_SOURCE_SIZE,
+                revision,
+            },
+            BoundedRead::Unreadable => SourceResolution::NotFoundOrUnauthorized,
+        }
+    }
+
+    #[allow(dead_code)] // Scaffolding: consumed in Slice 3
+    pub(crate) fn source_revision(&self, relative_path: &str) -> Option<String> {
+        let (_, canonical_path) = self.resolve_authorized_path(relative_path)?;
+        if crate::target::document_kind(&canonical_path).is_some() {
+            return None;
+        }
+        let file = open_regular_file(&canonical_path)?;
+        let metadata = file.metadata().ok()?;
+        Some(revision_from_metadata(&metadata))
+    }
+
+    fn resolve_validated_segments(&self, relative_path: &str) -> Option<(String, PathBuf)> {
+        if relative_path.is_empty()
+            || relative_path.starts_with('/')
+            || relative_path.ends_with('/')
+            || relative_path.contains('\\')
+            || relative_path.contains('\0')
+            || Path::new(relative_path).is_absolute()
+            || !Path::new(relative_path)
+                .components()
+                .all(|component| matches!(component, Component::Normal(_)))
+        {
+            return None;
+        }
+
+        let mut candidate = self.document_root.clone();
+        let segments = relative_path.split('/').collect::<Vec<_>>();
+        for (index, segment) in segments.iter().enumerate() {
+            if segment.is_empty() || *segment == "." || *segment == ".." || segment.starts_with('.')
+            {
                 return None;
             }
-            candidate.push(component);
+            candidate.push(segment);
             let metadata = fs::symlink_metadata(&candidate).ok()?;
             if metadata.file_type().is_symlink() {
                 return None;
             }
-            let is_target = index + 1 == components.len();
-            if (!is_target && !metadata.is_dir()) || (is_target && !metadata.is_file()) {
+            let is_target = index + 1 == segments.len();
+            if (!is_target && !metadata.is_dir()) || (is_target && !metadata.file_type().is_file())
+            {
                 return None;
             }
         }
 
-        File::open(&candidate).ok()?;
+        let file = open_regular_file(&candidate)?;
+        drop(file);
         let canonical_target = fs::canonicalize(candidate).ok()?;
-        canonical_target
-            .starts_with(&self.document_root)
-            .then(|| vscode_url(&canonical_target))
-            .flatten()
+        if !canonical_target.starts_with(&self.document_root) {
+            return None;
+        }
+        let relative_identifier = identifier_relative_to(&self.document_root, &canonical_target)?;
+        Some((relative_identifier, canonical_target))
     }
+}
+
+#[allow(dead_code)] // Scaffolding: consumed in Slice 2
+pub(crate) fn encode_route_path(relative_path: &str) -> String {
+    relative_path
+        .split('/')
+        .map(|segment| utf8_percent_encode(segment, ROUTE_SEGMENT_ENCODE_SET).to_string())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+#[allow(dead_code)] // Scaffolding: consumed in Slice 3
+enum BoundedRead {
+    Ok { bytes: Vec<u8>, revision: String },
+    TooLarge { byte_size: u64, revision: String },
+    Unreadable,
+}
+
+#[allow(dead_code)] // Scaffolding: consumed in Slice 3
+fn read_bounded_bytes(path: &Path, max_bytes: u64) -> BoundedRead {
+    let Some(file) = open_regular_file(path) else {
+        return BoundedRead::Unreadable;
+    };
+    let Ok(metadata) = file.metadata() else {
+        return BoundedRead::Unreadable;
+    };
+    let revision = revision_from_metadata(&metadata);
+    let meta_len = metadata.len();
+    if meta_len > max_bytes {
+        return BoundedRead::TooLarge {
+            byte_size: meta_len,
+            revision,
+        };
+    }
+    let mut bytes = Vec::with_capacity(meta_len.min(max_bytes) as usize);
+    if file.take(max_bytes + 1).read_to_end(&mut bytes).is_err() {
+        return BoundedRead::Unreadable;
+    }
+    if bytes.len() as u64 > max_bytes {
+        return BoundedRead::TooLarge {
+            byte_size: meta_len.max(bytes.len() as u64),
+            revision,
+        };
+    }
+    BoundedRead::Ok { bytes, revision }
+}
+
+#[allow(dead_code)] // Scaffolding: consumed in Slice 3
+pub(crate) fn read_bounded_utf8_file(path: &Path, max_bytes: u64) -> Option<String> {
+    let BoundedRead::Ok { bytes, .. } = read_bounded_bytes(path, max_bytes) else {
+        return None;
+    };
+    if bytes.contains(&0) {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
+fn open_regular_file(path: &Path) -> Option<File> {
+    let pre_open_metadata = fs::symlink_metadata(path).ok()?;
+    if !pre_open_metadata.file_type().is_file() {
+        return None;
+    }
+    let file = open_nonblocking_nofollow(path).ok()?;
+    let opened_metadata = file.metadata().ok()?;
+    opened_metadata.file_type().is_file().then_some(file)
+}
+
+#[cfg(unix)]
+fn open_nonblocking_nofollow(path: &Path) -> std::io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+}
+
+#[cfg(not(unix))]
+fn open_nonblocking_nofollow(path: &Path) -> std::io::Result<File> {
+    OpenOptions::new().read(true).open(path)
+}
+
+#[allow(dead_code)] // Scaffolding: consumed in Slice 3
+fn revision_from_metadata(metadata: &fs::Metadata) -> String {
+    let duration = metadata
+        .modified()
+        .ok()
+        .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
+        .unwrap_or_default();
+    format!(
+        "{}:{}:{}",
+        duration.as_secs(),
+        duration.subsec_nanos(),
+        metadata.len()
+    )
 }
 
 pub(crate) fn normalize_relative_link(current_document: &str, destination: &str) -> Option<String> {
@@ -173,7 +407,10 @@ mod tests {
         path::{Path, PathBuf},
     };
 
-    use super::{normalize_relative_link, vscode_url, SourceLinkResolver};
+    use super::{
+        encode_route_path, normalize_relative_link, read_bounded_utf8_file, vscode_url,
+        AuthorizedSourceFile, SourceLinkResolver, SourceResolution, MAX_SOURCE_SIZE,
+    };
 
     struct Fixture {
         root: PathBuf,
@@ -434,6 +671,278 @@ mod tests {
         assert_eq!(
             url.as_deref(),
             Some("vscode://file/C:/Users/Ada%20Lovelace/%E5%B0%88%E6%A1%88/main.rs")
+        );
+    }
+
+    #[test]
+    fn valid_repository_source_file_then_resolves_content_and_metadata() {
+        // Arrange
+        let fixture = Fixture::new("valid-source-content");
+        let path = fixture.root.join("src/main.rs");
+        fs::write(&path, "fn main() {}\nprintln!(\"hi\");\n")
+            .expect("source fixture should be writable");
+        let resolver = fixture.resolver();
+
+        // Act
+        let resolution = resolver.resolve_source_content("src/main.rs");
+        let revision = resolver.source_revision("src/main.rs");
+
+        // Assert
+        let SourceResolution::Authorized(AuthorizedSourceFile {
+            relative_identifier,
+            canonical_path,
+            content,
+            line_count,
+            byte_size,
+            revision: resolved_revision,
+        }) = resolution
+        else {
+            panic!("expected authorized source file");
+        };
+        assert_eq!(relative_identifier, "src/main.rs");
+        assert_eq!(
+            canonical_path,
+            fs::canonicalize(&path).expect("source should canonicalize")
+        );
+        assert_eq!(content, "fn main() {}\nprintln!(\"hi\");\n");
+        assert_eq!(line_count, 2);
+        assert_eq!(byte_size, 29);
+        assert_eq!(Some(resolved_revision), revision);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn posix_colon_filename_then_resolves_authorized_path() {
+        // Arrange
+        let fixture = Fixture::new("posix-colon");
+        fixture.write("report:section");
+        fixture.write("src/report:section");
+        let resolver = fixture.resolver();
+
+        // Act
+        let direct = resolver.resolve_authorized_path("report:section");
+        let relative = resolver.resolve_relative_path(&fixture.document(), "../report:section");
+        let nested = resolver.resolve_relative_path(&fixture.document(), "../src/report:section");
+
+        // Assert
+        assert_eq!(
+            direct.as_ref().map(|(id, _)| id.as_str()),
+            Some("report:section")
+        );
+        assert_eq!(
+            relative.as_ref().map(|(id, _)| id.as_str()),
+            Some("report:section")
+        );
+        assert_eq!(
+            nested.as_ref().map(|(id, _)| id.as_str()),
+            Some("src/report:section")
+        );
+    }
+
+    #[test]
+    fn target_outside_document_root_then_returns_not_found() {
+        // Arrange
+        let fixture = Fixture::new("authorized-outside");
+        let resolver = fixture.resolver();
+        let outside_name = fixture
+            .outside_file
+            .file_name()
+            .expect("outside file should have a name")
+            .to_string_lossy();
+
+        // Act
+        let traversal = resolver.resolve_source_content(&format!("../{outside_name}"));
+        let leading_slash = resolver.resolve_source_content("/src/main.rs");
+        let double_slash = resolver.resolve_source_content("src//main.rs");
+        let trailing_slash = resolver.resolve_source_content("src/");
+        let backslash = resolver.resolve_source_content("src\\main.rs");
+        let nul_byte = resolver.resolve_source_content("src/main.rs\0");
+
+        // Assert
+        assert_eq!(traversal, SourceResolution::NotFoundOrUnauthorized);
+        assert_eq!(leading_slash, SourceResolution::NotFoundOrUnauthorized);
+        assert_eq!(double_slash, SourceResolution::NotFoundOrUnauthorized);
+        assert_eq!(trailing_slash, SourceResolution::NotFoundOrUnauthorized);
+        assert_eq!(backslash, SourceResolution::NotFoundOrUnauthorized);
+        assert_eq!(nul_byte, SourceResolution::NotFoundOrUnauthorized);
+    }
+
+    #[test]
+    fn hidden_target_path_then_returns_not_found() {
+        // Arrange
+        let fixture = Fixture::new("authorized-hidden");
+        let hidden = fixture.root.join(".env");
+        fs::write(&hidden, vec![0u8; (MAX_SOURCE_SIZE as usize) + 10])
+            .expect("hidden file should be writable");
+        let resolver = fixture.resolver();
+
+        // Act
+        let resolution = resolver.resolve_source_content(".env");
+        let revision = resolver.source_revision(".env");
+
+        // Assert
+        assert_eq!(resolution, SourceResolution::NotFoundOrUnauthorized);
+        assert_eq!(revision, None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_file_target_then_returns_not_found() {
+        use std::os::unix::fs::symlink;
+
+        // Arrange
+        let fixture = Fixture::new("authorized-symlink");
+        let source = fixture.write("src/real.rs");
+        symlink(source, fixture.root.join("src/linked.rs"))
+            .expect("symlink fixture should be creatable");
+        let resolver = fixture.resolver();
+
+        // Act
+        let resolution = resolver.resolve_source_content("src/linked.rs");
+        let revision = resolver.source_revision("src/linked.rs");
+
+        // Assert
+        assert_eq!(resolution, SourceResolution::NotFoundOrUnauthorized);
+        assert_eq!(revision, None);
+    }
+
+    #[test]
+    fn markdown_or_plantuml_target_then_returns_not_found_for_source_content() {
+        // Arrange
+        let fixture = Fixture::new("doc-exclusion");
+        fixture.write("README.md");
+        fixture.write("docs/guide.markdown");
+        fixture.write("diagrams/arch.puml");
+        let resolver = fixture.resolver();
+
+        // Act
+        let md = resolver.resolve_source_content("README.md");
+        let markdown = resolver.resolve_source_content("docs/guide.markdown");
+        let puml = resolver.resolve_source_content("diagrams/arch.puml");
+        let md_rev = resolver.source_revision("README.md");
+
+        // Assert
+        assert_eq!(md, SourceResolution::NotFoundOrUnauthorized);
+        assert_eq!(markdown, SourceResolution::NotFoundOrUnauthorized);
+        assert_eq!(puml, SourceResolution::NotFoundOrUnauthorized);
+        assert_eq!(md_rev, None);
+    }
+
+    #[test]
+    fn file_at_size_limit_then_resolves_and_over_limit_returns_too_large() {
+        // Arrange
+        let fixture = Fixture::new("size-limit");
+        let at_limit = fixture.root.join("src/exact.txt");
+        let over_limit = fixture.root.join("src/over.txt");
+        fs::write(&at_limit, vec![b'a'; MAX_SOURCE_SIZE as usize])
+            .expect("at-limit file should be writable");
+        fs::write(&over_limit, vec![b'a'; (MAX_SOURCE_SIZE as usize) + 1])
+            .expect("over-limit file should be writable");
+        let resolver = fixture.resolver();
+
+        // Act
+        let exact_res = resolver.resolve_source_content("src/exact.txt");
+        let over_res = resolver.resolve_source_content("src/over.txt");
+        let bounded_exact = read_bounded_utf8_file(&at_limit, MAX_SOURCE_SIZE);
+        let bounded_over = read_bounded_utf8_file(&over_limit, MAX_SOURCE_SIZE);
+
+        // Assert
+        assert!(matches!(exact_res, SourceResolution::Authorized(_)));
+        assert!(matches!(
+            over_res,
+            SourceResolution::TooLarge {
+                byte_size,
+                max_allowed,
+                ..
+            } if byte_size == MAX_SOURCE_SIZE + 1 && max_allowed == MAX_SOURCE_SIZE
+        ));
+        assert!(bounded_exact.is_some());
+        assert!(bounded_over.is_none());
+    }
+
+    #[test]
+    fn oversized_binary_file_then_returns_too_large_before_binary_check() {
+        // Arrange
+        let fixture = Fixture::new("oversized-binary");
+        let path = fixture.root.join("src/huge.bin");
+        fs::write(&path, vec![0u8; (MAX_SOURCE_SIZE as usize) + 100])
+            .expect("oversized binary file should be writable");
+        let resolver = fixture.resolver();
+
+        // Act
+        let resolution = resolver.resolve_source_content("src/huge.bin");
+
+        // Assert
+        assert!(matches!(
+            resolution,
+            SourceResolution::TooLarge {
+                relative_identifier,
+                byte_size,
+                max_allowed,
+                revision,
+            } if relative_identifier == "src/huge.bin"
+                && byte_size == MAX_SOURCE_SIZE + 100
+                && max_allowed == MAX_SOURCE_SIZE
+                && !revision.is_empty()
+        ));
+    }
+
+    #[test]
+    fn binary_file_with_null_bytes_and_invalid_utf8_then_returns_binary() {
+        // Arrange
+        let fixture = Fixture::new("binary-files");
+        fs::write(fixture.root.join("src/nul.bin"), b"hello\0world")
+            .expect("nul file should be writable");
+        fs::write(fixture.root.join("src/bad_utf8.bin"), [0xff, 0xfe, 0xfd])
+            .expect("invalid utf8 file should be writable");
+        let resolver = fixture.resolver();
+
+        // Act
+        let nul_res = resolver.resolve_source_content("src/nul.bin");
+        let utf8_res = resolver.resolve_source_content("src/bad_utf8.bin");
+        let bounded_nul =
+            read_bounded_utf8_file(&fixture.root.join("src/nul.bin"), MAX_SOURCE_SIZE);
+
+        // Assert
+        assert!(matches!(
+            nul_res,
+            SourceResolution::Binary {
+                relative_identifier,
+                revision,
+            } if relative_identifier == "src/nul.bin" && !revision.is_empty()
+        ));
+        assert!(matches!(
+            utf8_res,
+            SourceResolution::Binary {
+                relative_identifier,
+                revision,
+            } if relative_identifier == "src/bad_utf8.bin" && !revision.is_empty()
+        ));
+        assert!(bounded_nul.is_none());
+    }
+
+    #[test]
+    fn special_character_path_then_encodes_route_segments() {
+        // Arrange
+        let paths = [
+            "src/example file.rs",
+            "report:section",
+            "docs/a%b#c?d&e'f\"g<h>i.txt",
+            "src/source file-測試.rs",
+        ];
+
+        // Act
+        let encoded = paths.map(encode_route_path);
+
+        // Assert
+        assert_eq!(
+            encoded,
+            [
+                "src/example%20file.rs",
+                "report%3Asection",
+                "docs/a%25b%23c%3Fd%26e%27f%22g%3Ch%3Ei.txt",
+                "src/source%20file-%E6%B8%AC%E8%A9%A6.rs",
+            ]
         );
     }
 }

@@ -375,7 +375,7 @@ fn is_markdown_file(path: &Path) -> bool {
         })
 }
 
-fn document_kind(path: &Path) -> Option<DocumentKind> {
+pub(crate) fn document_kind(path: &Path) -> Option<DocumentKind> {
     if is_markdown_file(path) {
         Some(DocumentKind::Markdown)
     } else {
