@@ -24,7 +24,6 @@ const ROUTE_SEGMENT_ENCODE_SET: &AsciiSet = &CONTROLS
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) struct AuthorizedSourceFile {
     pub(crate) relative_identifier: String,
-    pub(crate) canonical_path: PathBuf,
     pub(crate) content: String,
     pub(crate) line_count: usize,
     pub(crate) byte_size: u64,
@@ -64,15 +63,20 @@ impl SourceLinkResolver {
     ) -> Option<(String, PathBuf)> {
         let current_document = identifier_relative_to(&self.document_root, current_document)?;
         let target_identifier = normalize_relative_link(&current_document, destination)?;
-        self.resolve_validated_segments(&target_identifier)
+        let (relative_identifier, canonical_target, _) =
+            self.resolve_validated_segments(&target_identifier)?;
+        Some((relative_identifier, canonical_target))
     }
 
-    pub(crate) fn resolve_authorized_path(&self, relative_path: &str) -> Option<(String, PathBuf)> {
+    pub(crate) fn resolve_authorized_path(
+        &self,
+        relative_path: &str,
+    ) -> Option<(String, PathBuf, File)> {
         self.resolve_validated_segments(relative_path)
     }
 
     pub(crate) fn resolve_source_content(&self, relative_path: &str) -> SourceResolution {
-        let Some((relative_identifier, canonical_path)) =
+        let Some((relative_identifier, canonical_path, file)) =
             self.resolve_authorized_path(relative_path)
         else {
             return SourceResolution::NotFoundOrUnauthorized;
@@ -80,7 +84,7 @@ impl SourceLinkResolver {
         if crate::target::document_kind(&canonical_path).is_some() {
             return SourceResolution::NotFoundOrUnauthorized;
         }
-        match read_bounded_bytes(&canonical_path, MAX_SOURCE_SIZE) {
+        match read_bounded_bytes_from_file(file, MAX_SOURCE_SIZE) {
             BoundedRead::Ok { bytes, revision } => {
                 if bytes.contains(&0) {
                     return SourceResolution::Binary {
@@ -98,7 +102,6 @@ impl SourceLinkResolver {
                 let byte_size = content.len() as u64;
                 SourceResolution::Authorized(AuthorizedSourceFile {
                     relative_identifier,
-                    canonical_path,
                     content,
                     line_count,
                     byte_size,
@@ -119,16 +122,15 @@ impl SourceLinkResolver {
     }
 
     pub(crate) fn source_revision(&self, relative_path: &str) -> Option<String> {
-        let (_, canonical_path) = self.resolve_authorized_path(relative_path)?;
+        let (_, canonical_path, file) = self.resolve_authorized_path(relative_path)?;
         if crate::target::document_kind(&canonical_path).is_some() {
             return None;
         }
-        let file = open_regular_file(&canonical_path)?;
         let metadata = file.metadata().ok()?;
         Some(revision_from_metadata(&metadata))
     }
 
-    fn resolve_validated_segments(&self, relative_path: &str) -> Option<(String, PathBuf)> {
+    fn resolve_validated_segments(&self, relative_path: &str) -> Option<(String, PathBuf, File)> {
         if relative_path.is_empty()
             || relative_path.starts_with('/')
             || relative_path.ends_with('/')
@@ -162,13 +164,12 @@ impl SourceLinkResolver {
         }
 
         let file = open_regular_file(&candidate)?;
-        drop(file);
         let canonical_target = fs::canonicalize(candidate).ok()?;
         if !canonical_target.starts_with(&self.document_root) {
             return None;
         }
         let relative_identifier = identifier_relative_to(&self.document_root, &canonical_target)?;
-        Some((relative_identifier, canonical_target))
+        Some((relative_identifier, canonical_target, file))
     }
 }
 
@@ -186,10 +187,7 @@ enum BoundedRead {
     Unreadable,
 }
 
-fn read_bounded_bytes(path: &Path, max_bytes: u64) -> BoundedRead {
-    let Some(file) = open_regular_file(path) else {
-        return BoundedRead::Unreadable;
-    };
+fn read_bounded_bytes_from_file(file: File, max_bytes: u64) -> BoundedRead {
     let Ok(metadata) = file.metadata() else {
         return BoundedRead::Unreadable;
     };
@@ -214,14 +212,19 @@ fn read_bounded_bytes(path: &Path, max_bytes: u64) -> BoundedRead {
     BoundedRead::Ok { bytes, revision }
 }
 
-pub(crate) fn read_bounded_utf8_file(path: &Path, max_bytes: u64) -> Option<String> {
-    let BoundedRead::Ok { bytes, .. } = read_bounded_bytes(path, max_bytes) else {
+pub(crate) fn read_bounded_utf8_from_file(file: File, max_bytes: u64) -> Option<String> {
+    let BoundedRead::Ok { bytes, .. } = read_bounded_bytes_from_file(file, max_bytes) else {
         return None;
     };
     if bytes.contains(&0) {
         return None;
     }
     String::from_utf8(bytes).ok()
+}
+
+pub(crate) fn read_bounded_utf8_file(path: &Path, max_bytes: u64) -> Option<String> {
+    let file = open_regular_file(path)?;
+    read_bounded_utf8_from_file(file, max_bytes)
 }
 
 fn open_regular_file(path: &Path) -> Option<File> {
@@ -614,7 +617,6 @@ mod tests {
         // Assert
         let SourceResolution::Authorized(AuthorizedSourceFile {
             relative_identifier,
-            canonical_path,
             content,
             line_count,
             byte_size,
@@ -624,10 +626,6 @@ mod tests {
             panic!("expected authorized source file");
         };
         assert_eq!(relative_identifier, "src/main.rs");
-        assert_eq!(
-            canonical_path,
-            fs::canonicalize(&path).expect("source should canonicalize")
-        );
         assert_eq!(content, "fn main() {}\nprintln!(\"hi\");\n");
         assert_eq!(line_count, 2);
         assert_eq!(byte_size, 29);
@@ -650,7 +648,7 @@ mod tests {
 
         // Assert
         assert_eq!(
-            direct.as_ref().map(|(id, _)| id.as_str()),
+            direct.as_ref().map(|(id, _, _)| id.as_str()),
             Some("report:section")
         );
         assert_eq!(

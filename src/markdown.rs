@@ -149,9 +149,6 @@ pub fn render(
                     id,
                 }));
             }
-            Event::End(TagEnd::Link) => {
-                events.push(Event::End(TagEnd::Link));
-            }
             Event::Start(Tag::Table(alignments)) => {
                 let width_class = if alignments.len() >= 4 {
                     " markdown-table-wide"
@@ -458,18 +455,22 @@ fn split_link_suffix(destination: &str) -> (&str, &str) {
     }
 }
 
-pub fn escape_html(value: &str) -> String {
-    let mut escaped = String::with_capacity(value.len());
+pub fn escape_html_into(value: &str, output: &mut String) {
     for character in value.chars() {
         match character {
-            '&' => escaped.push_str("&amp;"),
-            '<' => escaped.push_str("&lt;"),
-            '>' => escaped.push_str("&gt;"),
-            '"' => escaped.push_str("&quot;"),
-            '\'' => escaped.push_str("&#x27;"),
-            _ => escaped.push(character),
+            '&' => output.push_str("&amp;"),
+            '<' => output.push_str("&lt;"),
+            '>' => output.push_str("&gt;"),
+            '"' => output.push_str("&quot;"),
+            '\'' => output.push_str("&#x27;"),
+            _ => output.push(character),
         }
     }
+}
+
+pub fn escape_html(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    escape_html_into(value, &mut escaped);
     escaped
 }
 
@@ -588,7 +589,6 @@ mod tests {
         let document_path = root.join("docs/design.md");
         let source_path = root.join("src/lib.rs");
         let spaced_path = root.join("src/example file.rs");
-        let colon_path = root.join("report:section");
         fs::create_dir_all(source_path.parent().expect("source should have a parent"))
             .expect("source directory should be created");
         fs::create_dir_all(
@@ -600,14 +600,13 @@ mod tests {
         fs::write(&document_path, "# Design").expect("document should be created");
         fs::write(&source_path, "source").expect("source should be created");
         fs::write(&spaced_path, "spaced").expect("spaced source should be created");
-        fs::write(&colon_path, "colon").expect("colon source should be created");
         let document_path = fs::canonicalize(document_path).expect("document should canonicalize");
         let source_links =
             SourceLinkResolver::new(fs::canonicalize(&root).expect("root should canonicalize"));
 
         // Act
         let document = render(
-            "[Source](../src/lib.rs) [Spaced](../src/example%20file.rs) [Report](../report:section)",
+            "[Source](../src/lib.rs) [Spaced](../src/example%20file.rs)",
             0,
             "docs/design.md",
             &document_path,
@@ -620,10 +619,48 @@ mod tests {
         assert!(document
             .html
             .contains(r#"href="/source/src/example%20file.rs""#));
-        assert!(document.html.contains(r#"href="/source/report%3Asection""#));
         assert!(!document.html.contains("vscode://"));
         assert!(!document.html.contains("source-link-indicator"));
         assert!(!document.html.contains("(opens in VS Code)"));
+        fs::remove_dir_all(root).expect("source-link fixture should be removable");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn posix_colon_source_link_then_rewrites_to_percent_encoded_source_route() {
+        // Arrange
+        let root = temporary_source_link_root("posix-colon-source");
+        let document_path = root.join("docs/design.md");
+        let sibling_colon_path = root.join("docs/report:section");
+        let parent_colon_path = root.join("report:section");
+        fs::create_dir_all(
+            document_path
+                .parent()
+                .expect("document should have a parent"),
+        )
+        .expect("document directory should be created");
+        fs::write(&document_path, "# Design").expect("document should be created");
+        fs::write(&sibling_colon_path, "sibling").expect("sibling colon source should be created");
+        fs::write(&parent_colon_path, "parent").expect("parent colon source should be created");
+        let document_path = fs::canonicalize(document_path).expect("document should canonicalize");
+        let source_links =
+            SourceLinkResolver::new(fs::canonicalize(&root).expect("root should canonicalize"));
+
+        // Act
+        let document = render(
+            "[Sibling](./report:section) [Parent](../report:section)",
+            0,
+            "docs/design.md",
+            &document_path,
+            &BTreeSet::from(["docs/design.md".to_owned()]),
+            &source_links,
+        );
+
+        // Assert
+        assert!(document
+            .html
+            .contains(r#"href="/source/docs/report%3Asection""#));
+        assert!(document.html.contains(r#"href="/source/report%3Asection""#));
         fs::remove_dir_all(root).expect("source-link fixture should be removable");
     }
 

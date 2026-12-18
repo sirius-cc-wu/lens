@@ -10,12 +10,15 @@ use reqwest::Client;
 use super::known_documents::KnownDocuments;
 use crate::{
     markdown::{render, render_standalone_plantuml, Diagram, RenderedDocument},
-    source_link::{read_bounded_utf8_file, SourceLinkResolver, SourceResolution, MAX_SOURCE_SIZE},
+    source_link::{
+        read_bounded_utf8_file, read_bounded_utf8_from_file, SourceLinkResolver, SourceResolution,
+        MAX_SOURCE_SIZE,
+    },
     target::{document_kind, DocumentKind, MarkdownDocument},
 };
 
 const REFRESH_INTERVAL: Duration = Duration::from_millis(500);
-pub(super) const MAX_ADMITTED_DOCUMENTS: usize = 1024;
+const MAX_ADMITTED_DOCUMENTS: usize = 1024;
 
 struct DocumentStore {
     documents: Vec<ViewerDocument>,
@@ -93,12 +96,14 @@ impl ViewerState {
             return Some(index);
         }
 
+        let (canonical_id, canonical_path, file) =
+            self.source_links.resolve_authorized_path(document_id)?;
+        let kind = document_kind(&canonical_path)?;
+
         let _admission_guard = self
             .admission_lock
             .lock()
             .expect("viewer document admission lock should not be poisoned");
-        let (canonical_id, canonical_path) =
-            self.source_links.resolve_authorized_path(document_id)?;
 
         let (next_index, mut known_ids) = {
             let store = self
@@ -114,8 +119,7 @@ impl ViewerState {
             (store.documents.len(), store.known_document_ids.clone())
         };
 
-        let kind = document_kind(&canonical_path)?;
-        let source = read_bounded_utf8_file(&canonical_path, MAX_SOURCE_SIZE)?;
+        let source = read_bounded_utf8_from_file(file, MAX_SOURCE_SIZE)?;
         known_ids.insert(canonical_id.clone());
         let rendered = render_document(
             &source,
@@ -202,13 +206,13 @@ impl ViewerState {
     }
 }
 
-pub(super) struct ViewerDocument {
-    pub(super) identifier: String,
-    pub(super) canonical_path: PathBuf,
+struct ViewerDocument {
+    identifier: String,
+    canonical_path: PathBuf,
     source: String,
     kind: DocumentKind,
-    pub(super) rendered: RenderedDocument,
-    pub(super) revision: u64,
+    rendered: RenderedDocument,
+    revision: u64,
 }
 
 impl ViewerDocument {

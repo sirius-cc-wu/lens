@@ -1,6 +1,6 @@
 use std::fmt::Write as _;
 
-use crate::markdown::escape_html;
+use crate::markdown::{escape_html, escape_html_into};
 
 const APP_SCRIPT: &str = include_str!("assets/app.js");
 const APP_STYLESHEET: &str = include_str!("assets/app.css");
@@ -99,15 +99,16 @@ pub(super) fn source_page(
     revision: &str,
     session_token: &str,
 ) -> String {
-    let mut rows = String::with_capacity(content.len() + line_count * 64);
+    let mut rows = String::with_capacity(content.len() + line_count * 96);
     for (index, line) in content.lines().enumerate() {
         let line_number = index + 1;
         write!(
             rows,
-            r##"<tr id="L{line_number}" class="source-line"><td class="line-num"><a href="#L{line_number}">{line_number}</a></td><td class="line-code">{}</td></tr>"##,
-            escape_html(line),
+            r##"<tr id="L{line_number}" class="source-line"><td class="line-num"><a href="#L{line_number}">{line_number}</a></td><td class="line-code">"##,
         )
         .expect("writing source line markup to a string cannot fail");
+        escape_html_into(line, &mut rows);
+        rows.push_str("</td></tr>");
     }
     let meta = format!(
         r#"<span class="source-meta">{line_count} lines • {}</span>"#,
@@ -148,7 +149,21 @@ pub(super) fn source_notice_page(
     )
 }
 
-pub(super) fn format_byte_size(bytes: u64) -> String {
+pub(super) fn format_oversized_notice_message(byte_size: u64, max_allowed: u64) -> String {
+    let formatted_size = format_byte_size(byte_size);
+    let formatted_limit = format_byte_size(max_allowed);
+    if byte_size > max_allowed && formatted_size == formatted_limit {
+        format!(
+            "File size ({formatted_size}, {byte_size} B) exceeds maximum supported view limit ({formatted_limit}, {max_allowed} B)."
+        )
+    } else {
+        format!(
+            "File size ({formatted_size}) exceeds maximum supported view limit ({formatted_limit})."
+        )
+    }
+}
+
+fn format_byte_size(bytes: u64) -> String {
     if bytes < 1024 {
         format!("{bytes} B")
     } else if bytes < 1024 * 1024 {
@@ -496,8 +511,8 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::{
-        document_unavailable_page, inject_capability, katex_stylesheet, page, source_notice_page,
-        source_page,
+        document_unavailable_page, format_oversized_notice_message, inject_capability,
+        katex_stylesheet, page, source_notice_page, source_page,
     };
     use crate::{markdown::render, source_link::SourceLinkResolver};
 
@@ -1064,5 +1079,31 @@ mod tests {
         assert!(rendered.contains(r#"href="/?token=test-token">← Documentation</a>"#));
         assert!(rendered.contains("<h1>fixtures/huge.bin</h1>"));
         assert!(rendered.contains(message));
+    }
+
+    #[test]
+    fn near_threshold_oversized_notice_then_includes_exact_bytes_when_rounded_units_match() {
+        // Arrange
+        let max_allowed = 2 * 1024 * 1024;
+        let near_threshold = max_allowed + 1;
+        let clearly_larger = 10 * 1024 * 1024;
+
+        // Act
+        let near_message = format_oversized_notice_message(near_threshold, max_allowed);
+        let large_message = format_oversized_notice_message(clearly_larger, max_allowed);
+
+        // Assert
+        assert_ne!(
+            near_message,
+            "File size (2.0 MB) exceeds maximum supported view limit (2.0 MB)."
+        );
+        assert_eq!(
+            near_message,
+            "File size (2.0 MB, 2097153 B) exceeds maximum supported view limit (2.0 MB, 2097152 B)."
+        );
+        assert_eq!(
+            large_message,
+            "File size (10.0 MB) exceeds maximum supported view limit (2.0 MB)."
+        );
     }
 }

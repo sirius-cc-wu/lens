@@ -12,8 +12,8 @@ use axum::{
 use super::{
     page::{
         app_script, app_stylesheet, content_security_policy, document_unavailable_page,
-        format_byte_size, katex_script, katex_stylesheet, mermaid_script, page, source_notice_page,
-        source_page,
+        format_oversized_notice_message, katex_script, katex_stylesheet, mermaid_script, page,
+        source_notice_page, source_page,
     },
     rendering::request_diagram,
     state::ViewerState,
@@ -112,46 +112,47 @@ async fn source_view(
     Path(source_path): Path<String>,
 ) -> Response {
     let state_clone = state.clone();
-    let resolution =
-        tokio::task::spawn_blocking(move || state_clone.resolve_source_content(&source_path))
-            .await
-            .unwrap_or(SourceResolution::NotFoundOrUnauthorized);
-    match resolution {
-        SourceResolution::Authorized(file) => html_csp_response(source_page(
-            &file.relative_identifier,
-            &file.content,
-            file.line_count,
-            file.byte_size,
-            &file.revision,
-            &state.session_token,
-        )),
-        SourceResolution::TooLarge {
-            relative_identifier,
-            byte_size,
-            max_allowed,
-            revision,
-        } => html_csp_response(source_notice_page(
-            &relative_identifier,
-            "File too large to display",
-            &format!(
-                "File size ({}) exceeds maximum supported view limit ({}).",
-                format_byte_size(byte_size),
-                format_byte_size(max_allowed),
-            ),
-            &revision,
-            &state.session_token,
-        )),
-        SourceResolution::Binary {
-            relative_identifier,
-            revision,
-        } => html_csp_response(source_notice_page(
-            &relative_identifier,
-            "Binary file",
-            "Binary file cannot be displayed as text.",
-            &revision,
-            &state.session_token,
-        )),
-        SourceResolution::NotFoundOrUnauthorized => not_found(State(state)).await.into_response(),
+    let rendered_page = tokio::task::spawn_blocking(move || {
+        match state_clone.resolve_source_content(&source_path) {
+            SourceResolution::Authorized(file) => Some(source_page(
+                &file.relative_identifier,
+                &file.content,
+                file.line_count,
+                file.byte_size,
+                &file.revision,
+                &state_clone.session_token,
+            )),
+            SourceResolution::TooLarge {
+                relative_identifier,
+                byte_size,
+                max_allowed,
+                revision,
+            } => Some(source_notice_page(
+                &relative_identifier,
+                "File too large to display",
+                &format_oversized_notice_message(byte_size, max_allowed),
+                &revision,
+                &state_clone.session_token,
+            )),
+            SourceResolution::Binary {
+                relative_identifier,
+                revision,
+            } => Some(source_notice_page(
+                &relative_identifier,
+                "Binary file",
+                "Binary file cannot be displayed as text.",
+                &revision,
+                &state_clone.session_token,
+            )),
+            SourceResolution::NotFoundOrUnauthorized => None,
+        }
+    })
+    .await
+    .ok()
+    .flatten();
+    match rendered_page {
+        Some(body) => html_csp_response(body),
+        None => not_found(State(state)).await.into_response(),
     }
 }
 
@@ -822,6 +823,31 @@ mod tests {
         assert!(body.contains(&format!(
             "href=\"/?token={TEST_TOKEN}\">← Documentation</a>"
         )));
+    }
+
+    #[tokio::test]
+    async fn request_to_near_threshold_oversized_file_then_distinguishes_size_from_limit() {
+        // Arrange
+        let fixture = SourceRouteFixture::new("near-threshold-oversized-notice");
+        std::fs::write(
+            fixture.root.join("src/near_limit.txt"),
+            vec![b'a'; (crate::source_link::MAX_SOURCE_SIZE as usize) + 1],
+        )
+        .expect("near-threshold oversized file should be writable");
+
+        // Act
+        let response = fixture
+            .app
+            .clone()
+            .oneshot(authed_request("/source/src/near_limit.txt"))
+            .await
+            .expect("router should respond");
+
+        // Assert
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let body = response_body_string(response).await;
+        assert!(!body.contains("File size (2.0 MB) exceeds maximum supported view limit (2.0 MB)."));
+        assert!(body.contains("File size (2.0 MB, 2097153 B) exceeds maximum supported view limit (2.0 MB, 2097152 B)."));
     }
 
     #[tokio::test]
