@@ -69,7 +69,7 @@ Extend [Lens](../../../README.md) to render qualifying repository source files n
 | `AuthorizedSourceFile` | `relative_identifier`, `content`, `line_count`, `byte_size`, `revision` | Validated source payload |
 | `SourceResolution` | `Authorized(AuthorizedSourceFile)` / `TooLarge { relative_identifier, byte_size, max_allowed, revision }` / `Binary { relative_identifier, revision }` / `NotFoundOrUnauthorized` | Distinct outcomes matching `OC-08` precedence with atomic `revision` |
 | `resolve_relative_path` | `(&self, current_document: &Path, destination: &str) -> Option<(String, PathBuf)>` | Resolves relative Markdown links under `document_root` |
-| `resolve_authorized_path` | `(&self, relative_path: &str) -> Option<(String, PathBuf)>` | Validates decoded route path (`canonical_path.strip_prefix(&self.document_root)` as canonical ID) |
+| `resolve_authorized_path` | `(&self, relative_path: &str) -> Option<(String, PathBuf, File)>` | Validates decoded route path (`canonical_path.strip_prefix(&self.document_root)` as canonical ID) and returns the single-open descriptor |
 | `resolve_source_content` | `(&self, relative_path: &str) -> SourceResolution` | Single-open FD check (`TooLarge` before NUL/UTF-8 `Binary`, reports `metadata.len().max(bytes.len() as u64)` on mid-read overflow) |
 | `source_revision` | `(&self, relative_path: &str) -> Option<String>` | Rejects `document_kind.is_some()`, opens regular file once (readability check), returns `{mtime_secs}:{mtime_nanos}:{byte_size}` (pre-1970 falls back to `0`) |
 | `encode_route_path` | `(relative_path: &str) -> String` | Percent-encodes `%`, `#`, `?`, `&`, `'`, `"`, `<`, `>`, `:`, space, controls, non-ASCII per `/` segment |
@@ -105,7 +105,7 @@ Extend [Lens](../../../README.md) to render qualifying repository source files n
 | `GET /source/*source_path` | `source_view` | Calls `resolve_source_content` (offloaded cleanly if blocking); 200 `source_page`/`source_notice_page` or 404 |
 | `GET /source-revisions/*source_path` | `source_revision` | Disjoint top-level prefix (no `matchit` collision with `/revisions/*`); 200 revision token (`Cache-Control: no-store`) or 404 |
 
-- `document_view`, `source_view`, and `source_revision` strip at most one leading `/` (`strip_prefix('/').unwrap_or(...)`, NOT `trim_start_matches('/')`) so `/documents//foo` and `/source//foo` still fail empty-segment validation cleanly, and offload blocking filesystem I/O / rendering via `tokio::task::spawn_blocking`.
+- Axum 0.6 wildcard `Path<String>` already strips the single route delimiter `/`, so `document_view`, `source_view`, and `source_revision` pass the captured path directly to `resolve_authorized_path` without an extra `strip_prefix('/')` (ensuring `/documents//foo` and `/source//foo` retain a leading `/` and fail empty-segment validation cleanly), while offloading blocking filesystem I/O and HTML rendering via `tokio::task::spawn_blocking`.
 - Both `source_page` and `source_notice_page` set `Content-Security-Policy` and `<meta name="referrer" content="no-referrer">`, and do **not** run `inject_capability` over rendered source lines.
 
 ### 5. Page Template, Script & Stylesheet (`src/viewer/page.rs`, `app.js`, `app.css`)

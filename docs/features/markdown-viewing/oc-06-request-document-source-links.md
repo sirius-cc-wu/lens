@@ -5,7 +5,8 @@ description: "Specifies the authorization and response guarantees when Lens rend
 id: "OC-06"
 operation: "request_document(document_id)"
 traces: [UC-06, SSD-06]
-status: "active"
+status: "superseded"
+superseded_by: "OC-08"
 tags: [analysis, operation-contract, source-link]
 ---
 

@@ -3,7 +3,8 @@ type: "Software Design"
 title: "Validated VS Code Source-Link Handoff Design"
 description: "Assigns Rust responsibilities for authorizing repository source targets, serializing VS Code URLs, and rendering accessible editor links."
 id: "SOURCE-LINK-DESIGN"
-status: "active"
+status: "superseded"
+superseded_by: "ADR-025"
 language: "Rust"
 tags: [design, use-case-realization, source-link]
 ---
