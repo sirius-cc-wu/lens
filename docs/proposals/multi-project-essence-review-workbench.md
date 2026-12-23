@@ -3,13 +3,14 @@ type: "Improvement Proposal"
 title: "Multi-Project Essence Progress Deck and Pre-PR Review Workbench"
 description: "Expands Lens with an optional multi-project progress monitor using Essence alpha state cards and an integrated pre-PR and GitHub pull-request review workbench for specifications, diagrams, and code."
 id: "PROP-MULTI-PROJECT-ESSENCE-REVIEW"
-status: "proposed"
+status: "accepted"
+verified: { by: "human:sirius", at: "2026-12-23" }
 tags: [proposal, multi-project, essence, cards, pre-pr-review, pull-request, workbench]
 ---
 
 # Multi-Project Essence Progress Deck and Pre-PR Review Workbench
 
-Status: proposed
+Status: accepted
 
 ## Decision Sought
 
@@ -221,14 +222,14 @@ flowchart LR
    viewer, and surface pending human reviews, ready pre-PRs, and red CI cards
    in the top action deck.
 
-## Open Questions Before Specification
+## Settled Decisions
 
-1. **Repository boundary:** Should this live as subcommands (`lens deck`,
-   `lens review`) inside `lens`, or should Lens's rendering engine be extracted
-   as a shared Rust library consumed by a separate sibling binary?
-2. **Remote-only PRs:** Should Slice 2 include GitHub PRs the user is only
-   reviewing (with no local worktree checked out), or limit v1 strictly to
-   registered local repositories and worktrees?
-3. **Base-branch resolution:** Should each registered repository specify its
-   default base branch explicitly (for example `main` or `sirius`), or infer it
-   from Git remote `HEAD` with an optional per-repo override?
+1. **Repository boundary:** `lens review` and `lens deck` live as subcommands
+   inside `lens` (no separate sibling binary or upfront Cargo workspace split).
+2. **Local checkouts only (v1):** Slice 2 and v1 are limited strictly to
+   registered local repositories and worktrees; remote-only GitHub PRs with no
+   local checkout are out of scope for v1.
+3. **Base-branch resolution:** Resolve the diff base using this precedence
+   chain: explicit `--base <ref>` flag → open GitHub PR `baseRefName` (Slice 2)
+   → optional per-repo override in `~/.local/state/lens/` → Git remote `HEAD`
+   (`refs/remotes/origin/HEAD`) → `main` / `master` fallback.
