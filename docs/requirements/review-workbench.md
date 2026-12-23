@@ -60,21 +60,18 @@ Actors: **Reviewer** (human in browser) and **Coding Agent** (edits worktree, in
 
 Lens must resolve `base` in strict order:
 1. `--base <REF>` CLI flag;
-2. Optional user-local per-repo override (outside the repository);
-3. `refs/remotes/origin/HEAD`;
-4. `refs/remotes/origin/main`, then local `main`, then `refs/remotes/origin/master`, then local `master`.
+2. `refs/remotes/origin/HEAD`;
+3. `refs/remotes/origin/main`, then local `main`, then `refs/remotes/origin/master`, then local `master`.
 
-An unresolvable Step 1 flag or stale Step 2 override must fail loudly (non-zero exit naming the ref and recommending updating the override or passing `--base <REF>`), never falling through silently. Missing all candidates, unborn `HEAD`, or unrelated histories (no `merge-base`) must exit non-zero with an actionable diagnostic. `Diff vs. base` must compare `merge-base(base, HEAD)` to the working tree (committed, staged, unstaged, and non-ignored visible untracked files, excluding `.git/` and Git-ignored files). Tracked dotfiles (e.g., `.github/workflows/ci.yml`) are included. Zero changes must still open an empty-review state naming `base`.
+An unresolvable `--base <REF>` flag must fail loudly (non-zero exit naming the ref), never falling through silently. Missing all candidates, unborn `HEAD`, or unrelated histories (no `merge-base`) must exit non-zero with an actionable diagnostic. `Diff vs. base` must compare `merge-base(base, HEAD)` to the working tree (committed, staged, unstaged, and non-ignored visible untracked files, excluding `.git/` and Git-ignored files). Tracked dotfiles (e.g., `.github/workflows/ci.yml`) are included. Zero changes must still open an empty-review state naming `base`.
 
-- **Ex 2.1 (`--base` > override):** Override `sirius` + `--base feat/s1` resolves to `feat/s1`.
-- **Ex 2.2 (Override > `origin/HEAD`):** Override `sirius` + `origin/HEAD` = `origin/main` resolves to `sirius`.
-- **Ex 2.3 (`origin/HEAD` > `main`):** No override + `origin/HEAD` = `origin/develop` + local `main` resolves to `origin/develop`.
-- **Ex 2.4 (`origin/main` > local `main`):** No override, no `origin/HEAD`, both exist; resolves to `origin/main` so commits on local `main` appear in the diff.
-- **Ex 2.5 (Empty diff):** Clean `main` matching `origin/main` opens showing `No changes relative to origin/main`.
-- **Ex 2.6 (Stale override — fail):** Saved override `deleted-branch` exits non-zero naming `deleted-branch` without falling through to `origin/HEAD`.
-- **Ex 2.7 (No base candidate — fail):** Only branch `trunk` with no override/`origin/HEAD` exits non-zero suggesting `--base <REF>`.
-- **Ex 2.8 (Unborn `HEAD` — fail):** Repo with zero commits exits non-zero requiring at least one commit.
-- **Ex 2.9 (Unrelated histories — fail):** `--base orphan` with no common ancestor exits non-zero naming the condition.
+- **Ex 2.1 (`--base` > `origin/HEAD`):** `origin/HEAD` = `origin/main` + `--base feat/s1` resolves to `feat/s1`.
+- **Ex 2.2 (`origin/HEAD` > `main`):** `origin/HEAD` = `origin/develop` + local `main` resolves to `origin/develop`.
+- **Ex 2.3 (`origin/main` > local `main`):** No `origin/HEAD`, both exist; resolves to `origin/main` so commits on local `main` appear in the diff.
+- **Ex 2.4 (Empty diff):** Clean `main` matching `origin/main` opens showing `No changes relative to origin/main`.
+- **Ex 2.5 (No base candidate — fail):** Only branch `trunk` with no `--base`/`origin/HEAD` exits non-zero suggesting `--base <REF>`.
+- **Ex 2.6 (Unborn `HEAD` — fail):** Repo with zero commits exits non-zero requiring at least one commit.
+- **Ex 2.7 (Unrelated histories — fail):** `--base orphan` with no common ancestor exits non-zero naming the condition.
 
 ### R3: Docs-First Grouping & Containment Security
 
@@ -243,7 +240,7 @@ sequenceDiagram
 
 | ID | Operation | Preconditions | Postconditions | Failures |
 |---|---|---|---|---|
-| `OC-RW-1` | `open_review_workbench(path?, base?)` | Non-bare Git worktree with ≥1 commit; writable state dir; resolvable `base` sharing common ancestor with `HEAD`. | Isolated token session active; `checkpoint_sha` initialized to `HEAD` if absent (or unreachable warning + fallback); Docs-first list ready; other sessions unchanged. | Non-zero exit on `stderr`: bad path, non-worktree/bare, unborn `HEAD`, bad `--base`/stale override/no base, unrelated histories, unwritable state dir. |
+| `OC-RW-1` | `open_review_workbench(path?, base?)` | Non-bare Git worktree with ≥1 commit; writable state dir; resolvable `base` sharing common ancestor with `HEAD`. | Isolated token session active; `checkpoint_sha` initialized to `HEAD` if absent (or unreachable warning + fallback); Docs-first list ready; other sessions unchanged. | Non-zero exit on `stderr`: bad path, non-worktree/bare, unborn `HEAD`, bad `--base`/no base, unrelated histories, unwritable state dir. |
 | `OC-RW-2` | `apply_worktree_update(token, mode)` | Valid token; newer snapshot pending. | Returns updated view (`Rendered`, `Diff vs. base`, or `Delta`); updates section statuses and comment re-anchor/`orphaned` flags; never advances `checkpoint_sha`. | `HTTP 401` bad token; `HTTP 404` disallowed path (traversal, `.git/`, symlink, ignored, untracked hidden, non-regular); fallback to `Diff vs. base` if checkpoint unreachable. |
 | `OC-RW-3` | `mark_reviewed(token, scope)` | Valid token; valid `scope` (section/file/whole-review); authorized path. | Hashes targeted sections from **displayed snapshot** as `Reviewed`; only whole-review scope advances `checkpoint_sha` to displayed `HEAD`; syncs across tabs. | `HTTP 401` bad token; `HTTP 400` invalid scope or section key; `HTTP 404` unauthorized path. |
 | `OC-RW-4` | `mutate_review_comment(token, action)` | Valid token; authorized anchor path; non-empty body on create/edit; valid severity and range (`1 <= start <= end`). | Create → `draft`; `edit`/`delete` on `draft` only; `publish` → `published` with snapshot SHA/snippet (idempotent); `resolve` → `resolved` (idempotent); persisted and synced across tabs. | `HTTP 401` bad token; `HTTP 400` empty body/bad severity/bad range; `HTTP 404` unauthorized anchor; `HTTP 409` illegal transition or stale concurrent mutation. |
