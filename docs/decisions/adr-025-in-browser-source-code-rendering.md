@@ -120,7 +120,7 @@ Rejected to avoid binary bloat, compile-time overhead, and theme maintenance whi
 
 ## Trace
 
-- Proposal: [`PROP-IN-BROWSER-SOURCE-RENDERING`](../proposals/in-browser-source-code-rendering.md)
+- Proposal: `PROP-IN-BROWSER-SOURCE-RENDERING` (archived in git history)
 - Use case: [`UC-12`](../requirements/markdown-viewing.md#uc-12-view-a-referenced-source-code-file-in-the-browser)
 - System sequence: [`SSD-08`](../requirements/markdown-viewing/ssd-08-view-source-file.md)
 - Contract: [`OC-08`](../requirements/markdown-viewing/oc-08-request-source-document.md)

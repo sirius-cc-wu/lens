@@ -111,7 +111,7 @@ visibility are the relevant rules.
 ## Trace
 
 - Proposal:
-  [`PROP-OPEN-SOURCE-LINKS-IN-VSCODE`](../proposals/open-source-links-in-vscode.md)
+  `PROP-OPEN-SOURCE-LINKS-IN-VSCODE` (archived in git history)
 - Use case: [`UC-06`](../requirements/markdown-viewing.md)
 - System sequence:
   `SSD-06` (superseded by ADR-025)
