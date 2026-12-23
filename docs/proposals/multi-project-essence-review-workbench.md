@@ -111,14 +111,19 @@ control tower:
   whole-file checkbox. When an agent edits one section mid-review, untouched
   sections remain marked reviewed and only the modified section highlights as
   `Updated`.
-- **Anchored inline comments:** Lets the reviewer attach local draft comments
-  tagged `Blocker`, `Question`, or `Nit` to either a diff line or a rendered
-  Markdown section/heading.
+- **Anchored inline comments with Draft → Published safeguard:** Lets the
+  reviewer attach local comments tagged `Blocker`, `Question`, or `Nit` to
+  either a diff line or a rendered Markdown section/heading. New comments start
+  as private `draft` entries and are never exposed to coding agents until the
+  reviewer explicitly clicks **Publish for Agent** (or exports them), avoiding
+  premature agent commits mid-review.
 - **Two explicit review exits:**
-  - *Pre-PR (local loop):* **Export Review for Agent** copies or writes a
-    compact, deterministic Markdown/JSON bundle (file path, line or heading
-    anchor, quoted snippet, severity, and comment), or **Mark Reviewed**
-    advances the recorded checkpoint commit SHA (`checkpoint_sha`) locally.
+  - *Pre-PR (local loop):* **Publish for Agent** marks draft comments ready so
+    **Export Review for Agent** (UI copy/file) and agent-callable
+    `lens review export --json` / `--markdown` return only published comments
+    (file path, line or heading anchor, quoted snippet, severity, and
+    comment); **Mark Reviewed** advances the recorded checkpoint commit SHA
+    (`checkpoint_sha`) locally.
   - *Open GitHub PR:* **Submit Review to GitHub** posts draft comments through
     the `gh` CLI (`COMMENT`, `REQUEST_CHANGES`, or `APPROVE`) and displays
     existing PR threads.
@@ -210,8 +215,10 @@ flowchart LR
    toggle (`Rendered (latest)` / `Diff vs. base` / `Delta since last look`),
    non-disruptive commit update banner with scroll/anchor/disclosure
    preservation, per-section reviewed tracking in local SQLite, anchored inline
-   comments (`Blocker` / `Question` / `Nit`), one-click **Export Review for
-   Agent**, and checkpoint commit SHA tracking.
+   comments (`Blocker` / `Question` / `Nit`) with the **Draft → Published for
+   Agent** safeguard, one-click **Export Review for Agent**, agent-callable
+   `lens review export --json` / `--markdown` (published comments only), and
+   checkpoint commit SHA tracking.
 2. **Slice 2 — GitHub PR Sync and Review Submission:** Poll open PRs, CI
    checks, review threads, and remote commits via `gh` and background
    `git fetch` into `lens review`, and submit local review drafts to GitHub.
@@ -233,3 +240,8 @@ flowchart LR
    chain: explicit `--base <ref>` flag → open GitHub PR `baseRefName` (Slice 2)
    → optional per-repo override in `~/.local/state/lens/` → Git remote `HEAD`
    (`refs/remotes/origin/HEAD`) → `main` / `master` fallback.
+4. **Agent access boundary:** Slice 1 exposes agent-callable CLI export
+   (`lens review export --json` / `--markdown`) gated on an explicit
+   **Publish for Agent** state transition so unfinished draft comments remain
+   private until ready. An optional thin Model Context Protocol (`MCP`) stdio
+   adapter (`lens mcp`) is deferred beyond Slice 1.
