@@ -63,75 +63,6 @@ This proposal is not implemented.
   recorded budgets, the browser remains responsive, and out-of-session changes
   never appear.
 
-## 15. Bounded and Adversarial Input Handling
-
-Define explicit limits for document size, discovered document count, directory
-depth, and YAML frontmatter nesting. When a repository exceeds a limit, report
-the affected resource and corrective action instead of allowing unbounded
-startup memory or parsing work. Keep the existing diagram-output limit
-consistent with this policy.
-
-Add adversarial tests, meaning tests built from malicious or unusually extreme
-input, for relative-path traversal, percent-encoded and Unicode identifiers,
-deep or malformed YAML, oversized Markdown and PlantUML sources, deeply nested
-directories, and partial document saves. Add generated-input tests for path
-normalization and frontmatter parsing so that broad classes of inputs supplement
-the existing hand-selected examples. Preserve the fixed session authorization
-boundary and last-readable-document behavior in every failure case.
-
-### Manual end-to-end test
-
-This proposal is not implemented.
-
-- **Setup:** For each document-size, document-count, directory-depth, and YAML
-  nesting limit, prepare repositories immediately below, exactly at, and
-  immediately above the limit. Also prepare encoded traversal URLs, equivalent
-  Unicode spellings, HTML-shaped metadata, oversized PlantUML, and a document
-  that can be saved in partial stages.
-- **Actions:** Start Lens on every boundary repository. Request each adversarial
-  URL, open each unusual document, and repeatedly truncate, remove, and restore
-  the staged-save document while its page is visible.
-- **Expected result:** Below-limit and at-limit repositories open normally.
-  Above-limit cases stop promptly and identify the affected resource and
-  corrective action. No path reveals an unauthorized file, no metadata executes
-  as HTML, oversized input stays bounded, and partial saves retain the last
-  readable page until a complete save is available.
-
-## 16. Explicit Public Diagram Rendering Consent
-
-Status: superseded by ADR-017. This proposal is retained as a rejected
-alternative: the accepted server-only design preserves the public default,
-supports a session-fixed private server, and removes renderer and disable
-choices.
-
-Make sending PlantUML source to a public rendering service an explicit user
-choice. A future breaking release should either default to disabled rendering
-or automatically select an available local renderer and otherwise remain
-disabled. Public rendering would require `--renderer public`, with CLI and page
-text explaining that diagram source is sent to the configured service.
-
-Do not issue a public renderer request before that choice has been made. Retain
-the current timeout, response-size limit, failure fallback, retry control, and
-session disable behavior for users who select the public service. Document the
-default change prominently in release notes and installation examples.
-
-### Manual end-to-end test
-
-This proposal is not implemented.
-
-- **Setup:** Create a document with a unique sentence inside a PlantUML block.
-  Start a local HTTP stand-in for the public renderer that records requests and
-  returns a valid SVG. Point `LENS_PLANTUML_SERVER` to it.
-- **Actions:** Start Lens with no renderer option and inspect both the page and
-  request log. Stop it, clear the log, and repeat with `--renderer public`.
-  Disconnect the stand-in to exercise failure, retry, and session disable.
-- **Expected result:** The default session sends no request, explains that
-  public rendering needs consent, and keeps the unique source visible. Explicit
-  public mode explains where source is sent and produces one diagram request at
-  the stand-in. Existing timeout, size-limit, retry, failure, and disable
-  behavior remains available. Release notes and usage examples call out the
-  changed default.
-
 ## 17. Headless and Automated Serving Controls
 
 Support headless environments, meaning sessions without a desktop browser, and
@@ -194,39 +125,6 @@ This proposal is not implemented.
   focused element causes no error. Failed polling leaves the current page
   readable, and recovery performs at most one required refresh rather than a
   reload loop.
-
-## 19. Release and Dependency Maintenance
-
-Make compatibility and supply-chain maintenance routine. Test both Rust 1.75,
-the minimum supported Rust version (MSRV), and the current stable Rust release
-in continuous integration. Add scheduled dependency advisory and license
-checks, and configure automated dependency-update pull requests whose changes
-must pass the existing locked Rust and browser suites.
-
-Establish a post-V1 release record with a changelog and a package-version bump
-before the next tag. Update package metadata and introductory documentation to
-describe Linux, macOS, and Windows consistently. Retire completed proposals
-from the active list after linking accepted decisions to their construction
-records so that implementation history remains discoverable.
-
-### Manual end-to-end test
-
-This proposal is not implemented.
-
-- **Setup:** Open an automated dependency-update pull request. In a test fork,
-  prepare one branch with a controlled vulnerable dependency or disallowed
-  license. Prepare the next release candidate with its changelog, version bump,
-  and cross-platform documentation.
-- **Actions:** Inspect continuous integration for the dependency pull request
-  and confirm separate Rust 1.75 and current-stable jobs. Run the scheduled
-  dependency and license workflow on the controlled failure branch. Review the
-  release notes, push the approved matching tag, download every native archive,
-  and verify its checksum and contents.
-- **Expected result:** Dependency updates cannot merge unless both Rust
-  versions and the complete baseline pass. The controlled advisory or license
-  violation fails with actionable output. The changelog, `Cargo.toml`, tag, and
-  platform documentation agree on the release, and all published archives pass
-  the release-readiness walkthrough.
 
 ## 20. Measured and Bounded Background-Service Lifecycle
 
