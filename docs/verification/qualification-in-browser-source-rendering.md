@@ -3,7 +3,8 @@ type: "Qualification Verdict"
 title: "C20 Qualification: In-Browser Source Code Rendering & On-Demand Document Admission"
 description: "Canonical Gate 2 qualification record for C20 / ADR-025 in-browser source viewing, VS Code removal, and bounded on-demand document admission."
 id: "QUAL-C20"
-status: "verified"
+status: "completed"
+verified: { by: "process:gate2", at: "2026-12-18" }
 date: "2026-12-18"
 tags: [verification, qualification, gate2, source-rendering]
 ---
@@ -14,11 +15,11 @@ tags: [verification, qualification, gate2, source-rendering]
 - **Branch / Evaluated Commit:** `feat/in-browser-source-rendering` at `342ce92` (`342ce925867d9a31421338b9f2a0000c9b6e0a78`)
 - **Governing Specifications:**
   - [ADR-025](../decisions/adr-025-in-browser-source-code-rendering.md) (`accepted`)
-  - [In-Browser Source Code Rendering Requirements](../features/markdown-viewing/source-rendering-requirements.md) (`FEAT-01-REQ-SOURCE-RENDERING`, Rules 1–6)
-  - [OC-08: Request Source Document](../features/markdown-viewing/oc-07-request-source-document.md)
-  - [SSD-08: View a Referenced Repository Source File](../features/markdown-viewing/ssd-07-view-source-file.md)
-  - [Source Rendering Technical Design](../features/markdown-viewing/source-rendering-technical-design.md)
-  - [Iteration C20 Task Board](../iterations/c10-source-code-rendering-tasks.md)
+  - [In-Browser Source Code Rendering Requirements](../requirements/markdown-viewing/source-rendering.md) (`FEAT-01-REQ-SOURCE-RENDERING`, Rules 1–6)
+  - [OC-08: Request Source Document](../requirements/markdown-viewing/oc-08-request-source-document.md)
+  - [SSD-08: View a Referenced Repository Source File](../requirements/markdown-viewing/ssd-08-view-source-file.md)
+  - [Source Rendering Technical Design](../architecture/markdown-viewing/source-rendering.md)
+  - Iteration C20 Task Board (archived in git history)
 
 ## Dual-Lane Gate 2 Summary
 

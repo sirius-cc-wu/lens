@@ -37,9 +37,9 @@ extracting it.
 ```bash
 lens
 lens docs
-lens docs/features/markdown-viewing/oc-02-open-document-root.md
+lens docs/requirements/markdown-viewing/oc-02-open-document-root.md
 lens diagrams/architecture.puml
-lens --scope target docs/features/markdown-viewing
+lens --scope target docs/requirements/markdown-viewing
 LENS_PLANTUML_SERVER=http://127.0.0.1:8080/plantuml lens docs
 ```
 
@@ -47,7 +47,7 @@ Lens is a focused human-review surface. A coding agent can locate a relevant
 document with repository context and start Lens with that known path:
 
 ```bash
-lens docs/features/markdown-viewing/use-cases.md
+lens docs/requirements/markdown-viewing.md
 ```
 
 A user working directly in a POSIX shell can compose Lens with a preferred file

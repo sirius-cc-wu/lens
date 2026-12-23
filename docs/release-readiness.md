@@ -2,7 +2,7 @@
 type: "Verification Evidence"
 title: "Lens V1 Release Readiness"
 description: "Defines the automated, browser, installation, packaging, and manual checks required for a Lens V1 release."
-status: "active"
+status: "stable"
 tags: [release, verification]
 ---
 

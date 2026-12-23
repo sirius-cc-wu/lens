@@ -3,7 +3,7 @@ type: "Improvement Proposal"
 title: "Render Source-File Links In-Browser and Prune VS Code Integration"
 description: "Renders qualifying repository source code files directly within the Lens browser viewer and entirely eliminates VS Code redirection and external editor dependencies."
 id: "PROP-IN-BROWSER-SOURCE-RENDERING"
-status: "proposed"
+status: "accepted"
 tags: [proposal, navigation, source-code, viewer]
 ---
 
@@ -15,11 +15,11 @@ Authoritative decision:
 - [ADR-025: In-Browser Source Code Rendering and Removal of VS Code Integration](../decisions/adr-025-in-browser-source-code-rendering.md) (supersedes [ADR-021](../decisions/adr-021-validated-vscode-source-links.md))
 
 Specification & Design:
-- [Requirements & Example Mapping](../features/markdown-viewing/source-rendering-requirements.md)
-- [System Sequence Diagram (SSD-07)](../features/markdown-viewing/ssd-07-view-source-file.md)
-- [Operation Contract (OC-07)](../features/markdown-viewing/oc-07-request-source-document.md)
-- [Technical Design & Pruning Audit](../features/markdown-viewing/source-rendering-technical-design.md)
-- [Worker Task Board (Iteration C10)](../iterations/c10-source-code-rendering-tasks.md)
+- [Requirements & Example Mapping](../requirements/markdown-viewing/source-rendering.md)
+- [System Sequence Diagram (SSD-07)](../requirements/markdown-viewing/ssd-08-view-source-file.md)
+- [Operation Contract (OC-07)](../requirements/markdown-viewing/oc-08-request-source-document.md)
+- [Technical Design & Pruning Audit](../architecture/markdown-viewing/source-rendering.md)
+- Worker Task Board (Iteration C10) (archived in git history)
 
 ## Summary
 

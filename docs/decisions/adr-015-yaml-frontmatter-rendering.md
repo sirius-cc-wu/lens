@@ -10,10 +10,6 @@ tags: [architecture, decision, markdown]
 
 # ADR-015: Render Leading YAML Metadata Safely
 
-Status: accepted
-
-Date: 2026-07-19
-
 ## Context
 
 Authors commonly put a short YAML header at the very beginning of a Markdown
@@ -50,5 +46,5 @@ Markdown renderer rather than discarding document content.
 
 ## Trace
 
-- Implementation: [P10 YAML frontmatter rendering](../iterations/p10-yaml-frontmatter-rendering.md)
-- Security boundary: [`docs/supplementary-specification.md`](../supplementary-specification.md)
+- Implementation: P10 YAML frontmatter rendering (archived in git history)
+- Security boundary: [`docs/supplementary-specification.md`](../requirements/quality-constraints.md)

@@ -10,10 +10,6 @@ tags: [architecture, decision, navigation, security]
 
 # ADR-019: Scope Repository Targets to the Nearest Repository
 
-Status: accepted
-
-Date: 2026-07-24
-
 Supersedes [ADR-018](adr-018-repository-scoped-direct-file-sessions.md) and the
 target-root selection rules in
 [ADR-003](adr-003-document-root-discovery.md).
@@ -108,12 +104,12 @@ easier to explain and verify.
 
 ## Trace
 
-- Use cases: [`FEAT-01`, `UC-02` through `UC-04`](../features/markdown-viewing/use-cases.md)
+- Use cases: [`FEAT-01`, `UC-02` through `UC-04`](../requirements/markdown-viewing.md)
 - System sequence:
-  [`SSD-02`](../features/markdown-viewing/ssd-02-open-document-root.md)
-- Contract: [`OC-02`](../features/markdown-viewing/oc-02-open-document-root.md)
-- Risks: [`R-03` and `R-09`](../risk-list.md)
+  [`SSD-02`](../requirements/markdown-viewing/ssd-02-open-document-root.md)
+- Contract: [`OC-02`](../requirements/markdown-viewing/oc-02-open-document-root.md)
+- Risks: `R-03` and `R-09` (archived in git history)
 - Design iteration:
-  [`D3`](../iterations/d3-repository-scoped-target-design.md)
+  `D3` (archived in git history)
 - Construction iteration:
-  [`D4`](../iterations/d4-repository-scoped-target-sessions.md)
+  `D4` (archived in git history)

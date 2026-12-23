@@ -12,10 +12,6 @@ tags: [architecture, decision, plantuml]
 
 # ADR-017: Use One Session-Fixed PlantUML Server
 
-Status: accepted
-
-Date: 2026-07-24
-
 ## Context
 
 Lens currently selects public-server, local-command, or disabled rendering
@@ -92,14 +88,14 @@ ten-second request timeouts, 2 MiB response limits, and SVG checks remain.
 ## Trace
 
 - Requirements: `UC-01` and `UC-10` in
-  [`FEAT-01`](../features/markdown-viewing/use-cases.md)
+  [`FEAT-01`](../requirements/markdown-viewing.md)
 - Operation contract:
-  [`OC-05`](../features/markdown-viewing/oc-05-request-diagram.md)
+  [`OC-05`](../requirements/markdown-viewing/oc-05-request-diagram.md)
 - Design:
-  [`RZ-05` and `DCD-04`](../features/markdown-viewing/server-rendering-design.md)
+  [`RZ-05` and `DCD-04`](../architecture/markdown-viewing/server-rendering.md)
 - Risks: `R-01` and `R-10` in
-  [`docs/risk-list.md`](../risk-list.md)
+  `docs/risk-list.md` (archived in git history)
 - Iteration:
-  [`E4`](../iterations/e4-server-only-plantuml-rendering.md)
+  `E4` (archived in git history)
 - Implementation:
-  [`C7`](../iterations/c7-server-only-plantuml-rendering.md)
+  `C7` (archived in git history)

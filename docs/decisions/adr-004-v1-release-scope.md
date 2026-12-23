@@ -11,9 +11,7 @@ tags: [architecture, decision, release]
 
 # ADR-004: Release V1 as a Linux Documentation Viewer
 
-Status: superseded in platform scope by ADR-013
-
-Date: 2026-07-18
+Amended on 2026-07-19: Platform scope superseded by [ADR-013](adr-013-cross-platform-support.md).
 
 ## Context
 
@@ -42,6 +40,6 @@ requires a later use case, authorization model, and release decision.
 
 ## Trace
 
-- Product scope: [`Vision`](../vision.md)
-- Deferred code browsing: [`UC-06`](../features/markdown-viewing/use-cases.md)
+- Product scope: [`Vision`](../../VISION.md)
+- Deferred code browsing: [`UC-06`](../requirements/markdown-viewing.md)
 - Release verification: [`release readiness`](../release-readiness.md)

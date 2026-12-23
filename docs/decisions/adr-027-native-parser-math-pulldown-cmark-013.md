@@ -10,17 +10,13 @@ tags: [architecture, decision, markdown, math, katex, pulldown-cmark, security]
 
 # ADR-027: Recognize Math with the Markdown Parser (pulldown-cmark 0.13.4 ENABLE_MATH)
 
-Status: accepted
-
-Date: 2026-10-05
-
 Supersedes: [ADR-026](adr-026-mathematical-formula-rendering.md) §1 (delimiter rules), all of §2 (pre-parser protection, including the Phase 4 container markup), and the attribute-reading part of §5. ADR-026 §3 and §4, and the §5 security options, stay in force with the KaTeX version corrected to 0.16.22.
 
 ## Context
 
 ADR-026 put a context-aware pre-parser in front of `pulldown-cmark` 0.9.3. The pre-parser hid code, links and comments behind placeholders, then extracted `$` and `$$` spans. Implementation took seven Gate 2 rounds (Gate 2 is the code qualification review). Two independent reviewers rejected the result for the same reason: the pre-parser is a second CommonMark parser. Wherever it disagrees with `pulldown-cmark` (fences in lists and blockquotes, autolinks, container-relative indentation, unclosed fences), content is silently corrupted. More patching cannot close that gap.
 
-A spike ([PB-6 report](../reviews/pb-6-native-parser-math-spike.md)) compared `pulldown-cmark` 0.13.4 with `ENABLE_MATH` against 47 edge cases and 147 real documents:
+A spike (PB-6 report (archived in git history)) compared `pulldown-cmark` 0.13.4 with `ENABLE_MATH` against 47 edge cases and 147 real documents:
 
 - Every code, link and container case that broke the pre-parser came out right, because the parser that renders the page also decides what is math.
 - 28 math events across 6 files, with zero false positives.

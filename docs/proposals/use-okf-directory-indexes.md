@@ -364,9 +364,9 @@ guidance.
 - Current repository-root and selection-anchor decision:
   [`ADR-019`](../decisions/adr-019-repository-scoped-target-sessions.md)
 - Current directory-target use case:
-  [`FEAT-01`](../features/markdown-viewing/use-cases.md)
+  [`FEAT-01`](../requirements/markdown-viewing.md)
 - Current open-document-root contract:
-  [`OC-02`](../features/markdown-viewing/oc-02-open-document-root.md)
+  [`OC-02`](../requirements/markdown-viewing/oc-02-open-document-root.md)
 
 ## Out of Scope
 

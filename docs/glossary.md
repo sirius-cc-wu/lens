@@ -2,7 +2,7 @@
 type: "Glossary"
 title: "Lens Glossary"
 description: "Defines the project-specific vocabulary used in Lens requirements, design, implementation, and verification artifacts."
-status: "active"
+status: "stable"
 tags: [reference, glossary]
 ---
 

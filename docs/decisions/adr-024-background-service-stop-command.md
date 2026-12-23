@@ -10,10 +10,6 @@ tags: [architecture, decision, process-lifecycle, ipc, stop-command]
 
 # ADR-024: Provide a Dedicated Command to Stop the Background Viewer Service
 
-Status: accepted
-
-Date: 2026-09-13
-
 ## Context
 
 The background Lens service runs detached to host isolated loopback viewing sessions across multiple commands. When documentation review finishes, the background service continues running indefinitely, retaining loopback TCP ports, open file descriptors, filesystem watchers, and memory. Terminating it previously required manual operating-system process management (`pkill`, `kill`, or Task Manager). Lens requires a first-class CLI command—`lens stop`—that cleanly terminates the background service for the current operating-system user, releases all retained viewing sessions and system resources, cleans up communication endpoints, and exits idempotently with code 0 while strictly preserving user isolation and zero HTTP shutdown exposure.
@@ -44,7 +40,7 @@ Lens implements a first-class `lens stop` CLI command backed by typed local IPC 
 
 ## Trace
 
-- Use case: [`UC-12`](../features/background-viewer-service/use-cases.md)
-- Requirements: [`FEAT-04-REQ-STOP`](../features/background-viewer-service/server-stop-requirements.md)
-- Technical design: [`docs/features/background-viewer-service/server-stop-technical-design.md`](../features/background-viewer-service/server-stop-technical-design.md)
+- Use case: [`UC-12`](../requirements/background-viewer-service.md)
+- Requirements: [`FEAT-04-REQ-STOP`](../requirements/background-viewer-service/server-stop.md)
+- Technical design: [`docs/architecture/background-viewer-service/server-stop.md`](../architecture/background-viewer-service/server-stop.md)
 - Related decisions: [ADR-022](adr-022-per-user-background-service.md)

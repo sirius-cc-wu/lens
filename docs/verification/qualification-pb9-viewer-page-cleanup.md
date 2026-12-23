@@ -3,7 +3,8 @@ type: "Qualification Verdict"
 title: "PB-9 Qualification: Viewer Page Parameter Objects, Admission Helpers & Capability Split"
 description: "Gate 2 dual-lane qualification record for PB-9 behavior-preserving refactoring across src/viewer/."
 id: "QUAL-PB9-VIEWER-CLEANUP"
-status: "verified"
+status: "completed"
+verified: { by: "process:gate2", at: "2026-12-18" }
 date: "2026-12-18"
 tags: [verification, qualification, gate2, refactoring, pb-9]
 ---

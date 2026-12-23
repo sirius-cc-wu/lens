@@ -10,10 +10,6 @@ tags: [architecture, decision, refresh]
 
 # ADR-007: Poll Only Known Document Paths for Automatic Refresh
 
-Status: accepted
-
-Date: 2026-07-18
-
 ## Context
 
 Automatic refresh should show authors the current saved Markdown while they

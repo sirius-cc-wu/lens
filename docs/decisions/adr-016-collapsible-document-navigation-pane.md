@@ -11,10 +11,7 @@ tags: [architecture, decision, navigation]
 
 # ADR-016: Persist Navigation Pane Visibility in the Browser Tab
 
-Status: superseded by
-[ADR-020](adr-020-focused-document-review.md)
-
-Date: 2026-07-19
+Superseded by [ADR-020](adr-020-focused-document-review.md).
 
 ## Context
 
@@ -71,7 +68,7 @@ exposing a button that cannot act.
 
 ## Trace
 
-- Implementation: [C6 collapsible document navigation pane](../iterations/c6-collapsible-document-navigation-pane.md)
-- Requirements: [`FEAT-02`](../features/document-navigation-pane/use-cases.md)
+- Implementation: C6 collapsible document navigation pane (archived in git history)
+- Requirements: `FEAT-02` (retired by ADR-020)
 - Superseded by: [ADR-020](adr-020-focused-document-review.md)
 - Authorization basis: [ADR-003](adr-003-document-root-discovery.md)

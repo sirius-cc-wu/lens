@@ -3,7 +3,8 @@ type: "Improvement Proposal"
 title: "Open Source-File Links in Visual Studio Code"
 description: "Rewrites validated repository file links so selecting one opens the local file in Visual Studio Code without serving its contents through Lens."
 id: "PROP-OPEN-SOURCE-LINKS-IN-VSCODE"
-status: "accepted"
+status: "superseded"
+superseded_by: "ADR-025"
 tags: [proposal, navigation, source-code, vscode]
 ---
 
@@ -17,9 +18,9 @@ Authoritative decision:
 
 Implementation trace:
 
-- [D5 design iteration](../iterations/d5-validated-vscode-source-link-design.md)
-- [C8 authorization iteration](../iterations/c8-source-link-authorization.md)
-- [C9 transition iteration](../iterations/c9-accessible-source-link-handoff.md)
+- D5 design iteration (archived in git history)
+- C8 authorization iteration (archived in git history)
+- C9 transition iteration (archived in git history)
 
 ## Summary
 
@@ -361,13 +362,13 @@ have VS Code or actually launching an external application.
 ## Analysis and Design Trace
 
 - Deferred user goal: `UC-06` in
-  [`FEAT-01`](../features/markdown-viewing/use-cases.md)
+  [`FEAT-01`](../requirements/markdown-viewing.md)
 - Current document authorization:
   [`ADR-003`](../decisions/adr-003-document-root-discovery.md)
 - Deferred V1 scope:
   [`ADR-004`](../decisions/adr-004-v1-release-scope.md)
 - Filesystem exposure risk: `R-03` in
-  [`docs/risk-list.md`](../risk-list.md)
+  `docs/risk-list.md` (archived in git history)
 - Future elaboration: define the editor-handoff system event, its
   source-target resolution contract, and a successor decision that narrows the
   deferred source-code goal to validated VS Code handoff.

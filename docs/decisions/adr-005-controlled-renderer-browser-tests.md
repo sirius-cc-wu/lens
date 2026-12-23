@@ -11,10 +11,6 @@ tags: [architecture, decision, testing]
 
 # ADR-005: Use a Controlled PlantUML Renderer in Browser Tests
 
-Status: accepted
-
-Date: 2026-07-18
-
 ## Context
 
 The browser end-to-end suite must start the compiled `lens` command and verify
@@ -57,13 +53,13 @@ cannot provide a server URL.
 
 ## Trace
 
-- Implementation: [C1 browser end-to-end harness](../iterations/c1-browser-end-to-end-harness.md)
-  and [C2 browser guidance and renderer failure](../iterations/c2-browser-guidance-and-renderer-failure.md)
+- Implementation: C1 browser end-to-end harness (archived in git history)
+  and C2 browser guidance and renderer failure (archived in git history)
 - Requirements: `UC-01` through `UC-05` in
-  [`docs/features/markdown-viewing/use-cases.md`](../features/markdown-viewing/use-cases.md)
+  [`docs/requirements/markdown-viewing.md`](../requirements/markdown-viewing.md)
 - Security boundary: [ADR-002](adr-002-loopback-viewer-scope.md)
 - Verification evidence: `BTE-01`,
   [`tests/browser/lens.spec.mjs`](../../tests/browser/lens.spec.mjs)
 - Scope refinement: [ADR-017](adr-017-session-plantuml-server.md)
 - Current implementation:
-  [C7 server-only PlantUML rendering](../iterations/c7-server-only-plantuml-rendering.md)
+  C7 server-only PlantUML rendering (archived in git history)

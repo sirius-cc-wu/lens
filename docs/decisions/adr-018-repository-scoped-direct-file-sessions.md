@@ -4,16 +4,14 @@ title: "ADR-018: Scope Direct-File Sessions to the Nearest Repository"
 description: "Selects the nearest recognized Git repository as the fixed document root for a directly opened supported file."
 id: "ADR-018"
 status: "superseded"
+superseded_by: "ADR-019"
 date: "2026-07-24"
 tags: [architecture, decision, navigation, security]
 ---
 
 # ADR-018: Scope Direct-File Sessions to the Nearest Repository
 
-Status: superseded by
-[ADR-019](adr-019-repository-scoped-target-sessions.md)
-
-Date: 2026-07-24
+Superseded by [ADR-019](adr-019-repository-scoped-target-sessions.md).
 
 Partially supersedes
 [ADR-003](adr-003-document-root-discovery.md) for direct-file root selection.
@@ -72,12 +70,12 @@ Links cannot add a document or cause a filesystem-path lookup.
 
 ## Trace
 
-- Use cases: [`FEAT-01`, `UC-02` through `UC-04`](../features/markdown-viewing/use-cases.md)
+- Use cases: [`FEAT-01`, `UC-02` through `UC-04`](../requirements/markdown-viewing.md)
 - System sequence:
-  [`SSD-02`](../features/markdown-viewing/ssd-02-open-document-root.md)
-- Contract: [`OC-02`](../features/markdown-viewing/oc-02-open-document-root.md)
-- Risks: [`R-03` and `R-09`](../risk-list.md)
+  [`SSD-02`](../requirements/markdown-viewing/ssd-02-open-document-root.md)
+- Contract: [`OC-02`](../requirements/markdown-viewing/oc-02-open-document-root.md)
+- Risks: `R-03` and `R-09` (archived in git history)
 - Design iteration:
-  [`D1`](../iterations/d1-repository-scoped-direct-file-design.md)
+  `D1` (archived in git history)
 - Construction iteration:
-  [`D2`](../iterations/d2-repository-scoped-direct-file-sessions.md)
+  `D2` (archived in git history)

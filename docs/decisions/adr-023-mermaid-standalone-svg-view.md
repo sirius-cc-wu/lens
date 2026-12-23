@@ -10,10 +10,6 @@ tags: [architecture, decision, mermaid, svg, viewer]
 
 # ADR-023: Open Mermaid Diagrams in Standalone Scalable SVG Views
 
-Status: accepted
-
-Date: 2026-09-13
-
 ## Context
 
 Lens formats Markdown documents in a centered prose column capped at 920 pixels (`min(920px, calc(100% - 2rem))`). While optimal for text readability, complex Mermaid diagrams (such as large architectural flowcharts, extensive sequence diagrams, and class hierarchies) are scaled down to fit this column width, rendering text labels illegibly small. Additionally, Mermaid's layout engine automatically injects inline `max-width: <calculated>px;` styles onto the root `<svg>` element, which artificially caps vector scaling even when ample viewport space is available. Lens requires a capability to view rendered Mermaid diagrams in a standalone, freely resizable browser tab while maintaining strict offline operation, zero server-side JavaScript execution, and existing Content Security Policy protections.
@@ -45,6 +41,6 @@ To prevent URL corruption, Lens's client-side link handler in `app.js` explicitl
 
 ## Trace
 
-- Use case: [`UC-11`](../features/markdown-viewing/use-cases.md)
-- Requirements: [`FEAT-01-REQ-MERMAID-SVG`](../features/markdown-viewing/mermaid-svg-requirements.md)
-- Technical design: [`mermaid-svg-technical-design.md`](../features/markdown-viewing/mermaid-svg-technical-design.md)
+- Use case: [`UC-11`](../requirements/markdown-viewing.md)
+- Requirements: [`FEAT-01-REQ-MERMAID-SVG`](../requirements/markdown-viewing/mermaid-svg.md)
+- Technical design: [`mermaid-svg-technical-design.md`](../architecture/markdown-viewing/mermaid-svg.md)

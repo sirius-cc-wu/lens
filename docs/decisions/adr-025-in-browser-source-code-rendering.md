@@ -10,10 +10,6 @@ tags: [architecture, decision, navigation, source-code, viewer, security]
 
 # ADR-025: In-Browser Source Code Rendering and Removal of VS Code Integration
 
-Status: accepted
-
-Date: 2026-09-21
-
 Supersedes [ADR-021: Emit Validated VS Code Source Links](adr-021-validated-vscode-source-links.md). Partially amends [ADR-003](adr-003-document-root-discovery.md), [ADR-007](adr-007-poll-known-document-paths.md), and [ADR-020](adr-020-focused-document-review.md) to allow bounded on-demand admission of newly created Markdown and PlantUML documents under the active session root selected by [ADR-019](adr-019-repository-scoped-target-sessions.md) and a single `← Documentation` back-link on source and source-notice views only.
 
 ## Context
@@ -38,7 +34,7 @@ Lens renders qualifying repository source files directly in the browser under a 
 - Lens generates **no** `vscode://` URLs, supports no editor scheme options, and emits no external application handoff markup.
 - The `(opens in VS Code)` indicator text and associated `.source-link-indicator` markup and styles are completely removed.
 - Vestigial VS Code helpers (such as `vscode_url`, `VSCODE_PATH_ENCODE_SET`, and ambiguous position suffix checks tailored for VS Code's `:line:col` syntax) are excised.
-- [ADR-021](adr-021-validated-vscode-source-links.md) and [`UC-06`](../features/markdown-viewing/use-cases.md#uc-06-open-a-referenced-repository-file-in-vs-code) are superseded.
+- [ADR-021](adr-021-validated-vscode-source-links.md) and [`UC-06`](../requirements/markdown-viewing.md#uc-06-open-a-referenced-repository-file-in-vs-code) are superseded.
 
 ### 2. Markdown Link Rewriting & On-Demand Document Admission
 
@@ -125,8 +121,8 @@ Rejected to avoid binary bloat, compile-time overhead, and theme maintenance whi
 ## Trace
 
 - Proposal: [`PROP-IN-BROWSER-SOURCE-RENDERING`](../proposals/in-browser-source-code-rendering.md)
-- Use case: [`UC-12`](../features/markdown-viewing/use-cases.md#uc-12-view-a-referenced-source-code-file-in-the-browser)
-- System sequence: [`SSD-08`](../features/markdown-viewing/ssd-07-view-source-file.md)
-- Contract: [`OC-08`](../features/markdown-viewing/oc-07-request-source-document.md)
-- Technical design: [`source-rendering-technical-design.md`](../features/markdown-viewing/source-rendering-technical-design.md)
-- Construction tasks: [`c10-source-code-rendering-tasks.md`](../iterations/c10-source-code-rendering-tasks.md) (`C20`)
+- Use case: [`UC-12`](../requirements/markdown-viewing.md#uc-12-view-a-referenced-source-code-file-in-the-browser)
+- System sequence: [`SSD-08`](../requirements/markdown-viewing/ssd-08-view-source-file.md)
+- Contract: [`OC-08`](../requirements/markdown-viewing/oc-08-request-source-document.md)
+- Technical design: [`source-rendering-technical-design.md`](../architecture/markdown-viewing/source-rendering.md)
+- Construction tasks: `c10-source-code-rendering-tasks.md` (archived in git history) (`C20`)

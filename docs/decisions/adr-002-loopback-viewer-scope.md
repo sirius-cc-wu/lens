@@ -10,10 +10,6 @@ tags: [architecture, decision, security]
 
 # ADR-002: Restrict a Viewing Session to Loopback and Fixed Resources
 
-Status: accepted
-
-Date: 2026-07-18
-
 ## Context
 
 Lens opens a browser-facing viewing session for a selected Markdown file. The
@@ -44,8 +40,8 @@ filesystem path or arbitrary renderer URL.
 ## Trace
 
 - Requirement: `UC-01` in
-  [`docs/features/markdown-viewing/use-cases.md`](../features/markdown-viewing/use-cases.md)
+  [`docs/requirements/markdown-viewing.md`](../requirements/markdown-viewing.md)
 - System operation: `open_markdown_target(target_path)` in
-  [`SSD-01`](../features/markdown-viewing/ssd-01-open-markdown-target.md)
-- Contract: [`OC-01`](../features/markdown-viewing/oc-01-open-markdown-target.md)
-- Risk: `R-03` in [`docs/risk-list.md`](../risk-list.md)
+  [`SSD-01`](../requirements/markdown-viewing/ssd-01-open-markdown-target.md)
+- Contract: [`OC-01`](../requirements/markdown-viewing/oc-01-open-markdown-target.md)
+- Risk: `R-03` in `docs/risk-list.md` (archived in git history)

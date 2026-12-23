@@ -10,10 +10,6 @@ tags: [architecture, decision, release]
 
 # ADR-010: Package Target-Specific Binary Release Artifacts
 
-Status: accepted
-
-Date: 2026-07-19
-
 ## Context
 
 Installing Lens from source requires a Rust toolchain. A native-platform release
@@ -47,6 +43,6 @@ rather than duplicate packaging logic.
 
 ## Trace
 
-- Implementation: [P2 Linux binary packaging](../iterations/p2-linux-binary-packaging.md)
-- Risk: `R-07` in [`docs/risk-list.md`](../risk-list.md)
+- Implementation: P2 Linux binary packaging (archived in git history)
+- Risk: `R-07` in `docs/risk-list.md` (archived in git history)
 - Verification: [`docs/release-readiness.md`](../release-readiness.md)

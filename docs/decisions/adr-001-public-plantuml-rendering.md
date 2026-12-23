@@ -11,9 +11,7 @@ tags: [architecture, decision]
 
 # ADR-001: Use the Public PlantUML Server for V1 Rendering
 
-Status: superseded by ADR-009
-
-Date: 2026-07-18
+Superseded by [ADR-009](adr-009-selectable-plantuml-rendering.md).
 
 ## Context
 
@@ -41,7 +39,7 @@ renderer, a privacy-preserving alternative, or a renderer-selection setting.
 ## Trace
 
 - Requirement: `UC-01` in
-  [`docs/features/markdown-viewing/use-cases.md`](../features/markdown-viewing/use-cases.md)
-- Risk: `R-01` in [`docs/risk-list.md`](../risk-list.md)
-- Verification plan: [`E1`](../iterations/e1-safe-markdown-viewing.md)
+  [`docs/requirements/markdown-viewing.md`](../requirements/markdown-viewing.md)
+- Risk: `R-01` in `docs/risk-list.md` (archived in git history)
+- Verification plan: `E1` (archived in git history)
 - Successor: [ADR-009](adr-009-selectable-plantuml-rendering.md)

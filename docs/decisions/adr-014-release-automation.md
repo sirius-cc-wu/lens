@@ -10,10 +10,6 @@ tags: [architecture, decision, release]
 
 # ADR-014: Verify and Publish Tagged Native Releases
 
-Status: accepted
-
-Date: 2026-07-19
-
 ## Context
 
 Lens can build a target-specific archive locally, but a release needs repeatable
@@ -52,6 +48,6 @@ and checksums and uses the repository-scoped `GITHUB_TOKEN` with
 
 ## Trace
 
-- Implementation: [P8 release automation](../iterations/p8-release-automation.md)
+- Implementation: P8 release automation (archived in git history)
 - Artifact contract: [ADR-010](adr-010-linux-binary-release-artifacts.md)
 - Platform support: [ADR-013](adr-013-cross-platform-support.md)

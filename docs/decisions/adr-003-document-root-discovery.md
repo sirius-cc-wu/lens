@@ -10,10 +10,6 @@ tags: [architecture, decision, security]
 
 # ADR-003: Authorize Navigation Through a Discovered Document Root
 
-Status: accepted
-
-Date: 2026-07-18
-
 The target-root selection rules are superseded by
 [ADR-019](adr-019-repository-scoped-target-sessions.md), following the
 direct-file refinement recorded in
@@ -56,7 +52,7 @@ A file target remains the initial document.
 
 ## Trace
 
-- Use cases: [`FEAT-01`](../features/markdown-viewing/use-cases.md)
-- System sequence: [`SSD-02`](../features/markdown-viewing/ssd-02-open-document-root.md)
-- Contract: [`OC-02`](../features/markdown-viewing/oc-02-open-document-root.md)
+- Use cases: [`FEAT-01`](../requirements/markdown-viewing.md)
+- System sequence: [`SSD-02`](../requirements/markdown-viewing/ssd-02-open-document-root.md)
+- Contract: [`OC-02`](../requirements/markdown-viewing/oc-02-open-document-root.md)
 - Security decision: [ADR-002](adr-002-loopback-viewer-scope.md)

@@ -11,9 +11,7 @@ tags: [architecture, decision, navigation]
 
 # ADR-006: Derive the Navigation Pane from the Session Document Set
 
-Status: superseded by [ADR-008](adr-008-paginated-session-catalog-search.md)
-
-Date: 2026-07-18
+Superseded by [ADR-008](adr-008-paginated-session-catalog-search.md).
 
 ## Context
 
@@ -49,10 +47,10 @@ its links remain available.
 
 ## Trace
 
-- Implementation: [C3 document navigation pane](../iterations/c3-document-navigation-pane.md)
-- Requirements: [`FEAT-02`](../features/document-navigation-pane/use-cases.md)
-- System sequence: [`SSD-03`](../features/document-navigation-pane/ssd-03-browse-document-catalog.md)
-- Contract: [`OC-03`](../features/document-navigation-pane/oc-03-request-document-catalog.md)
+- Implementation: C3 document navigation pane (archived in git history)
+- Requirements: `FEAT-02` (retired by ADR-020)
+- System sequence: `SSD-03` (retired by ADR-020)
+- Contract: `OC-03` (retired by ADR-020)
 - Existing authorization decision: [ADR-003](adr-003-document-root-discovery.md)
 - Superseding scalability decision:
   [ADR-008](adr-008-paginated-session-catalog-search.md)

@@ -11,10 +11,7 @@ tags: [architecture, decision, navigation]
 
 # ADR-008: Search the Session Document Catalog in Bounded Pages
 
-Status: superseded by
-[ADR-020](adr-020-focused-document-review.md)
-
-Date: 2026-07-19
+Superseded by [ADR-020](adr-020-focused-document-review.md).
 
 ## Context
 
@@ -81,9 +78,9 @@ of any query or page parameters.
 
 ## Trace
 
-- Implementation: [C5 scalable document navigation search](../iterations/c5-scalable-document-navigation-search.md)
-- Requirements: [`FEAT-02`](../features/document-navigation-pane/use-cases.md)
+- Implementation: C5 scalable document navigation search (archived in git history)
+- Requirements: `FEAT-02` (retired by ADR-020)
 - Supersedes: [ADR-006](adr-006-document-navigation-pane.md)
 - Superseded by: [ADR-020](adr-020-focused-document-review.md)
 - Authorization basis: [ADR-003](adr-003-document-root-discovery.md)
-- Performance risk: [`R-09`](../risk-list.md)
+- Performance risk: `R-09` (archived in git history)

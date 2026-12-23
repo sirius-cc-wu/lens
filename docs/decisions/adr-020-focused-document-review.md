@@ -10,10 +10,6 @@ tags: [architecture, decision, navigation, command-line]
 
 # ADR-020: Delegate Resource Selection and Focus Lens on Document Review
 
-Status: accepted
-
-Date: 2026-07-26
-
 ## Context
 
 Lens is most useful where a shell is weak: rendered Markdown, diagrams,
@@ -101,15 +97,15 @@ for the active session.
 
 - Origin: implemented navigation-pane removal proposal, deleted after R3
   transition
-- Elaboration: [R1 focused document review boundary](../iterations/r1-focused-document-review-boundary.md)
+- Elaboration: R1 focused document review boundary (archived in git history)
 - Construction:
-  [R2 remove the document navigation pane](../iterations/r2-remove-document-navigation-pane.md)
+  R2 remove the document navigation pane (archived in git history)
 - Transition:
-  [R3 focused document review transition](../iterations/r3-focused-document-review-transition.md)
+  R3 focused document review transition (archived in git history)
 - Preserved authorization: [ADR-003](adr-003-document-root-discovery.md)
 - Preserved session scope: [ADR-019](adr-019-repository-scoped-target-sessions.md)
 - Preserved authored links: `UC-04` in
-  [`FEAT-01`](../features/markdown-viewing/use-cases.md)
+  [`FEAT-01`](../requirements/markdown-viewing.md)
 - Supersedes:
   [ADR-008](adr-008-paginated-session-catalog-search.md) and
   [ADR-016](adr-016-collapsible-document-navigation-pane.md)

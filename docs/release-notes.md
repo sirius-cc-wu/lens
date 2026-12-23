@@ -2,7 +2,7 @@
 type: "Release Notes"
 title: "Pending Lens Release Notes"
 description: "Records user-visible changes awaiting the next Lens release."
-status: "pending"
+status: "draft"
 tags: [release]
 ---
 
@@ -18,7 +18,7 @@ Lens now renders mathematical formulas offline using native `pulldown-cmark` mat
 - **Sandboxed Execution & Phrasing Error Fallbacks**: Client-side formula evaluation operates under restrictive Content Security Policy (`font-src 'self' data:`, `default-src 'self'`). Parse and layout errors display inline without breaking document flow or leaking unescaped HTML.
 - **Graceful Degradation**: Documents remain readable with raw LaTeX source when JavaScript is disabled or KaTeX assets are unavailable.
 
-See [ADR-027](decisions/adr-027-native-parser-math-pulldown-cmark-013.md), the [Math Rendering Specification](features/markdown-viewing/math-rendering-spec.md), and the [C19 Construction Tasks](iterations/c19-math-rendering-tasks.md).
+See [ADR-027](decisions/adr-027-native-parser-math-pulldown-cmark-013.md), the [Math Rendering Specification](architecture/markdown-viewing/math-rendering.md), and the C19 Construction Tasks (archived in git history).
 
 ## Changed: Lens Commands Return After Opening a View
 
@@ -47,7 +47,7 @@ The command channel is a bounded, versioned per-user Unix-domain socket on
 Linux and macOS or an access-controlled named pipe on Windows; it is not an
 HTTP route. See the [background-view guidance](../README.md#background-views),
 [ADR-022](decisions/adr-022-per-user-background-service.md), and the
-[C16 transition record](iterations/c16-background-service-transition.md).
+C16 transition record (archived in git history).
 
 ## Open Repository File Links in VS Code
 
@@ -65,7 +65,7 @@ VS Code remains optional, and a browser may request confirmation before opening
 it. The separate `vscode-insiders:` scheme is not selected automatically. See
 the [README source-link guidance](../README.md#vs-code-source-links),
 [ADR-021](decisions/adr-021-validated-vscode-source-links.md), and the
-[C9 transition record](iterations/c9-accessible-source-link-handoff.md).
+C9 transition record (archived in git history).
 
 ## Changed: Select Documents Before Starting Lens
 
@@ -94,8 +94,8 @@ scope, automatic refresh, and known document routes remain unchanged. Former
 `query` and `page` parameters are ignored for known routes.
 
 See [ADR-020](decisions/adr-020-focused-document-review.md),
-[R2 construction evidence](iterations/r2-remove-document-navigation-pane.md),
-[R3 transition evidence](iterations/r3-focused-document-review-transition.md),
+R2 construction evidence (archived in git history),
+R3 transition evidence (archived in git history),
 and the [focused review checks](release-readiness.md#focused-review-checks).
 
 ## Breaking: One PlantUML Server per Viewing Session
@@ -127,4 +127,4 @@ have been removed.
 
 See the [README migration guidance](../README.md#plantuml), the
 [accepted server decision](decisions/adr-017-session-plantuml-server.md), and the
-[C7 construction record](iterations/c7-server-only-plantuml-rendering.md).
+C7 construction record (archived in git history).

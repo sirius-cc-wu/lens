@@ -3,7 +3,7 @@ type: "Architecture Decision"
 title: "ADR-012: Admit Standalone PlantUML Files to the Document Set"
 description: "Admits visible standalone PlantUML files without broadening Lens into a general source-code viewer."
 id: "ADR-012"
-status: "partially superseded"
+status: "accepted"
 superseded_in_part_by: [ADR-017, ADR-020]
 date: "2026-07-19"
 tags: [architecture, decision, plantuml]
@@ -11,9 +11,7 @@ tags: [architecture, decision, plantuml]
 
 # ADR-012: Admit Standalone PlantUML Files to the Document Set
 
-Status: partially superseded by ADR-017 and ADR-020
-
-Date: 2026-07-19
+Amended on 2026-07-26: Partially superseded by [ADR-017](adr-017-session-plantuml-server.md) and [ADR-020](adr-020-focused-document-review.md).
 
 ## Context
 
@@ -55,9 +53,9 @@ request its known document URL during the active session.
 
 ## Trace
 
-- Implementation: [P6 standalone PlantUML files](../iterations/p6-standalone-plantuml-files.md)
+- Implementation: P6 standalone PlantUML files (archived in git history)
 - Requirements: `UC-02`, `UC-03`, `UC-04`, and `UC-10` in
-  [`docs/features/markdown-viewing/use-cases.md`](../features/markdown-viewing/use-cases.md)
+  [`docs/requirements/markdown-viewing.md`](../requirements/markdown-viewing.md)
 - Existing authorization: [ADR-003](adr-003-document-root-discovery.md)
 - Partial successor: [ADR-017](adr-017-session-plantuml-server.md)
 - Navigation successor: [ADR-020](adr-020-focused-document-review.md)

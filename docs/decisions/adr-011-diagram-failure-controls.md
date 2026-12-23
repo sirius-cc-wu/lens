@@ -3,7 +3,7 @@ type: "Architecture Decision"
 title: "ADR-011: Keep Diagram Controls Inside a Viewing Session"
 description: "Keeps renderer status, retry, and disable controls within the authority of an existing viewing session."
 id: "ADR-011"
-status: "partially superseded"
+status: "accepted"
 superseded_in_part_by: "ADR-017"
 date: "2026-07-19"
 tags: [architecture, decision, resilience]
@@ -11,9 +11,7 @@ tags: [architecture, decision, resilience]
 
 # ADR-011: Keep Diagram Controls Inside a Viewing Session
 
-Status: partially superseded by ADR-017
-
-Date: 2026-07-19
+Amended on 2026-07-24: Partially superseded by [ADR-017](adr-017-session-plantuml-server.md).
 
 ## Context
 
@@ -57,8 +55,8 @@ server-based rendering, but it does not expose the configured server URL.
 
 ## Trace
 
-- Implementation: [P5 diagram failure controls](../iterations/p5-diagram-failure-controls.md)
+- Implementation: P5 diagram failure controls (archived in git history)
 - Requirement: `UC-01` in
-  [`docs/features/markdown-viewing/use-cases.md`](../features/markdown-viewing/use-cases.md)
-- Security boundary: [`docs/supplementary-specification.md`](../supplementary-specification.md)
+  [`docs/requirements/markdown-viewing.md`](../requirements/markdown-viewing.md)
+- Security boundary: [`docs/supplementary-specification.md`](../requirements/quality-constraints.md)
 - Partial successor: [ADR-017](adr-017-session-plantuml-server.md)

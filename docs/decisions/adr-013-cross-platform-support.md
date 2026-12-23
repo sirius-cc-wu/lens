@@ -10,10 +10,6 @@ tags: [architecture, decision, portability]
 
 # ADR-013: Support Native Browser Launch and Archives
 
-Status: accepted
-
-Date: 2026-07-19
-
 ## Context
 
 Lens already has loopback browser pages, but command spawning and binary
@@ -46,6 +42,6 @@ must run the script on a native runner for each published target.
 
 ## Trace
 
-- Implementation: [P7 cross-platform support](../iterations/p7-cross-platform-support.md)
+- Implementation: P7 cross-platform support (archived in git history)
 - Previous scope: [ADR-004](adr-004-v1-release-scope.md)
 - Artifact format: [ADR-010](adr-010-linux-binary-release-artifacts.md)

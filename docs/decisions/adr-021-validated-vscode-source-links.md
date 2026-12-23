@@ -11,9 +11,7 @@ tags: [architecture, decision, navigation, security, vscode]
 
 # ADR-021: Emit Validated VS Code Source Links
 
-Status: superseded by [ADR-025: In-Browser Source Code Rendering and Removal of VS Code Integration](adr-025-in-browser-source-code-rendering.md)
-
-Date: 2026-07-26
+Superseded by [ADR-025](adr-025-in-browser-source-code-rendering.md).
 
 Refines the post-V1 source-viewing scope deferred by
 [ADR-004](adr-004-v1-release-scope.md) and uses the active session root selected
@@ -114,16 +112,16 @@ visibility are the relevant rules.
 
 - Proposal:
   [`PROP-OPEN-SOURCE-LINKS-IN-VSCODE`](../proposals/open-source-links-in-vscode.md)
-- Use case: [`UC-06`](../features/markdown-viewing/use-cases.md)
+- Use case: [`UC-06`](../requirements/markdown-viewing.md)
 - System sequence:
-  [`SSD-06`](../features/markdown-viewing/ssd-06-open-source-link.md)
+  `SSD-06` (superseded by ADR-025)
 - Contract:
-  [`OC-06`](../features/markdown-viewing/oc-06-request-document-source-links.md)
+  `OC-06` (superseded by ADR-025)
 - Design:
-  [`RZ-06` and `DCD-05`](../features/markdown-viewing/source-link-design.md)
-- Risks: [`R-02`, `R-03`, and `R-04`](../risk-list.md)
+  `RZ-06` and `DCD-05` (superseded by ADR-025)
+- Risks: `R-02`, `R-03`, and `R-04` (archived in git history)
 - Design iteration:
-  [`D5`](../iterations/d5-validated-vscode-source-link-design.md)
+  `D5` (archived in git history)
 - Construction iterations:
-  [`C8`](../iterations/c8-source-link-authorization.md) and
-  [`C9`](../iterations/c9-accessible-source-link-handoff.md)
+  `C8` (archived in git history) and
+  `C9` (archived in git history)

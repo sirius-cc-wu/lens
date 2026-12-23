@@ -11,9 +11,7 @@ tags: [architecture, decision, plantuml]
 
 # ADR-009: Select a PlantUML Renderer per Viewing Session
 
-Status: superseded by ADR-017
-
-Date: 2026-07-19
+Superseded by [ADR-017](adr-017-session-plantuml-server.md).
 
 ## Context
 
@@ -48,8 +46,8 @@ failed, or invalid local command follows the existing per-diagram failure path.
 
 ## Trace
 
-- Implementation: [P1 local PlantUML rendering](../iterations/p1-local-plantuml-rendering.md)
+- Implementation: P1 local PlantUML rendering (archived in git history)
 - Requirement: `UC-01` in
-  [`docs/features/markdown-viewing/use-cases.md`](../features/markdown-viewing/use-cases.md)
-- Risk: `R-01` in [`docs/risk-list.md`](../risk-list.md)
+  [`docs/requirements/markdown-viewing.md`](../requirements/markdown-viewing.md)
+- Risk: `R-01` in `docs/risk-list.md` (archived in git history)
 - Successor: [ADR-017](adr-017-session-plantuml-server.md)

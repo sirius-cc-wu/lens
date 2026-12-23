@@ -10,10 +10,6 @@ tags: [architecture, process-lifecycle, ipc, security]
 
 # ADR-022: Coordinate Isolated Viewing Sessions Through One Per-User Background Service
 
-Status: accepted
-
-Date: 2026-08-05
-
 ## Context
 
 Each current `lens <target>` process owns one loopback HTTP server and remains
@@ -112,7 +108,7 @@ Ordinary CLI invocations use the background-service path.
   closed browser views, retiring inactive sessions, and safely removing old
   request records are deferred until resource measurements can guide their
   policies, as tracked by
-  [improvement 20](../improvement-proposals.md#20-measured-and-bounded-background-service-lifecycle).
+  [improvement 20](../proposals/post-v1-backlog.md#20-measured-and-bounded-background-service-lifecycle).
 - Compatibility between a Lens command and the background service is
   determined by the command-protocol version, not the Lens package version. If
   their protocol versions are incompatible, the command reports the
@@ -168,9 +164,9 @@ through the ordinary command.
 
 ## Trace
 
-- Requirement: [`FEAT-04`, `UC-11`](../features/background-viewer-service/use-cases.md)
-- System sequence: [`SSD-07`](../features/background-viewer-service/ssd-07-request-target-view.md)
-- Operation contract: [`OC-07`](../features/background-viewer-service/oc-07-request-target-view.md)
-- Design: [`RZ-04` and `DCD-04`](../features/background-viewer-service/design.md)
-- Risks: `R-06`, `R-09`, `R-11`, and `R-12` in the [risk list](../risk-list.md)
-- Design iteration: [S3 background viewer service design](../iterations/s3-background-viewer-service-design.md)
+- Requirement: [`FEAT-04`, `UC-11`](../requirements/background-viewer-service.md)
+- System sequence: [`SSD-07`](../requirements/background-viewer-service/ssd-07-request-target-view.md)
+- Operation contract: [`OC-07`](../requirements/background-viewer-service/oc-07-request-target-view.md)
+- Design: [`RZ-04` and `DCD-04`](../architecture/background-viewer-service.md)
+- Risks: `R-06`, `R-09`, `R-11`, and `R-12` in the risk list (archived in git history)
+- Design iteration: S3 background viewer service design (archived in git history)
