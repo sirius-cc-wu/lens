@@ -26,27 +26,31 @@ manager, or agent orchestration dashboard.
 
 ## Problem and Motivation
 
-Working across several repositories and parallel branches creates two recurring
-gaps:
+Working across several repositories, parallel branches, and coding agents
+creates two recurring gaps:
 
-1. **No calm cross-project progress view.** Tracking which isolated Git
+1. **GitHub review breaks down when coding agents commit mid-review.** While
+   reviewing long-form specifications (`docs/requirements/`,
+   `docs/architecture/`, and `docs/decisions/`) and discussing revisions with a
+   coding agent, the agent frequently edits and commits new changes before the
+   review is finished. On GitHub, this forces repeated close-and-reopen cycles
+   on the Markdown file, resets the whole-file "Viewed" checkbox whenever a
+   single line changes, loses scroll position, and buries the latest commit
+   inside the full pull-request (PR) diff—where PlantUML and Mermaid diagrams
+   cannot be cross-linked to source lines anyway. Card-first AI studios such as
+   Infinitary also intentionally fold away long documents and hide diffs to
+   keep decisions terse.
+2. **No calm cross-project progress view.** Tracking which isolated Git
    checkouts (`git worktrees`) are actively changing, stalled, failing
    continuous integration (CI), or waiting on human review checkpoints
    (`human-in-the-loop`, or `HIL`) currently requires hopping across terminals,
    repositories, and GitHub tabs.
-2. **No local pre-PR workbench for specs and code together.** Before opening a
-   GitHub pull request (PR), long-form requirements, architecture documents,
-   diagrams, and code changes need to be reviewed side by side. Card-first AI
-   studios such as Infinitary intentionally fold away long documents and hide
-   diffs to keep decisions terse, whereas GitHub PR views require pushing
-   unfinished branches and offer limited support for rendered PlantUML/Mermaid
-   specifications cross-linked to source lines.
 
 Lens already provides local-only network endpoints (`loopback`) rendering
 Markdown, YAML frontmatter, PlantUML, Mermaid, LaTeX math, and in-browser
-`/source/...#L{start}-L{end}` links with automatic refresh. Building a
-multi-project progress deck and review workbench on top of that core closes
-both gaps without rebuilding a full agent studio.
+`/source/...#L{start}-L{end}` links with automatic refresh. Building a live
+spec/PR review workbench and multi-project progress deck on top of that core
+closes both gaps without rebuilding a full agent studio.
 
 ## Core Design Principles
 
@@ -72,9 +76,53 @@ both gaps without rebuilding a full agent studio.
 ## Proposed MVP Surface
 
 The minimum viable product (MVP) consists of two browser screens backed by one
-background monitor daemon.
+background monitor daemon. The single-worktree review workbench ships first
+because it directly eliminates the mid-review close/reopen loop.
 
-### Screen 1: Multi-Project Control Tower (Default Home)
+### Screen 1: Live Spec and Pre-PR / PR Review Workbench (`lens review`)
+
+Opened directly from a worktree (`lens review`) or by clicking any card in the
+control tower:
+
+- **Docs-first file grouping:** Works identically on a local branch range
+  (`base..HEAD` plus uncommitted working-tree edits) and on an open GitHub PR.
+  Changed files are grouped into **Specs & Docs** first (`docs/requirements/`,
+  `docs/architecture/`, `docs/decisions/`, and other docs), then **Code &
+  Tests**.
+- **3-way document and diff view toggle:** Reuses Lens's Markdown, YAML
+  frontmatter, PlantUML, Mermaid, KaTeX, and `/source/...` renderer with three
+  modes:
+  - **Rendered (latest):** Read the latest prose and rendered diagrams cleanly.
+  - **Diff vs. base:** Inspect all changes across `base..HEAD` plus uncommitted
+    edits.
+  - **Delta since last look:** Inspect only `checkpoint_sha..HEAD` plus
+    uncommitted edits, isolating what changed since the reviewer started or
+    last acknowledged an update.
+- **Non-disruptive live updates and reading-context preservation:** When a
+  local agent saves or commits mid-review—or a background `git fetch` pulls a
+  remote PR push—Lens does not yank the page or lose reading position. It
+  shows a compact sticky update bar (for example:
+  `New commit a1b2c3d (+14 / -3 in 2 sections) — [View Delta] [Apply & Stay Here]`)
+  and restores scroll position, heading anchor, and open disclosures on
+  refresh.
+- **Per-section reviewed tracking:** Stores content hashes per Markdown heading
+  in Lens's local SQLite state (`~/.local/state/lens/`) instead of GitHub's
+  whole-file checkbox. When an agent edits one section mid-review, untouched
+  sections remain marked reviewed and only the modified section highlights as
+  `Updated`.
+- **Anchored inline comments:** Lets the reviewer attach local draft comments
+  tagged `Blocker`, `Question`, or `Nit` to either a diff line or a rendered
+  Markdown section/heading.
+- **Two explicit review exits:**
+  - *Pre-PR (local loop):* **Export Review for Agent** copies or writes a
+    compact, deterministic Markdown/JSON bundle (file path, line or heading
+    anchor, quoted snippet, severity, and comment), or **Mark Reviewed**
+    advances the recorded checkpoint commit SHA (`checkpoint_sha`) locally.
+  - *Open GitHub PR:* **Submit Review to GitHub** posts draft comments through
+    the `gh` CLI (`COMMENT`, `REQUEST_CHANGES`, or `APPROVE`) and displays
+    existing PR threads.
+
+### Screen 2: Multi-Project Control Tower (`lens deck`)
 
 - **Top band — "Needs My Call" action deck:** A compact cross-project stack of
   actionable cards sorted by urgency or age (for example: requirements ready
@@ -103,29 +151,6 @@ Project: repo-a (base: main) — worktree: feat-auth · Active 2m ago (dirty)
 | [ ] Human reviewed      | [ ] Qualification doc   | [ ] No PR opened yet    |
 +-------------------------+-------------------------+-------------------------+
 ```
-
-### Screen 2: Spec and Pre-PR / PR Review Workbench
-
-Clicking any card opens the review workbench for that workstream:
-
-- **Spec and Document tab:** Reuses Lens's Markdown, YAML frontmatter,
-  PlantUML, Mermaid, KaTeX, and `/source/...` renderer, adding a **Rendered vs.
-  Diff against base branch** toggle so specification changes can be read either
-  as final prose/diagrams or as exact edits.
-- **Pre-PR and PR Diff tab:** Works identically on a local branch range
-  (`base..HEAD` plus uncommitted working-tree edits) and on an open GitHub PR.
-  Changed files are grouped into **Specs & Docs** first, then **Code & Tests**.
-- **Anchored inline comments:** Lets the reviewer attach local draft comments
-  tagged `Blocker`, `Question`, or `Nit` to either a diff line or a rendered
-  Markdown section/heading.
-- **Two explicit review exits:**
-  - *Pre-PR (local loop):* **Export Review for Agent** copies or writes a
-    compact, deterministic Markdown/JSON bundle (file path, line or heading
-    anchor, quoted snippet, severity, and comment), or **Mark Reviewed**
-    records the last reviewed commit SHA locally.
-  - *Open GitHub PR:* **Submit Review to GitHub** posts draft comments through
-    the `gh` CLI (`COMMENT`, `REQUEST_CHANGES`, or `APPROVE`) and displays
-    existing PR threads.
 
 ## Two-Tier Progress Detection
 
@@ -178,18 +203,22 @@ flowchart LR
 
 ## Proposed Vertical Slices
 
-1. **Slice 1 — Repository Registry, Essence Board, and Embedded Viewer:**
-   Register repositories with optional base-branch overrides, discover active
-   worktrees, render the three Essence alpha state cards from Tier 1 and Tier 2
-   signals, and open linked specs, diagrams, and source files in the existing
-   Lens viewer.
-2. **Slice 2 — Pre-PR Review Workbench:** Add `base..HEAD` and working-tree
-   diffs grouped by Docs then Code, a Rendered-vs-Diff toggle for Markdown,
-   local SQLite anchored inline comments (`Blocker` / `Question` / `Nit`), and
-   one-click **Export Review for Agent** plus last-reviewed-SHA tracking.
-3. **Slice 3 — GitHub PR Integration and "Needs My Call" Deck:** Poll open PRs,
-   CI checks, and review threads via `gh`, submit local review drafts to
-   GitHub, and surface pending human reviews, ready pre-PRs, and red CI cards
+1. **Slice 1 — Live Spec and Pre-PR Review Workbench (`lens review`):** Build
+   the single-worktree workbench with Docs-first grouping (`docs/requirements/`,
+   `docs/architecture/`, `docs/decisions/`, then Code & Tests), the 3-way view
+   toggle (`Rendered (latest)` / `Diff vs. base` / `Delta since last look`),
+   non-disruptive commit update banner with scroll/anchor/disclosure
+   preservation, per-section reviewed tracking in local SQLite, anchored inline
+   comments (`Blocker` / `Question` / `Nit`), one-click **Export Review for
+   Agent**, and checkpoint commit SHA tracking.
+2. **Slice 2 — GitHub PR Sync and Review Submission:** Poll open PRs, CI
+   checks, review threads, and remote commits via `gh` and background
+   `git fetch` into `lens review`, and submit local review drafts to GitHub.
+3. **Slice 3 — Multi-Project Essence Control Tower (`lens deck`) and "Needs My
+   Call" Deck:** Register repositories with optional base-branch overrides,
+   discover active worktrees, render the three Essence alpha state cards from
+   Tier 1 and Tier 2 signals, link cards into `lens review` and the existing
+   viewer, and surface pending human reviews, ready pre-PRs, and red CI cards
    in the top action deck.
 
 ## Open Questions Before Specification
@@ -197,7 +226,7 @@ flowchart LR
 1. **Repository boundary:** Should this live as subcommands (`lens deck`,
    `lens review`) inside `lens`, or should Lens's rendering engine be extracted
    as a shared Rust library consumed by a separate sibling binary?
-2. **Remote-only PRs:** Should Slice 3 include GitHub PRs the user is only
+2. **Remote-only PRs:** Should Slice 2 include GitHub PRs the user is only
    reviewing (with no local worktree checked out), or limit v1 strictly to
    registered local repositories and worktrees?
 3. **Base-branch resolution:** Should each registered repository specify its
