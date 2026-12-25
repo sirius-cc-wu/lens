@@ -476,7 +476,7 @@ mod tests {
                 if attempt < 2 {
                     Err(EndpointError::io(
                         "connect",
-                        io::Error::from_raw_os_error(231),
+                        io::Error::new(io::ErrorKind::WouldBlock, "busy"),
                     ))
                 } else {
                     endpoint::connect().await
@@ -504,7 +504,7 @@ mod tests {
             async move {
                 Err(EndpointError::io(
                     "connect",
-                    io::Error::from_raw_os_error(231),
+                    io::Error::new(io::ErrorKind::WouldBlock, "busy"),
                 ))
             }
         };
@@ -1140,7 +1140,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     fn create_private_directory(path: &Path) {
         use std::os::unix::fs::DirBuilderExt;
 
@@ -1148,10 +1147,5 @@ mod tests {
             .mode(0o700)
             .create(path)
             .expect("private runtime directory should be creatable");
-    }
-
-    #[cfg(windows)]
-    fn create_private_directory(path: &Path) {
-        fs::create_dir(path).expect("private runtime directory should be creatable");
     }
 }
