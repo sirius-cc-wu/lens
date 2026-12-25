@@ -2,12 +2,12 @@ use std::{
     collections::HashMap,
     fs::{self, DirBuilder, File, OpenOptions, Permissions},
     future::Future,
-    io::{ErrorKind, Write},
+    io::{ErrorKind, Read, Write},
     os::unix::{
         ffi::OsStrExt,
         fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     },
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     pin::Pin,
     sync::{Arc, Mutex},
 };
@@ -17,6 +17,7 @@ use thiserror::Error;
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::{
+    containment,
     types::{BranchKey, ReviewRecord, WorktreeRoot, REVIEW_SCHEMA_VERSION},
     ReviewStorePort,
 };
@@ -25,6 +26,8 @@ use super::{
 pub(crate) enum StoreError {
     #[error("Could not determine a user-local state directory; set LENS_STATE_DIR, XDG_STATE_HOME, or HOME")]
     MissingStateDirectory,
+    #[error("Review state directory '{0}' must be an absolute path")]
+    RelativeStateDirectory(String),
     #[error("Review state directory '{0}' must be outside the repository worktree and git common directory")]
     StateDirInsideRepository(String),
     #[error("Review state path '{0}' must not be a symlink or non-directory")]
@@ -58,15 +61,25 @@ pub(crate) struct AtomicJsonReviewStore {
 }
 
 impl AtomicJsonReviewStore {
-    pub(crate) fn new(
+    pub(crate) async fn new(
         state_dir: PathBuf,
         worktree: &WorktreeRoot,
         git_common_dir: &Path,
     ) -> Result<Self, StoreError> {
-        ensure_outside_repository(&state_dir, worktree, git_common_dir)?;
-        ensure_private_directory(&state_dir)?;
-        let canonical_dir = fs::canonicalize(&state_dir).map_err(|e| io_err(&state_dir, e))?;
-        ensure_outside_repository(&canonical_dir, worktree, git_common_dir)?;
+        let worktree = worktree.clone();
+        let git_common_dir = git_common_dir.to_path_buf();
+        let task_state_dir = state_dir.clone();
+        let canonical_dir = tokio::task::spawn_blocking(move || {
+            ensure_outside_repository(&task_state_dir, &worktree, &git_common_dir)?;
+            ensure_private_directory(&task_state_dir)?;
+            let canonical_dir =
+                fs::canonicalize(&task_state_dir).map_err(|e| io_err(&task_state_dir, e))?;
+            ensure_outside_repository(&canonical_dir, &worktree, &git_common_dir)?;
+            probe_directory_writable(&canonical_dir)?;
+            Ok(canonical_dir)
+        })
+        .await
+        .map_err(|e| io_err(&state_dir, e))??;
         Ok(Self {
             state_dir: canonical_dir,
             locks: Mutex::new(HashMap::new()),
@@ -94,41 +107,55 @@ impl ReviewStorePort for AtomicJsonReviewStore {
         worktree: &'a WorktreeRoot,
         branch: &'a BranchKey,
     ) -> Pin<Box<dyn Future<Output = Result<ReviewRecord, StoreError>> + Send + 'a>> {
+        let path = self.record_path(worktree, branch);
+        let lock = self.key_lock(&path);
+        let worktree = worktree.clone();
+        let branch = branch.clone();
         Box::pin(async move {
-            let path = self.record_path(worktree, branch);
-            let lock = self.key_lock(&path);
             let _guard = lock.lock().await;
-            load_record_file(&path, worktree, branch)
+            let task_path = path.clone();
+            tokio::task::spawn_blocking(move || load_record_file(&task_path, &worktree, &branch))
+                .await
+                .map_err(|e| io_err(&path, e))?
         })
     }
 
     fn save<'a>(
         &'a self,
+        worktree: &'a WorktreeRoot,
         record: &'a ReviewRecord,
     ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+        let path = self.record_path(worktree, &record.branch);
+        let lock = self.key_lock(&path);
+        let state_dir = self.state_dir.clone();
+        let record = record.clone();
         Box::pin(async move {
-            let worktree = WorktreeRoot::new(PathBuf::from(&record.worktree))
-                .map_err(|e| io_err(Path::new(&record.worktree), e))?;
-            let path = self.record_path(&worktree, &record.branch);
-            let lock = self.key_lock(&path);
             let _guard = lock.lock().await;
-            save_record_file(&self.state_dir, &path, record)
+            let task_path = path.clone();
+            tokio::task::spawn_blocking(move || save_record_file(&state_dir, &task_path, &record))
+                .await
+                .map_err(|e| io_err(&path, e))?
         })
     }
 }
 
 pub(crate) fn resolve_state_dir(
+    invocation_directory: &Path,
     state_dir_override: Option<&Path>,
     xdg_state_home: Option<&Path>,
     home: Option<&Path>,
 ) -> Result<PathBuf, StoreError> {
     if let Some(dir) = non_empty_path(state_dir_override) {
-        return Ok(dir.to_path_buf());
+        return Ok(if dir.is_absolute() {
+            dir.to_path_buf()
+        } else {
+            invocation_directory.join(dir)
+        });
     }
-    if let Some(xdg) = non_empty_path(xdg_state_home) {
+    if let Some(xdg) = non_empty_path(xdg_state_home).filter(|p| p.is_absolute()) {
         return Ok(xdg.join("lens").join("review"));
     }
-    if let Some(home) = non_empty_path(home) {
+    if let Some(home) = non_empty_path(home).filter(|p| p.is_absolute()) {
         return Ok(home
             .join(".local")
             .join("state")
@@ -147,14 +174,12 @@ pub(crate) fn ensure_outside_repository(
     worktree: &WorktreeRoot,
     git_common_dir: &Path,
 ) -> Result<(), StoreError> {
-    let absolute = if state_dir.is_absolute() {
-        state_dir.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .map_err(|e| io_err(state_dir, e))?
-            .join(state_dir)
-    };
-    let resolved_state = resolve_canonical_or_ancestor(&absolute);
+    if !state_dir.is_absolute() {
+        return Err(StoreError::RelativeStateDirectory(
+            state_dir.display().to_string(),
+        ));
+    }
+    let resolved_state = resolve_canonical_or_ancestor(state_dir);
     let resolved_common = resolve_canonical_or_ancestor(git_common_dir);
     if resolved_state.starts_with(worktree.as_path())
         || resolved_state.starts_with(&resolved_common)
@@ -166,8 +191,25 @@ pub(crate) fn ensure_outside_repository(
     Ok(())
 }
 
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !normalized.pop() && !path.is_absolute() {
+                    normalized.push(component);
+                }
+            }
+            other => normalized.push(other),
+        }
+    }
+    normalized
+}
+
 fn resolve_canonical_or_ancestor(path: &Path) -> PathBuf {
-    let mut current = path.to_path_buf();
+    let normalized = normalize_lexical(path);
+    let mut current = normalized.clone();
     let mut suffix = Vec::new();
     loop {
         if let Ok(canonical) = fs::canonicalize(&current) {
@@ -177,36 +219,55 @@ fn resolve_canonical_or_ancestor(path: &Path) -> PathBuf {
                 .fold(canonical, |acc, c| acc.join(c));
         }
         let Some(name) = current.file_name().map(PathBuf::from) else {
-            return path.to_path_buf();
+            return normalized;
         };
         suffix.push(name);
         if !current.pop() {
-            return path.to_path_buf();
+            return normalized;
         }
     }
 }
 
 pub(crate) fn ensure_private_directory(dir: &Path) -> Result<(), StoreError> {
-    match fs::symlink_metadata(dir) {
+    let existed = match fs::symlink_metadata(dir) {
         Ok(m) if m.file_type().is_symlink() || !m.is_dir() => {
             return Err(StoreError::UnsafeStatePath(dir.display().to_string()));
         }
-        Ok(_) => {}
+        Ok(m) => {
+            let mode = m.permissions().mode();
+            if (mode & 0o700) != 0o700 {
+                return Err(StoreError::PermissionError {
+                    path: dir.display().to_string(),
+                    reason: format!(
+                        "existing directory lacks owner rwx permissions (mode {:04o})",
+                        mode & 0o777
+                    ),
+                });
+            }
+            true
+        }
         Err(e) if e.kind() == ErrorKind::NotFound => {
             DirBuilder::new()
                 .recursive(true)
                 .mode(0o700)
                 .create(dir)
                 .map_err(|err| io_err(dir, err))?;
+            false
         }
         Err(e) => return Err(io_err(dir, e)),
+    };
+    let current_mode = fs::symlink_metadata(dir)
+        .map_err(|e| io_err(dir, e))?
+        .permissions()
+        .mode();
+    if !existed || (current_mode & 0o077) != 0 {
+        fs::set_permissions(dir, Permissions::from_mode(0o700)).map_err(|e| {
+            StoreError::PermissionError {
+                path: dir.display().to_string(),
+                reason: e.to_string(),
+            }
+        })?;
     }
-    fs::set_permissions(dir, Permissions::from_mode(0o700)).map_err(|e| {
-        StoreError::PermissionError {
-            path: dir.display().to_string(),
-            reason: e.to_string(),
-        }
-    })?;
     let verified = fs::symlink_metadata(dir).map_err(|e| io_err(dir, e))?;
     if (verified.permissions().mode() & 0o777) != 0o700 {
         return Err(StoreError::PermissionError {
@@ -215,6 +276,20 @@ pub(crate) fn ensure_private_directory(dir: &Path) -> Result<(), StoreError> {
         });
     }
     Ok(())
+}
+
+fn probe_directory_writable(dir: &Path) -> Result<(), StoreError> {
+    let mut suffix = [0u8; 8];
+    getrandom::getrandom(&mut suffix).map_err(|e| io_err(dir, e))?;
+    let probe_path = dir.join(format!(".review-probe-{:016x}", u64::from_ne_bytes(suffix)));
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&probe_path)
+        .map_err(|e| io_err(dir, e))?;
+    drop(file);
+    fs::remove_file(&probe_path).map_err(|e| io_err(&probe_path, e))
 }
 
 pub(crate) fn record_key_hex(worktree: &WorktreeRoot, branch: &BranchKey) -> String {
@@ -230,18 +305,27 @@ fn load_record_file(
     worktree: &WorktreeRoot,
     branch: &BranchKey,
 ) -> Result<ReviewRecord, StoreError> {
-    match fs::symlink_metadata(path) {
-        Ok(m) if m.file_type().is_symlink() || !m.file_type().is_file() => {
-            return Err(StoreError::UnsafeStatePath(path.display().to_string()));
-        }
-        Ok(_) => {}
-        Err(e) if e.kind() == ErrorKind::NotFound => {
-            return Ok(ReviewRecord::new(worktree, branch.clone()));
-        }
-        Err(e) => return Err(io_err(path, e)),
-    }
+    let mut file = match containment::open_regular_file_nofollow(path) {
+        Some(file) => file,
+        None => match fs::symlink_metadata(path) {
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                return Ok(ReviewRecord::new(worktree, branch.clone()));
+            }
+            Ok(m) if !m.file_type().is_symlink() && m.file_type().is_file() => {
+                return Err(StoreError::PermissionError {
+                    path: path.display().to_string(),
+                    reason: "file is unreadable".to_owned(),
+                });
+            }
+            Ok(_) => {
+                return Err(StoreError::UnsafeStatePath(path.display().to_string()));
+            }
+            Err(e) => return Err(io_err(path, e)),
+        },
+    };
     let path_str = path.display().to_string();
-    let bytes = fs::read(path).map_err(|e| io_err(path, e))?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(|e| io_err(path, e))?;
     let probe: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(|e| StoreError::Corrupt {
             path: path_str.clone(),
@@ -268,7 +352,7 @@ fn load_record_file(
     })
 }
 
-#[allow(dead_code)] // Scaffolding: consumed in Slice 2
+#[allow(dead_code)] // Scaffolding: consumed in Slice 2 (PR #26)
 fn save_record_file(
     state_dir: &Path,
     target_path: &Path,
@@ -359,8 +443,10 @@ mod tests {
 
     #[test]
     fn resolve_state_dir_then_follows_override_xdg_home_precedence() {
+        let inv = Path::new("/work/repo");
         assert_eq!(
             resolve_state_dir(
+                inv,
                 Some(Path::new("/o")),
                 Some(Path::new("/x")),
                 Some(Path::new("/h"))
@@ -369,34 +455,138 @@ mod tests {
             PathBuf::from("/o")
         );
         assert_eq!(
-            resolve_state_dir(None, Some(Path::new("/x")), Some(Path::new("/h"))).unwrap(),
+            resolve_state_dir(
+                inv,
+                Some(Path::new("../state")),
+                Some(Path::new("/x")),
+                Some(Path::new("/h"))
+            )
+            .unwrap(),
+            PathBuf::from("/work/repo/../state")
+        );
+        assert_eq!(
+            resolve_state_dir(inv, None, Some(Path::new("/x")), Some(Path::new("/h"))).unwrap(),
             PathBuf::from("/x/lens/review")
         );
         assert_eq!(
-            resolve_state_dir(None, None, Some(Path::new("/h"))).unwrap(),
+            resolve_state_dir(
+                inv,
+                None,
+                Some(Path::new("relative/xdg")),
+                Some(Path::new("/h"))
+            )
+            .unwrap(),
             PathBuf::from("/h/.local/state/lens/review")
         );
         assert!(matches!(
-            resolve_state_dir(None, None, None),
+            resolve_state_dir(inv, None, Some(Path::new("relative/xdg")), None),
+            Err(StoreError::MissingStateDirectory)
+        ));
+        assert_eq!(
+            resolve_state_dir(inv, None, None, Some(Path::new("/h"))).unwrap(),
+            PathBuf::from("/h/.local/state/lens/review")
+        );
+        assert!(matches!(
+            resolve_state_dir(inv, None, None, None),
             Err(StoreError::MissingStateDirectory)
         ));
     }
 
-    #[test]
-    fn state_dir_inside_worktree_or_git_common_dir_then_rejected() {
+    #[tokio::test]
+    async fn state_dir_inside_worktree_or_git_common_dir_then_rejected() {
         let f = StoreFixture::new("inside-repo");
         assert!(matches!(
             AtomicJsonReviewStore::new(
                 f.worktree.as_path().join("new/nested"),
                 &f.worktree,
                 &f.common_dir
-            ),
+            )
+            .await,
             Err(StoreError::StateDirInsideRepository(_))
         ));
         assert!(matches!(
-            AtomicJsonReviewStore::new(f.common_dir.join("lens"), &f.worktree, &f.common_dir),
+            AtomicJsonReviewStore::new(f.common_dir.join("lens"), &f.worktree, &f.common_dir).await,
             Err(StoreError::StateDirInsideRepository(_))
         ));
+        assert!(matches!(
+            AtomicJsonReviewStore::new(PathBuf::from("relative/state"), &f.worktree, &f.common_dir)
+                .await,
+            Err(StoreError::RelativeStateDirectory(_))
+        ));
+        let relative_override_in_wt = resolve_state_dir(
+            f.worktree.as_path(),
+            Some(Path::new("nested/state")),
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(matches!(
+            AtomicJsonReviewStore::new(relative_override_in_wt, &f.worktree, &f.common_dir).await,
+            Err(StoreError::StateDirInsideRepository(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn traversal_through_nonexistent_segments_into_repo_then_rejected_without_creating_dirs()
+    {
+        let f = StoreFixture::new("dotdot-nonexistent");
+        let base_name = f.base.file_name().unwrap();
+        let wt_cases = [
+            f.base.join("nonexistent/../wt/polluted"),
+            f.base
+                .join("nonexistent/../../")
+                .join(base_name)
+                .join("wt/polluted"),
+        ];
+        let common_cases = [
+            f.base.join("nonexistent/../common/polluted"),
+            f.base
+                .join("nonexistent/../../")
+                .join(base_name)
+                .join("common/polluted"),
+        ];
+
+        for candidate in wt_cases.into_iter().chain(common_cases) {
+            assert!(matches!(
+                AtomicJsonReviewStore::new(candidate, &f.worktree, &f.common_dir).await,
+                Err(StoreError::StateDirInsideRepository(_))
+            ));
+        }
+        assert!(!f.base.join("nonexistent").exists());
+        assert!(!f.worktree.as_path().join("polluted").exists());
+        assert!(!f.common_dir.join("polluted").exists());
+    }
+
+    #[tokio::test]
+    async fn read_only_state_dir_then_fails_and_preserves_mode_0500() {
+        let f = StoreFixture::new("readonly-dir");
+        fs::create_dir_all(&f.state_dir).unwrap();
+        fs::set_permissions(&f.state_dir, Permissions::from_mode(0o500)).unwrap();
+
+        let err = AtomicJsonReviewStore::new(f.state_dir.clone(), &f.worktree, &f.common_dir).await;
+        assert!(matches!(err, Err(StoreError::PermissionError { .. })));
+        assert_eq!(
+            fs::symlink_metadata(&f.state_dir)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o500
+        );
+        fs::set_permissions(&f.state_dir, Permissions::from_mode(0o700)).unwrap();
+    }
+
+    #[tokio::test]
+    async fn symlink_state_path_then_rejected_as_unsafe_state_path() {
+        use std::os::unix::fs::symlink;
+
+        let f = StoreFixture::new("symlink-state");
+        let real_dir = f.base.join("real-state");
+        fs::create_dir_all(&real_dir).unwrap();
+        symlink(&real_dir, &f.state_dir).unwrap();
+
+        let err = AtomicJsonReviewStore::new(f.state_dir.clone(), &f.worktree, &f.common_dir).await;
+        assert!(matches!(err, Err(StoreError::UnsafeStatePath(_))));
     }
 
     #[tokio::test]
@@ -404,8 +594,9 @@ mod tests {
         let f = StoreFixture::new("permissions");
         fs::create_dir_all(&f.state_dir).unwrap();
         fs::set_permissions(&f.state_dir, Permissions::from_mode(0o755)).unwrap();
-        let store =
-            AtomicJsonReviewStore::new(f.state_dir.clone(), &f.worktree, &f.common_dir).unwrap();
+        let store = AtomicJsonReviewStore::new(f.state_dir.clone(), &f.worktree, &f.common_dir)
+            .await
+            .unwrap();
         assert_eq!(
             fs::metadata(&f.state_dir).unwrap().permissions().mode() & 0o777,
             0o700
@@ -416,7 +607,7 @@ mod tests {
         record
             .section_orders
             .insert("docs/a.md".into(), vec![SectionKey::preamble()]);
-        store.save(&record).await.unwrap();
+        store.save(&f.worktree, &record).await.unwrap();
 
         let path = store.record_path(&f.worktree, &branch);
         assert_eq!(
@@ -429,8 +620,9 @@ mod tests {
     #[tokio::test]
     async fn corrupt_json_and_unsupported_schema_then_fail_loudly_without_truncating() {
         let f = StoreFixture::new("corrupt");
-        let store =
-            AtomicJsonReviewStore::new(f.state_dir.clone(), &f.worktree, &f.common_dir).unwrap();
+        let store = AtomicJsonReviewStore::new(f.state_dir.clone(), &f.worktree, &f.common_dir)
+            .await
+            .unwrap();
         let branch = BranchKey::detached();
         let path = store.record_path(&f.worktree, &branch);
 

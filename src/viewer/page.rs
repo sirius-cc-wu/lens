@@ -213,7 +213,7 @@ fn source_shell(shell: SourceShell<'_>, session_token: &str) -> String {
     )
 }
 
-pub(super) fn content_security_policy() -> &'static str {
+pub(crate) fn content_security_policy() -> &'static str {
     "default-src 'self'; base-uri 'none'; font-src 'self' data:; img-src 'self' data:; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'"
 }
 

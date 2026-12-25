@@ -273,7 +273,18 @@ where
             .map(WirePath::from_path),
     });
     let mut connection = connect_or_start(&mut spawn_service).await?;
-    exchange_review_connection(&mut connection, request_id, &request).await
+    let response =
+        match exchange_with_timeout(&mut connection, &request, ACKNOWLEDGMENT_TIMEOUT).await {
+            Err(ExchangeError::Protocol(ProtocolError::Io(_))) => {
+                let mut connection = connect_or_start(&mut spawn_service).await?;
+                return exchange_review_connection(&mut connection, request_id, &request).await;
+            }
+            Err(ExchangeError::Protocol(ProtocolError::MalformedJson(_))) => {
+                return Err(ClientError::OutdatedServiceForReview);
+            }
+            result => result?,
+        };
+    interpret_open_response(request_id, response)
 }
 
 async fn exchange_review_connection<C>(
@@ -966,6 +977,50 @@ mod tests {
         assert!(matches!(error, ClientError::OutdatedServiceForReview));
         assert!(error.to_string().contains("lens stop"));
         server_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn review_request_round_trip_then_starts_service_and_serves_readiness_json() {
+        let mut fixture = TestRuntime::new("review-round-trip");
+        let repo = fixture.document_root("review-repo", "# Review Repo\n");
+        let state_dir = fixture.directory.join("review-state");
+        for args in [
+            vec!["init", "-b", "main"],
+            vec!["config", "user.name", "Lens Test"],
+            vec!["config", "user.email", "lens-test@example.com"],
+            vec!["config", "commit.gpgsign", "false"],
+            vec!["add", "-A"],
+            vec!["commit", "-m", "initial"],
+        ] {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .status()
+                .expect("git command should execute");
+            assert!(status.success());
+        }
+
+        let outcome = super::request_review_workbench_with(
+            super::ReviewInvocation {
+                invocation_directory: repo,
+                path: None,
+                base: Some("main".to_owned()),
+                plantuml_server: None,
+                state_dir_override: Some(state_dir),
+                xdg_state_home: None,
+            },
+            fixture.service_spawner(),
+        )
+        .await
+        .expect("review request should succeed");
+        let view_url = outcome_url(&outcome);
+        let body = response_text(&view_url).await;
+        let json: serde_json::Value = serde_json::from_str(&body).expect("body should be JSON");
+        assert_eq!(json["branch"], "refs/heads/main");
+        assert_eq!(json["base"], "main");
+        assert_eq!(json["changed_file_count"], 0);
+        fixture.shutdown().await;
     }
 
     #[tokio::test]

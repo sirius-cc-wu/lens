@@ -42,8 +42,10 @@ pub(crate) struct WorktreeSnapshot {
     pub(crate) branch: BranchKey,
     pub(crate) base: String,
     pub(crate) head_sha: CommitSha,
-    #[allow(dead_code)] // Scaffolding: consumed in Slice 2
+    #[allow(dead_code)] // Scaffolding: consumed in Slice 2 (PR #26)
     pub(crate) tracked_paths: HashSet<String>,
+    #[allow(dead_code)] // Scaffolding: consumed in Slice 2 (PR #26)
+    pub(crate) visible_untracked_paths: HashSet<String>,
     pub(crate) changed_files: Vec<ChangedFile>,
 }
 
@@ -63,19 +65,20 @@ pub(crate) trait ReviewStorePort: Send + Sync {
         branch: &'a BranchKey,
     ) -> Pin<Box<dyn Future<Output = Result<ReviewRecord, StoreError>> + Send + 'a>>;
 
-    #[allow(dead_code)] // Scaffolding: consumed in Slice 2
+    #[allow(dead_code)] // Scaffolding: consumed in Slice 2 (PR #26)
     fn save<'a>(
         &'a self,
+        worktree: &'a WorktreeRoot,
         record: &'a ReviewRecord,
     ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>>;
 }
 
-#[allow(dead_code)] // Scaffolding: consumed in Slice 3
+#[allow(dead_code)] // Scaffolding: consumed in Slice 3 (PR #26)
 pub(crate) trait ClockPort: Send + Sync {
     fn now_rfc3339(&self) -> String;
 }
 
-#[allow(dead_code)] // Scaffolding: consumed in Slice 3
+#[allow(dead_code)] // Scaffolding: consumed in Slice 3 (PR #26)
 pub(crate) struct SystemClock;
 
 impl ClockPort for SystemClock {
@@ -87,7 +90,7 @@ impl ClockPort for SystemClock {
     }
 }
 
-#[allow(dead_code)] // Scaffolding: consumed in Slice 3
+#[allow(dead_code)] // Scaffolding: consumed in Slice 3 (PR #26)
 pub(crate) fn format_rfc3339_utc(unix_seconds: u64) -> String {
     let days = (unix_seconds / 86_400) as i64;
     let seconds_of_day = unix_seconds % 86_400;
@@ -98,7 +101,7 @@ pub(crate) fn format_rfc3339_utc(unix_seconds: u64) -> String {
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
 }
 
-#[allow(dead_code)] // Scaffolding: consumed in Slice 3
+#[allow(dead_code)] // Scaffolding: consumed in Slice 3 (PR #26)
 fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
@@ -118,7 +121,7 @@ pub(crate) struct ReviewLaunchRequest {
     pub(crate) invocation_directory: PathBuf,
     pub(crate) path: Option<PathBuf>,
     pub(crate) base: Option<String>,
-    #[allow(dead_code)] // Scaffolding: consumed in Slice 2
+    #[allow(dead_code)] // Scaffolding: consumed in Slice 2 (PR #26)
     pub(crate) plantuml_server: String,
     pub(crate) state_dir_override: Option<PathBuf>,
     pub(crate) xdg_state_home: Option<PathBuf>,
@@ -137,7 +140,7 @@ impl ReviewSession {
     }
 
     pub(crate) async fn stop(mut self) {
-        let _ = self.shutdown_watch.send(true);
+        self.shutdown_watch.send_replace(true);
         if let Some(shutdown_sender) = self.shutdown_sender.take() {
             let _ = shutdown_sender.send(());
         }
@@ -147,7 +150,7 @@ impl ReviewSession {
 
 impl Drop for ReviewSession {
     fn drop(&mut self) {
-        let _ = self.shutdown_watch.send(true);
+        self.shutdown_watch.send_replace(true);
         self.server_task.abort();
     }
 }
@@ -169,26 +172,35 @@ struct ReviewAuthState {
 pub(crate) async fn start_review_session(request: ReviewLaunchRequest) -> Result<ReviewSession> {
     let git = GitCliAdapter;
     let home = std::env::var_os("HOME").map(PathBuf::from);
+    let invocation_directory = request.invocation_directory.clone();
     let state_dir_override = request.state_dir_override.clone();
     let xdg_state_home = request.xdg_state_home.clone();
     start_review_session_with(
         request,
         &git,
         move |worktree, git_common_dir| {
-            let state_dir = resolve_state_dir(
-                state_dir_override.as_deref(),
-                xdg_state_home.as_deref(),
-                home.as_deref(),
-            )?;
-            let store = AtomicJsonReviewStore::new(state_dir, worktree, git_common_dir)?;
-            Ok(store)
+            let invocation_directory = invocation_directory.clone();
+            let state_dir_override = state_dir_override.clone();
+            let xdg_state_home = xdg_state_home.clone();
+            let home = home.clone();
+            let worktree = worktree.clone();
+            let git_common_dir = git_common_dir.to_path_buf();
+            async move {
+                let state_dir = resolve_state_dir(
+                    &invocation_directory,
+                    state_dir_override.as_deref(),
+                    xdg_state_home.as_deref(),
+                    home.as_deref(),
+                )?;
+                AtomicJsonReviewStore::new(state_dir, &worktree, &git_common_dir).await
+            }
         },
         SystemClock,
     )
     .await
 }
 
-pub(crate) async fn start_review_session_with<G, S, F, C>(
+pub(crate) async fn start_review_session_with<G, S, F, Fut, C>(
     request: ReviewLaunchRequest,
     git: &G,
     build_store: F,
@@ -197,7 +209,8 @@ pub(crate) async fn start_review_session_with<G, S, F, C>(
 where
     G: GitPort,
     S: ReviewStorePort,
-    F: FnOnce(&WorktreeRoot, &Path) -> Result<S, StoreError>,
+    F: FnOnce(&WorktreeRoot, &Path) -> Fut,
+    Fut: Future<Output = Result<S, StoreError>>,
     C: ClockPort,
 {
     let snapshot = git
@@ -207,8 +220,8 @@ where
             request.base.as_deref(),
         )
         .await?;
-    let store = build_store(&snapshot.worktree, &snapshot.git_common_dir)?;
-    let _record = store.load(&snapshot.worktree, &snapshot.branch).await?;
+    let store = build_store(&snapshot.worktree, &snapshot.git_common_dir).await?;
+    let _ = store.load(&snapshot.worktree, &snapshot.branch).await?;
     let session_token = crate::viewer::generate_session_token()?;
     let state = Arc::new(ReviewAuthState {
         session_token: session_token.clone(),
@@ -299,6 +312,10 @@ async fn readiness_status(State(state): State<Arc<ReviewAuthState>>) -> impl Int
 fn apply_security_headers(response: &mut Response) {
     let headers = response.headers_mut();
     headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(crate::viewer::content_security_policy()),
+    );
+    headers.insert(
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
     );
@@ -364,6 +381,7 @@ mod tests {
 
         fn save<'a>(
             &'a self,
+            _worktree: &'a WorktreeRoot,
             _record: &'a ReviewRecord,
         ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
             Box::pin(async move { Ok(()) })
@@ -386,6 +404,22 @@ mod tests {
     }
 
     #[test]
+    fn system_clock_now_rfc3339_then_matches_utc_timestamp_format() {
+        let timestamp = super::SystemClock.now_rfc3339();
+        let bytes = timestamp.as_bytes();
+        assert_eq!(bytes.len(), 20);
+        assert_eq!(bytes[4], b'-');
+        assert_eq!(bytes[7], b'-');
+        assert_eq!(bytes[10], b'T');
+        assert_eq!(bytes[13], b':');
+        assert_eq!(bytes[16], b':');
+        assert_eq!(bytes[19], b'Z');
+        for index in [0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18] {
+            assert!(bytes[index].is_ascii_digit());
+        }
+    }
+
+    #[test]
     fn constant_time_eq_then_matches_identical_slices_only() {
         assert!(constant_time_eq(b"abcdef", b"abcdef"));
         assert!(!constant_time_eq(b"abcdef", b"abcdeg"));
@@ -402,6 +436,7 @@ mod tests {
             base: "origin/main".to_owned(),
             head_sha: CommitSha::new("a".repeat(40)).expect("sha should be valid"),
             tracked_paths: HashSet::new(),
+            visible_untracked_paths: HashSet::new(),
             changed_files: vec![ChangedFile {
                 path: "docs/spec.md".to_owned(),
                 status: FileStatus::Modified,
@@ -417,7 +452,7 @@ mod tests {
                 xdg_state_home: None,
             },
             &FakeGit { snapshot },
-            |_, _| Ok(FakeStore),
+            |_, _| async { Ok(FakeStore) },
             FixedClock,
         )
         .await
@@ -438,6 +473,13 @@ mod tests {
         assert_eq!(
             missing
                 .headers()
+                .get("content-security-policy")
+                .and_then(|v| v.to_str().ok()),
+            Some(crate::viewer::content_security_policy())
+        );
+        assert_eq!(
+            missing
+                .headers()
                 .get("referrer-policy")
                 .and_then(|v| v.to_str().ok()),
             Some("no-referrer")
@@ -454,6 +496,13 @@ mod tests {
             .await
             .expect("invalid token request should complete");
         assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            wrong
+                .headers()
+                .get("content-security-policy")
+                .and_then(|v| v.to_str().ok()),
+            Some(crate::viewer::content_security_policy())
+        );
 
         let by_header = reqwest::Client::new()
             .get(format!("{origin}/"))
@@ -462,6 +511,13 @@ mod tests {
             .await
             .expect("header-authenticated request should complete");
         assert_eq!(by_header.status(), StatusCode::OK);
+        assert_eq!(
+            by_header
+                .headers()
+                .get("content-security-policy")
+                .and_then(|v| v.to_str().ok()),
+            Some(crate::viewer::content_security_policy())
+        );
         let text = by_header.text().await.expect("body should be readable");
         let body: serde_json::Value = serde_json::from_str(&text).expect("body should be JSON");
         assert_eq!(body["branch"], "refs/heads/main");

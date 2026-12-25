@@ -1,7 +1,9 @@
 use std::{
     collections::HashSet,
+    ffi::OsString,
     fs,
     future::Future,
+    os::unix::ffi::OsStringExt,
     path::{Path, PathBuf},
     pin::Pin,
     process::Output,
@@ -69,39 +71,59 @@ async fn inspect_worktree_impl(
     target: Option<&Path>,
     explicit_base: Option<&str>,
 ) -> Result<WorktreeSnapshot, GitError> {
-    let dir = normalize_target_directory(invocation_directory, target)?;
-    let is_bare = git_stdout(&dir, &["rev-parse", "--is-bare-repository"])
-        .await
-        .map_err(|_| GitError::NotAWorktree(dir.display().to_string()))?;
+    let inv_dir = invocation_directory.to_path_buf();
+    let target_owned = target.map(Path::to_path_buf);
+    let dir = tokio::task::spawn_blocking(move || {
+        normalize_target_directory(&inv_dir, target_owned.as_deref())
+    })
+    .await
+    .map_err(|e| GitError::CommandFailed(e.to_string()))??;
+
+    let is_bare_out = git_in(&dir, &["rev-parse", "--is-bare-repository"]).await?;
+    if !is_bare_out.status.success() {
+        return Err(GitError::NotAWorktree(dir.display().to_string()));
+    }
+    let is_bare = String::from_utf8(is_bare_out.stdout)
+        .map_err(|e| GitError::InvalidOutput(e.to_string()))?;
     if is_bare.trim() == "true" {
         return Err(GitError::BareRepository(dir.display().to_string()));
     }
 
-    let toplevel = git_stdout(&dir, &["rev-parse", "--show-toplevel"])
-        .await
-        .map_err(|_| GitError::NotAWorktree(dir.display().to_string()))?;
-    let worktree = WorktreeRoot::new(PathBuf::from(toplevel.trim_end_matches(['\r', '\n'])))
+    let toplevel_out = git_in(&dir, &["rev-parse", "--show-toplevel"]).await?;
+    if !toplevel_out.status.success() {
+        return Err(GitError::NotAWorktree(dir.display().to_string()));
+    }
+    let worktree = WorktreeRoot::new(os_path_from_git_bytes(&toplevel_out.stdout))
         .map_err(|e| GitError::InvalidOutput(e.to_string()))?;
     let root = worktree.as_path();
 
-    let common_raw = git_stdout(root, &["rev-parse", "--git-common-dir"]).await?;
-    let common_path = PathBuf::from(common_raw.trim_end_matches(['\r', '\n']));
+    let common_raw = git_bytes(root, &["rev-parse", "--git-common-dir"]).await?;
+    let common_path = os_path_from_git_bytes(&common_raw);
     let git_common_dir = if common_path.is_absolute() {
         common_path
     } else {
         root.join(common_path)
     };
-    let git_common_dir = fs::canonicalize(&git_common_dir).unwrap_or(git_common_dir);
+    let canonical_target = git_common_dir.clone();
+    let git_common_dir = tokio::task::spawn_blocking(move || {
+        fs::canonicalize(&canonical_target).unwrap_or(canonical_target)
+    })
+    .await
+    .map_err(|e| GitError::CommandFailed(e.to_string()))?;
 
-    let head_raw = git_stdout(root, &["rev-parse", "--verify", "HEAD"])
-        .await
-        .map_err(|_| GitError::UnbornHead(worktree.to_string()))?;
+    let head_out = git_in(root, &["rev-parse", "--verify", "HEAD"]).await?;
+    if !head_out.status.success() {
+        return Err(GitError::UnbornHead(worktree.to_string()));
+    }
+    let head_raw =
+        String::from_utf8(head_out.stdout).map_err(|e| GitError::InvalidOutput(e.to_string()))?;
     let head_sha = parse_sha(&head_raw)?;
     let branch = resolve_branch_key(root).await?;
     let (base, base_sha) = resolve_base(root, explicit_base).await?;
     let merge_base = resolve_merge_base(root, &base, &base_sha, &head_sha).await?;
     let tracked_paths = list_tracked_paths(root).await?;
-    let changed_files = collect_changed_files(&worktree, &merge_base).await?;
+    let (changed_files, visible_untracked_paths) =
+        collect_changed_files(&worktree, &merge_base).await?;
 
     Ok(WorktreeSnapshot {
         worktree,
@@ -110,8 +132,20 @@ async fn inspect_worktree_impl(
         base,
         head_sha,
         tracked_paths,
+        visible_untracked_paths,
         changed_files,
     })
+}
+
+fn os_path_from_git_bytes(mut bytes: &[u8]) -> PathBuf {
+    while let Some((&last, rest)) = bytes.split_last() {
+        if last == b'\n' || last == b'\r' {
+            bytes = rest;
+        } else {
+            break;
+        }
+    }
+    PathBuf::from(OsString::from_vec(bytes.to_vec()))
 }
 
 fn normalize_target_directory(
@@ -256,7 +290,7 @@ async fn list_tracked_paths(root: &Path) -> Result<HashSet<String>, GitError> {
 async fn collect_changed_files(
     worktree: &WorktreeRoot,
     merge_base: &CommitSha,
-) -> Result<Vec<ChangedFile>, GitError> {
+) -> Result<(Vec<ChangedFile>, HashSet<String>), GitError> {
     let root = worktree.as_path();
     let diff_bytes = git_bytes(
         root,
@@ -267,20 +301,32 @@ async fn collect_changed_files(
     let mut seen: HashSet<String> = files.iter().map(|f| f.path.clone()).collect();
 
     let untracked = git_bytes(root, &["ls-files", "-z", "--others", "--exclude-standard"]).await?;
-    for path in untracked
+    let candidates: Vec<String> = untracked
         .split(|b| *b == 0)
         .filter(|e| !e.is_empty())
         .filter_map(|b| std::str::from_utf8(b).ok())
-    {
-        if is_visible_untracked_regular_file(worktree, path) && seen.insert(path.to_owned()) {
+        .map(str::to_owned)
+        .collect();
+    let worktree_owned = worktree.clone();
+    let visible_untracked_paths: HashSet<String> = tokio::task::spawn_blocking(move || {
+        candidates
+            .into_iter()
+            .filter(|path| is_visible_untracked_regular_file(&worktree_owned, path))
+            .collect()
+    })
+    .await
+    .map_err(|e| GitError::CommandFailed(e.to_string()))?;
+
+    for path in &visible_untracked_paths {
+        if seen.insert(path.clone()) {
             files.push(ChangedFile {
-                path: path.to_owned(),
+                path: path.clone(),
                 status: FileStatus::Added,
             });
         }
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(files)
+    Ok((files, visible_untracked_paths))
 }
 
 fn parse_raw_diff_z(bytes: &[u8]) -> Vec<ChangedFile> {
@@ -396,11 +442,6 @@ async fn git_bytes(dir: &Path, args: &[&str]) -> Result<Vec<u8>, GitError> {
         ));
     }
     Ok(output.stdout)
-}
-
-async fn git_stdout(dir: &Path, args: &[&str]) -> Result<String, GitError> {
-    let bytes = git_bytes(dir, args).await?;
-    String::from_utf8(bytes).map_err(|e| GitError::InvalidOutput(e.to_string()))
 }
 
 #[cfg(test)]
@@ -556,6 +597,40 @@ mod tests {
                 .base,
             "origin/develop"
         );
+        f.git(&["update-ref", "refs/heads/custom-base", &head]);
+        assert_eq!(
+            GitCliAdapter
+                .inspect_worktree(&f.root, None, Some("custom-base"))
+                .await
+                .unwrap()
+                .base,
+            "custom-base"
+        );
+    }
+
+    #[tokio::test]
+    async fn no_default_base_candidate_then_reports_no_default_base() {
+        let f = GitFixture::new("no-default-base");
+        f.write("README.md", "# Topic\n");
+        f.commit_all("initial");
+        f.git(&["branch", "-m", "main", "topic"]);
+        assert!(matches!(
+            GitCliAdapter.inspect_worktree(&f.root, None, None).await,
+            Err(GitError::NoDefaultBase)
+        ));
+    }
+
+    #[tokio::test]
+    async fn clean_worktree_at_base_then_reports_empty_changed_files() {
+        let f = GitFixture::new("clean-worktree");
+        f.write("README.md", "# Clean\n");
+        f.commit_all("initial");
+        let snap = GitCliAdapter
+            .inspect_worktree(&f.root, None, Some("main"))
+            .await
+            .unwrap();
+        assert!(snap.changed_files.is_empty());
+        assert!(snap.visible_untracked_paths.is_empty());
     }
 
     #[tokio::test]
@@ -609,6 +684,32 @@ mod tests {
         assert!(!paths.contains(&".hidden/secret.md"));
         assert!(snap.tracked_paths.contains(".github/workflows/ci.yml"));
         assert!(!snap.tracked_paths.contains("link.md"));
+        assert!(snap.visible_untracked_paths.contains("docs/new.md"));
+        assert!(!snap.visible_untracked_paths.contains(".hidden/secret.md"));
+    }
+
+    #[tokio::test]
+    async fn gitignore_matched_untracked_file_then_excluded_from_changed_and_visible_untracked() {
+        let f = GitFixture::new("gitignore-scope");
+        f.write(".gitignore", "*.log\n");
+        f.write("tracked.log", "tracked\n");
+        f.git(&["add", ".gitignore"]);
+        f.git(&["add", "-f", "tracked.log"]);
+        f.git(&["commit", "-m", "initial"]);
+        let base_sha = f.git(&["rev-parse", "HEAD"]).trim().to_owned();
+        f.write("ignored.log", "secret\n");
+        f.write("visible.md", "# Visible\n");
+
+        let snap = GitCliAdapter
+            .inspect_worktree(&f.root, None, Some(&base_sha))
+            .await
+            .unwrap();
+        let paths: Vec<&str> = snap.changed_files.iter().map(|e| e.path.as_str()).collect();
+        assert!(paths.contains(&"visible.md"));
+        assert!(!paths.contains(&"ignored.log"));
+        assert!(snap.visible_untracked_paths.contains("visible.md"));
+        assert!(!snap.visible_untracked_paths.contains("ignored.log"));
+        assert!(snap.tracked_paths.contains("tracked.log"));
     }
 
     #[test]

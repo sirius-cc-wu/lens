@@ -9,7 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
 
 pub(crate) const REVIEW_SCHEMA_VERSION: u32 = 1;
-#[allow(dead_code)] // Scaffolding: consumed in Slice 2
+#[allow(dead_code)] // Scaffolding: consumed in Slice 2 (PR #26)
 pub(crate) const MAX_SNIPPET_CHARS: usize = 240;
 const DETACHED_HEAD_KEY: &str = "HEAD@detached";
 const HEADS_REF_PREFIX: &str = "refs/heads/";
@@ -40,6 +40,8 @@ pub(crate) enum TypeError {
     MissingPublishedSnapshotSha,
     #[error("draft comment must not carry a snapshot_sha")]
     UnexpectedDraftSnapshotSha,
+    #[error("file-anchored comment must not carry anchor_hash or snippet")]
+    UnexpectedFileAnchorMetadata,
 }
 
 fn is_lowercase_hex(value: &str) -> bool {
@@ -124,11 +126,11 @@ impl<'de> Deserialize<'de> for BranchKey {
     }
 }
 
-#[allow(dead_code)] // Scaffolding: consumed in Slice 2
+#[allow(dead_code)] // Scaffolding: consumed in Slice 2 (PR #26)
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 pub(crate) struct SnapshotId(u64);
 
-#[allow(dead_code)] // Scaffolding: consumed in Slice 2
+#[allow(dead_code)] // Scaffolding: consumed in Slice 2 (PR #26)
 impl SnapshotId {
     pub(crate) fn new(value: u64) -> Self {
         Self(value)
@@ -155,7 +157,7 @@ impl CommitSha {
         &self.0
     }
 
-    #[allow(dead_code)] // Scaffolding: consumed in Slice 2
+    #[allow(dead_code)] // Scaffolding: consumed in Slice 2 (PR #26)
     pub(crate) fn short(&self) -> &str {
         &self.0[..7]
     }
@@ -171,7 +173,7 @@ impl<'de> Deserialize<'de> for CommitSha {
 pub(crate) struct CommentId(String);
 
 impl CommentId {
-    #[allow(dead_code)] // Scaffolding: consumed in Slice 3
+    #[allow(dead_code)] // Scaffolding: consumed in Slice 3 (PR #26)
     pub(crate) fn generate() -> Result<Self, TypeError> {
         use std::fmt::Write;
         let mut bytes = [0u8; 16];
@@ -192,7 +194,7 @@ impl CommentId {
         Ok(Self(value))
     }
 
-    #[allow(dead_code)] // Scaffolding: consumed in Slice 3
+    #[allow(dead_code)] // Scaffolding: consumed in Slice 3 (PR #26)
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
@@ -216,7 +218,7 @@ impl CommentBody {
         Ok(Self(trimmed.to_owned()))
     }
 
-    #[allow(dead_code)] // Scaffolding: consumed in Slice 3
+    #[allow(dead_code)] // Scaffolding: consumed in Slice 3 (PR #26)
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
@@ -235,7 +237,7 @@ pub(crate) struct SectionKey {
 }
 
 impl SectionKey {
-    #[allow(dead_code)] // Scaffolding: consumed in Slice 2
+    #[allow(dead_code)] // Scaffolding: consumed in Slice 2 (PR #26)
     pub(crate) fn preamble() -> Self {
         Self {
             heading_path: Vec::new(),
@@ -243,7 +245,7 @@ impl SectionKey {
         }
     }
 
-    #[allow(dead_code)] // Scaffolding: consumed in Slice 2
+    #[allow(dead_code)] // Scaffolding: consumed in Slice 2 (PR #26)
     pub(crate) fn section_key_id(&self) -> String {
         serde_json::to_string(&(&self.heading_path, self.occurrence))
             .expect("section key tuple serialization cannot fail")
@@ -271,7 +273,7 @@ impl LineRange {
         })
     }
 
-    #[allow(dead_code)] // Scaffolding: consumed in Slice 3
+    #[allow(dead_code)] // Scaffolding: consumed in Slice 3 (PR #26)
     pub(crate) fn check_bounds(&self, line_count: usize) -> Result<(), TypeError> {
         if self.end_line.get() > line_count {
             return Err(TypeError::LineRangeOutOfBounds {
@@ -283,12 +285,12 @@ impl LineRange {
         Ok(())
     }
 
-    #[allow(dead_code)] // Scaffolding: consumed in Slice 3
+    #[allow(dead_code)] // Scaffolding: consumed in Slice 3 (PR #26)
     pub(crate) fn start_line(&self) -> NonZeroUsize {
         self.start_line
     }
 
-    #[allow(dead_code)] // Scaffolding: consumed in Slice 3
+    #[allow(dead_code)] // Scaffolding: consumed in Slice 3 (PR #26)
     pub(crate) fn end_line(&self) -> NonZeroUsize {
         self.end_line
     }
@@ -306,7 +308,7 @@ impl<'de> Deserialize<'de> for LineRange {
     }
 }
 
-#[allow(dead_code)] // Scaffolding: consumed in Slice 3
+#[allow(dead_code)] // Scaffolding: consumed in Slice 3 (PR #26)
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum Anchor {
@@ -352,7 +354,7 @@ pub(crate) struct ReviewComment {
 }
 
 impl ReviewComment {
-    #[allow(dead_code)] // Scaffolding: consumed in Slice 3
+    #[allow(dead_code)] // Scaffolding: consumed in Slice 3 (PR #26)
     pub(crate) fn snapshot_sha(&self) -> Option<&CommitSha> {
         match &self.state {
             CommentState::Draft => None,
@@ -419,6 +421,13 @@ impl<'de> Deserialize<'de> for ReviewComment {
                 )))
             }
         };
+        if matches!(w.anchor, Anchor::File { .. })
+            && (w.anchor_hash.is_some() || w.snippet.is_some())
+        {
+            return Err(serde::de::Error::custom(
+                TypeError::UnexpectedFileAnchorMetadata,
+            ));
+        }
         Ok(Self {
             id: w.id,
             created_at: w.created_at,
@@ -576,6 +585,80 @@ mod tests {
         let mut broken = json;
         broken["snapshot_sha"] = serde_json::Value::Null;
         assert!(serde_json::from_value::<ReviewComment>(broken).is_err());
+    }
+
+    #[test]
+    fn draft_comment_and_anchor_variants_then_enforce_metadata_and_round_trip() {
+        let section = ReviewComment {
+            id: CommentId::new("0123abcd").unwrap(),
+            created_at: "2026-12-26T00:00:00Z".into(),
+            severity: Severity::Question,
+            state: CommentState::Draft,
+            body: CommentBody::new("why?").unwrap(),
+            anchor: Anchor::Section {
+                path: "docs/a.md".into(),
+                heading_path: vec!["Overview".into()],
+                occurrence: 0,
+            },
+            anchor_hash: Some("sec-hash".into()),
+            snippet: Some("Overview".into()),
+            orphaned: false,
+        };
+        let section_json = serde_json::to_value(&section).unwrap();
+        assert_eq!(section_json["state"], "draft");
+        assert!(section_json["snapshot_sha"].is_null());
+        assert_eq!(
+            serde_json::from_value::<ReviewComment>(section_json.clone()).unwrap(),
+            section
+        );
+        assert_eq!(section.snapshot_sha(), None);
+
+        let mut draft_with_sha = section_json;
+        draft_with_sha["snapshot_sha"] = serde_json::Value::String("a".repeat(40));
+        let err = serde_json::from_value::<ReviewComment>(draft_with_sha).unwrap_err();
+        assert!(err
+            .to_string()
+            .contains(&TypeError::UnexpectedDraftSnapshotSha.to_string()));
+
+        let file_comment = ReviewComment {
+            id: CommentId::new("89ef0123").unwrap(),
+            created_at: "2026-12-26T00:00:00Z".into(),
+            severity: Severity::Nit,
+            state: CommentState::Draft,
+            body: CommentBody::new("file note").unwrap(),
+            anchor: Anchor::File {
+                path: "docs/a.md".into(),
+            },
+            anchor_hash: None,
+            snippet: None,
+            orphaned: false,
+        };
+        let file_json = serde_json::to_value(&file_comment).unwrap();
+        assert_eq!(
+            serde_json::from_value::<ReviewComment>(file_json.clone()).unwrap(),
+            file_comment
+        );
+
+        let mut file_with_hash = file_json.clone();
+        file_with_hash["anchor_hash"] = serde_json::Value::String("hash".into());
+        assert!(serde_json::from_value::<ReviewComment>(file_with_hash)
+            .unwrap_err()
+            .to_string()
+            .contains(&TypeError::UnexpectedFileAnchorMetadata.to_string()));
+
+        let mut file_with_snippet = file_json;
+        file_with_snippet["snippet"] = serde_json::Value::String("text".into());
+        assert!(serde_json::from_value::<ReviewComment>(file_with_snippet)
+            .unwrap_err()
+            .to_string()
+            .contains(&TypeError::UnexpectedFileAnchorMetadata.to_string()));
+    }
+
+    #[test]
+    fn severity_ordering_then_ranks_blocker_before_question_before_nit() {
+        assert!(Severity::Blocker < Severity::Question);
+        assert!(Severity::Question < Severity::Nit);
+        assert!(Severity::Blocker < Severity::Nit);
     }
 
     #[test]

@@ -10,6 +10,8 @@ mod rendering;
 mod routes;
 mod state;
 
+pub(crate) use page::content_security_policy;
+
 use rendering::renderer_client;
 use routes::router;
 use state::{viewer_state, watch_documents};
