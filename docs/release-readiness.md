@@ -256,9 +256,9 @@ Expected results:
 
 ## Supported Platforms
 
-- Linux (including WSL) and macOS launch their default browser through `xdg-open`
-  and `open` respectively. A launch failure still prints the
-  loopback URL for manual opening.
+- Linux (including WSL) and macOS print the authenticated loopback URL to
+  `stdout` for the user to open in a browser without spawning an OS-specific
+  browser launcher.
 - Linux and macOS use a private per-user Unix-domain socket and verify the peer
   user before decoding commands. Native pull-request checks compile and execute
   the Unix implementation on Linux and macOS.
