@@ -35,7 +35,7 @@ pub(crate) fn katex_stylesheet() -> &'static str {
     embedded_asset(KATEX_STYLESHEET)
 }
 
-fn embedded_asset(asset: &'static str) -> &'static str {
+pub(crate) fn embedded_asset(asset: &'static str) -> &'static str {
     asset
         .strip_suffix("\r\n")
         .or_else(|| asset.strip_suffix('\n'))
@@ -110,18 +110,22 @@ struct SourceShell<'a> {
     body_html: &'a str,
 }
 
-pub(super) fn source_page(file: &AuthorizedSourceFile, session_token: &str) -> String {
-    let mut rows = String::with_capacity(file.content.len() + file.line_count * 96);
-    for (index, line) in file.content.lines().enumerate() {
+pub(crate) fn render_source_table_rows(content: &str, output: &mut String) {
+    for (index, line) in content.lines().enumerate() {
         let line_number = index + 1;
         write!(
-            rows,
+            output,
             r##"<tr id="L{line_number}" class="source-line"><td class="line-num"><a href="#L{line_number}">{line_number}</a></td><td class="line-code">"##,
         )
         .expect("writing source line markup to a string cannot fail");
-        escape_html_into(line, &mut rows);
-        rows.push_str("</td></tr>");
+        escape_html_into(line, output);
+        output.push_str("</td></tr>");
     }
+}
+
+pub(super) fn source_page(file: &AuthorizedSourceFile, session_token: &str) -> String {
+    let mut rows = String::with_capacity(file.content.len() + file.line_count * 96);
+    render_source_table_rows(&file.content, &mut rows);
     let meta = format!(
         r#"<span class="source-meta">{} lines • {}</span>"#,
         file.line_count,
@@ -174,7 +178,7 @@ pub(crate) fn format_oversized_notice_message(byte_size: u64, max_allowed: u64) 
     }
 }
 
-fn format_byte_size(bytes: u64) -> String {
+pub(crate) fn format_byte_size(bytes: u64) -> String {
     if bytes < 1024 {
         format!("{bytes} B")
     } else if bytes < 1024 * 1024 {

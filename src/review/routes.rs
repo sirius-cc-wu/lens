@@ -1,6 +1,5 @@
 use std::{
     collections::{HashMap, HashSet},
-    fmt::Write as _,
     path::Path,
     sync::{Arc, RwLock},
 };
@@ -16,22 +15,20 @@ use axum::{
 use percent_encoding::percent_decode_str;
 use reqwest::Client;
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 
 use super::{
-    containment::{self, ContainedFileResolution, MAX_REVIEW_FILE_BYTES},
+    containment::{self, ContainedFileResolution},
+    page::{self, PreloadedView},
     types::{BranchKey, ChangedFile, CommitSha, FileStatus, SnapshotId, WorktreeRoot},
     WorktreeSnapshot,
 };
 use crate::{
-    markdown::{
-        escape_html, escape_html_into, render_review_markdown, render_review_standalone_plantuml,
-        Diagram,
-    },
+    markdown::Diagram,
     source_link::has_valid_percent_encoding,
+    target::document_kind,
     viewer::{
-        content_security_policy, format_oversized_notice_message, inject_capability, katex_script,
-        katex_stylesheet, mermaid_script, request_diagram,
+        content_security_policy, embedded_asset, katex_script, katex_stylesheet, mermaid_script,
+        request_diagram,
     },
 };
 
@@ -40,12 +37,12 @@ const REVIEW_SCRIPT: &str = include_str!("../viewer/assets/review.js");
 const REVIEW_STYLESHEET: &str = include_str!("../viewer/assets/review.css");
 
 pub(crate) struct ReviewAppState {
-    session_token: String,
+    pub(super) session_token: String,
     worktree: WorktreeRoot,
-    branch: BranchKey,
-    base: String,
-    head_sha: CommitSha,
-    snapshot_id: SnapshotId,
+    pub(super) branch: BranchKey,
+    pub(super) base: String,
+    pub(super) head_sha: CommitSha,
+    pub(super) snapshot_id: SnapshotId,
     tracked_paths: HashSet<String>,
     visible_untracked_paths: HashSet<String>,
     changed_files: Vec<ChangedFile>,
@@ -90,7 +87,7 @@ impl ReviewAppState {
         }
     }
 
-    fn is_authorized_link(&self, relative_path: &str) -> bool {
+    pub(super) fn is_authorized_link(&self, relative_path: &str) -> bool {
         containment::is_path_allowed(
             relative_path,
             &self.tracked_paths,
@@ -98,7 +95,7 @@ impl ReviewAppState {
         ) || self.deleted_paths.contains(relative_path)
     }
 
-    fn store_diagram(&self, key: String, diagram: Diagram) {
+    pub(super) fn store_diagram(&self, key: String, diagram: Diagram) {
         self.diagram_sources
             .write()
             .expect("review diagram store lock should not poison")
@@ -150,14 +147,6 @@ struct FileViewResponse {
 struct ErrorResponse {
     error: &'static str,
     message: String,
-}
-
-struct RenderedFileView {
-    kind: &'static str,
-    line_count: Option<usize>,
-    byte_size: Option<u64>,
-    revision: Option<String>,
-    html: String,
 }
 
 pub(crate) fn router(state: Arc<ReviewAppState>) -> Router {
@@ -249,18 +238,24 @@ fn normalize_view_path(uri: &Uri) -> Option<String> {
     Some(decoded)
 }
 
-fn snapshot_mismatch_response(uri: &Uri, active: SnapshotId) -> Option<Response> {
+fn snapshot_mismatch_response(
+    state: &ReviewAppState,
+    uri: &Uri,
+    wants_json: bool,
+) -> Option<Response> {
     let raw = query_param(uri, "snapshot_id")?;
-    if raw.parse::<u64>().ok() == Some(active.get()) {
+    if raw.parse::<u64>().ok() == Some(state.snapshot_id.get()) {
         return None;
     }
-    Some(conflict_response(
-        "snapshot_mismatch",
-        format!(
-            "Requested snapshot_id '{raw}' does not match active snapshot {}.",
-            active.get()
-        ),
-    ))
+    let message = format!(
+        "Requested snapshot_id '{raw}' does not match active snapshot {}.",
+        state.snapshot_id.get()
+    );
+    if wants_json {
+        Some(conflict_response("snapshot_mismatch", message))
+    } else {
+        Some(page::conflict_html(state, &message))
+    }
 }
 
 fn conflict_response(error: &'static str, message: String) -> Response {
@@ -285,33 +280,11 @@ fn docs_first_group(path: &str) -> Option<u8> {
         Some(2)
     } else if path.starts_with("docs/proposals/") {
         Some(3)
-    } else if is_markdown_path(path) || is_plantuml_path(path) {
+    } else if document_kind(Path::new(path)).is_some() {
         Some(4)
     } else {
         None
     }
-}
-
-fn is_markdown_path(path: &str) -> bool {
-    Path::new(path)
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"))
-}
-
-fn is_plantuml_path(path: &str) -> bool {
-    Path::new(path)
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("puml"))
-}
-
-pub(crate) fn diagram_key(path: &str, index: usize) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(path.as_bytes());
-    hasher.update([0u8]);
-    hasher.update(index.to_string().as_bytes());
-    format!("{:x}", hasher.finalize())[..16].to_owned()
 }
 
 fn build_files_response(state: &ReviewAppState) -> FilesResponse {
@@ -351,71 +324,65 @@ async fn list_files(State(state): State<Arc<ReviewAppState>>) -> impl IntoRespon
 }
 
 async fn workbench_shell(State(state): State<Arc<ReviewAppState>>) -> Response {
-    Html(render_workbench_shell(&state, None)).into_response()
+    Html(page::render_workbench_shell(&state, None)).into_response()
 }
 
 async fn file_view(
     State(state): State<Arc<ReviewAppState>>,
     OriginalUri(uri): OriginalUri,
 ) -> Response {
-    if let Some(response) = snapshot_mismatch_response(&uri, state.snapshot_id) {
+    let wants_json = query_param(&uri, "format") == Some("json");
+    if let Some(response) = snapshot_mismatch_response(&state, &uri, wants_json) {
         return response;
     }
-    let wants_json = query_param(&uri, "format") == Some("json");
     let Some(relative_path) = normalize_view_path(&uri) else {
         return view_not_found(&state, wants_json);
     };
 
     let rendered = if state.deleted_paths.contains(&relative_path) {
-        Some(render_notice_view(
-            "deleted",
-            "File deleted",
-            "This changed file was deleted in the current working tree.",
-            None,
-        ))
+        Some(page::deleted_notice_view())
     } else {
         let state_clone = state.clone();
         let path_for_read = relative_path.clone();
-        let resolution = tokio::task::spawn_blocking(move || {
-            containment::open_and_read_contained(
+        tokio::task::spawn_blocking(move || {
+            let resolution = containment::open_and_read_contained(
                 &state_clone.worktree,
                 &path_for_read,
                 &state_clone.tracked_paths,
                 &state_clone.visible_untracked_paths,
-            )
-        })
-        .await;
-        match resolution {
-            Ok(ContainedFileResolution::Text {
-                path,
-                content,
-                byte_size,
-                revision,
-            }) => Some(render_text_view(
-                &state, &path, &content, byte_size, revision,
-            )),
-            Ok(ContainedFileResolution::Oversized {
-                byte_size,
-                max_allowed,
-                revision,
-                ..
-            }) => {
-                let message = format_oversized_notice_message(byte_size, max_allowed);
-                Some(render_notice_view(
-                    "oversized",
-                    "File too large to display",
-                    &message,
-                    Some(revision),
-                ))
+            );
+            match resolution {
+                ContainedFileResolution::Text {
+                    path,
+                    content,
+                    byte_size,
+                    revision,
+                } => Some(page::render_text_view(
+                    &state_clone,
+                    &path,
+                    &content,
+                    byte_size,
+                    revision,
+                )),
+                ContainedFileResolution::Oversized {
+                    byte_size,
+                    max_allowed,
+                    revision,
+                    ..
+                } => Some(page::oversized_notice_view(
+                    byte_size,
+                    max_allowed,
+                    revision,
+                )),
+                ContainedFileResolution::Binary { revision, .. } => {
+                    Some(page::binary_notice_view(revision))
+                }
+                ContainedFileResolution::NotFoundOrUnauthorized => None,
             }
-            Ok(ContainedFileResolution::Binary { revision, .. }) => Some(render_notice_view(
-                "binary",
-                "Binary file",
-                "Binary file cannot be displayed as text.",
-                Some(revision),
-            )),
-            Ok(ContainedFileResolution::NotFoundOrUnauthorized) | Err(_) => None,
-        }
+        })
+        .await
+        .ok()
+        .flatten()
     };
 
     let Some(rendered) = rendered else {
@@ -449,221 +416,7 @@ async fn file_view(
         old_path: old_path.as_deref(),
         rendered: &rendered,
     };
-    Html(render_workbench_shell(&state, Some(payload))).into_response()
-}
-
-fn render_text_view(
-    state: &ReviewAppState,
-    path: &str,
-    content: &str,
-    byte_size: u64,
-    revision: String,
-) -> RenderedFileView {
-    let diagram_prefix = format!("/review/diagrams/{}", state.snapshot_id.get());
-    let line_count = content.lines().count();
-    if is_markdown_path(path) {
-        let rendered = render_review_markdown(
-            content,
-            path,
-            state.snapshot_id.get(),
-            &diagram_prefix,
-            |idx| diagram_key(path, idx),
-            |candidate| state.is_authorized_link(candidate),
-        );
-        for (idx, diagram) in rendered.diagrams.into_iter().enumerate() {
-            state.store_diagram(diagram_key(path, idx), diagram);
-        }
-        return RenderedFileView {
-            kind: "markdown",
-            line_count: Some(line_count),
-            byte_size: Some(byte_size),
-            revision: Some(revision),
-            html: inject_capability(&rendered.html, &state.session_token),
-        };
-    }
-    if is_plantuml_path(path) {
-        let key = diagram_key(path, 0);
-        let rendered = render_review_standalone_plantuml(&diagram_prefix, &key, content);
-        if let Some(diagram) = rendered.diagrams.into_iter().next() {
-            state.store_diagram(key, diagram);
-        }
-        let visual_html = inject_capability(&rendered.html, &state.session_token);
-        let source_html = render_source_table(content);
-        let html = format!(
-            r#"<div class="puml-view" data-puml-view><div class="puml-toggle" role="tablist" aria-label="PlantUML view mode"><button type="button" class="puml-tab is-active" data-puml-tab="visual" role="tab" aria-selected="true">Diagram</button><button type="button" class="puml-tab" data-puml-tab="source" role="tab" aria-selected="false">Source</button></div><div class="puml-panel" data-puml-panel="visual">{visual_html}</div><div class="puml-panel" data-puml-panel="source" hidden>{source_html}</div></div>"#
-        );
-        return RenderedFileView {
-            kind: "plantuml",
-            line_count: Some(line_count),
-            byte_size: Some(byte_size),
-            revision: Some(revision),
-            html,
-        };
-    }
-    RenderedFileView {
-        kind: "source",
-        line_count: Some(line_count),
-        byte_size: Some(byte_size),
-        revision: Some(revision),
-        html: render_source_table(content),
-    }
-}
-
-fn render_notice_view(
-    kind: &'static str,
-    heading: &str,
-    message: &str,
-    revision: Option<String>,
-) -> RenderedFileView {
-    let html = format!(
-        r#"<div class="review-notice" data-notice-kind="{kind}"><h2>{}</h2><p>{}</p></div>"#,
-        escape_html(heading),
-        escape_html(message),
-    );
-    RenderedFileView {
-        kind,
-        line_count: None,
-        byte_size: None,
-        revision,
-        html,
-    }
-}
-
-fn render_source_table(content: &str) -> String {
-    let mut rows = String::with_capacity(content.len() + 256);
-    for (index, line) in content.lines().enumerate() {
-        let line_number = index + 1;
-        write!(
-            rows,
-            r##"<tr id="L{line_number}" class="source-line"><td class="line-num"><a href="#L{line_number}">{line_number}</a></td><td class="line-code">"##,
-        )
-        .expect("writing source line markup to a string cannot fail");
-        escape_html_into(line, &mut rows);
-        rows.push_str("</td></tr>");
-    }
-    format!(
-        r#"<div class="source-content"><table class="source-table"><tbody>{rows}</tbody></table></div>"#
-    )
-}
-
-fn format_byte_size(bytes: u64) -> String {
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else if bytes < MAX_REVIEW_FILE_BYTES / 2 {
-        format!("{:.1} KB", bytes as f64 / 1024.0)
-    } else {
-        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
-    }
-}
-
-struct PreloadedView<'a> {
-    path: &'a str,
-    status: Option<&'static str>,
-    old_path: Option<&'a str>,
-    rendered: &'a RenderedFileView,
-}
-
-fn render_workbench_shell(state: &ReviewAppState, preloaded: Option<PreloadedView<'_>>) -> String {
-    let token = &state.session_token;
-    let escaped_base = escape_html(&state.base);
-    let escaped_branch = escape_html(&state.branch.to_string());
-    let escaped_head = escape_html(state.head_sha.as_str());
-    let escaped_short_head = escape_html(state.head_sha.short());
-    let snapshot_id = state.snapshot_id.get();
-
-    let (title, active_attrs, header_html, body_html) = match preloaded {
-        Some(view) => {
-            let escaped_path = escape_html(view.path);
-            let status_html = render_status_badge(view.status, view.old_path);
-            let meta_html = match (view.rendered.line_count, view.rendered.byte_size) {
-                (Some(lines), Some(bytes)) => format!(
-                    r#"<span class="review-file-meta">{lines} lines • {}</span>"#,
-                    format_byte_size(bytes)
-                ),
-                _ => String::new(),
-            };
-            let revision_attr = view
-                .rendered
-                .revision
-                .as_deref()
-                .map(|rev| format!(r#" data-active-revision="{}""#, escape_html(rev)))
-                .unwrap_or_default();
-            let attrs = format!(
-                r#" data-active-path="{escaped_path}" data-active-kind="{}"{revision_attr}"#,
-                view.rendered.kind
-            );
-            let header = format!(
-                r#"<div class="review-file-heading"><h1 id="review-file-title">{escaped_path}</h1>{status_html}</div><div id="review-file-meta-wrap">{meta_html}</div>"#
-            );
-            (
-                format!("Lens Review: {escaped_path}"),
-                attrs,
-                header,
-                view.rendered.html.clone(),
-            )
-        }
-        None => (
-            format!("Lens Review: {escaped_base}"),
-            String::new(),
-            r#"<div class="review-file-heading"><h1 id="review-file-title">Select a file to review</h1></div><div id="review-file-meta-wrap"></div>"#.to_owned(),
-            format!(
-                r#"<div class="review-empty">Select a changed file from the sidebar to inspect it relative to <code>{escaped_base}</code>.</div>"#
-            ),
-        ),
-    };
-
-    format!(
-        r#"<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="referrer" content="no-referrer">
-  <title>{title}</title>
-  <link rel="stylesheet" href="/katex.css?token={token}">
-  <link rel="stylesheet" href="/review.css?token={token}">
-</head>
-<body>
-  <div class="review-shell" data-session-token="{token}" data-snapshot-id="{snapshot_id}" data-base="{escaped_base}" data-branch="{escaped_branch}" data-head-sha="{escaped_head}"{active_attrs}>
-    <aside class="review-sidebar" aria-label="Changed files">
-      <header class="review-sidebar-header">
-        <p class="eyebrow">Lens Review</p>
-        <p class="review-context-meta">
-          <span class="review-branch" id="review-branch">{escaped_branch}</span>
-          <span class="review-base">vs <code id="review-base">{escaped_base}</code></span>
-          <code class="review-head" id="review-head">{escaped_short_head}</code>
-        </p>
-      </header>
-      <nav id="review-sidebar-list" class="review-sidebar-list" aria-label="Changed files list"></nav>
-    </aside>
-    <main class="review-main">
-      <header class="review-file-header" id="review-file-header">{header_html}</header>
-      <article id="review-document" class="review-document">{body_html}</article>
-    </main>
-  </div>
-  <script src="/katex.js?token={token}"></script>
-  <script src="/mermaid.js?token={token}"></script>
-  <script src="/review.js?token={token}"></script>
-</body>
-</html>"#
-    )
-}
-
-fn render_status_badge(status: Option<&'static str>, old_path: Option<&str>) -> String {
-    let Some(status) = status else {
-        return String::new();
-    };
-    let escaped_status = escape_html(status);
-    let old_path_html = match old_path {
-        Some(old) => format!(
-            r#" <span class="review-renamed-from">from {}</span>"#,
-            escape_html(old)
-        ),
-        None => String::new(),
-    };
-    format!(
-        r#"<span class="review-status review-status-{escaped_status}">{escaped_status}</span>{old_path_html}"#
-    )
+    Html(page::render_workbench_shell(&state, Some(payload))).into_response()
 }
 
 fn view_not_found(state: &ReviewAppState, wants_json: bool) -> Response {
@@ -677,33 +430,11 @@ fn view_not_found(state: &ReviewAppState, wants_json: bool) -> Response {
         )
             .into_response();
     }
-    not_found_html(state)
-}
-
-fn not_found_html(state: &ReviewAppState) -> Response {
-    let rendered = render_notice_view(
-        "not_found",
-        "File unavailable",
-        "The requested file is not available in this review session.",
-        None,
-    );
-    (
-        StatusCode::NOT_FOUND,
-        Html(render_workbench_shell(
-            state,
-            Some(PreloadedView {
-                path: "Unavailable",
-                status: None,
-                old_path: None,
-                rendered: &rendered,
-            }),
-        )),
-    )
-        .into_response()
+    page::not_found_html(state)
 }
 
 async fn not_found_response(State(state): State<Arc<ReviewAppState>>) -> Response {
-    not_found_html(&state)
+    page::not_found_html(&state)
 }
 
 async fn diagram(
@@ -777,13 +508,6 @@ async fn mermaid_script_route() -> impl IntoResponse {
     )
 }
 
-fn embedded_asset(asset: &'static str) -> &'static str {
-    asset
-        .strip_suffix("\r\n")
-        .or_else(|| asset.strip_suffix('\n'))
-        .unwrap_or(asset)
-}
-
 #[cfg(test)]
 mod tests {
     use std::{
@@ -804,10 +528,11 @@ mod tests {
     };
     use tower::ServiceExt;
 
-    use super::{diagram_key, router, ReviewAppState};
+    use super::{router, ReviewAppState};
     use crate::{
         review::{
             containment::MAX_REVIEW_FILE_BYTES,
+            page::diagram_key,
             types::{BranchKey, ChangedFile, CommitSha, FileStatus, SnapshotId, WorktreeRoot},
             WorktreeSnapshot,
         },
@@ -1327,10 +1052,46 @@ mod tests {
         assert_eq!(wrong_snap.status(), StatusCode::CONFLICT);
 
         let wrong_view_snap = app
+            .clone()
             .oneshot(authed_get("/review/view/docs/d.md?snapshot_id=2"))
             .await
             .unwrap();
         assert_eq!(wrong_view_snap.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            wrong_view_snap
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("text/html; charset=utf-8")
+        );
+        let wrong_view_html = body_string(wrong_view_snap).await;
+        assert!(wrong_view_html.contains("<!doctype html>"));
+        assert!(wrong_view_html.contains(r#"data-notice-kind="snapshot_mismatch""#));
+        assert!(
+            wrong_view_html.contains("snapshot_id &#x27;2&#x27; does not match active snapshot 1.")
+        );
+
+        let wrong_view_json = app
+            .oneshot(authed_get(
+                "/review/view/docs/d.md?format=json&snapshot_id=999",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(wrong_view_json.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            wrong_view_json
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("application/json")
+        );
+        let wrong_json: serde_json::Value =
+            serde_json::from_str(&body_string(wrong_view_json).await).unwrap();
+        assert_eq!(wrong_json["error"], "snapshot_mismatch");
+        assert!(wrong_json["message"]
+            .as_str()
+            .unwrap()
+            .contains("snapshot_id '999' does not match active snapshot 1."));
 
         let fail_server = mock_plantuml_server(Router::new().route(
             "/svg/*encoded",

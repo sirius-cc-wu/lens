@@ -16,6 +16,7 @@ use tokio::{
 
 pub(crate) mod containment;
 pub(crate) mod git;
+mod page;
 pub(crate) mod routes;
 pub(crate) mod store;
 pub(crate) mod types;
@@ -199,13 +200,12 @@ where
     let _ = store.load(&snapshot.worktree, &snapshot.branch).await?;
     let session_token = crate::viewer::generate_session_token()?;
     let client = crate::viewer::renderer_client()?;
-    let plantuml_server = crate::plantuml::server_from_value(Some(&request.plantuml_server));
     let state = Arc::new(ReviewAppState::new(
         snapshot,
         SnapshotId::new(1),
         session_token.clone(),
         client,
-        plantuml_server,
+        request.plantuml_server,
     ));
     let (shutdown_watch, _shutdown_watch_rx) = watch::channel(false);
     let listener = TcpListener::bind("127.0.0.1:0")

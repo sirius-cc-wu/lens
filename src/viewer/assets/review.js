@@ -243,15 +243,24 @@
     }
   }
 
+  function revokeMermaidBlobUrls(root) {
+    for (const link of root.querySelectorAll('[data-mermaid-open]')) {
+      if (link.dataset.blobUrl) {
+        URL.revokeObjectURL(link.dataset.blobUrl);
+        delete link.dataset.blobUrl;
+      }
+    }
+  }
+
   function highlightSourceTarget(root, hash) {
     for (const row of root.querySelectorAll('.source-table tr.source-line-targeted')) {
       row.classList.remove('source-line-targeted');
     }
-    if (!hash) return;
+    if (!hash) return false;
     const match = hash.match(/^#L(\d+)(?:-L(\d+))?$/);
-    if (!match) return;
+    if (!match) return false;
     const rows = root.querySelectorAll('.source-table tbody tr');
-    if (rows.length === 0) return;
+    if (rows.length === 0) return true;
 
     const pumlView = root.querySelector('[data-puml-view]');
     if (pumlView) {
@@ -263,7 +272,7 @@
       ? Math.min(Number.parseInt(match[2], 10), rows.length)
       : Math.min(start, rows.length);
     if (!Number.isFinite(start) || !Number.isFinite(end) || start < 1 || start > end) {
-      return;
+      return true;
     }
 
     for (let line = start; line <= end; line += 1) {
@@ -274,28 +283,51 @@
     if (firstRow && typeof firstRow.scrollIntoView === 'function') {
       firstRow.scrollIntoView({ block: 'center' });
     }
+    return true;
   }
 
-  function enhanceDocument(root) {
+  function scrollToFragment(root, hash) {
+    if (!hash) {
+      highlightSourceTarget(root, '');
+      window.scrollTo(0, 0);
+      return;
+    }
+    if (highlightSourceTarget(root, hash)) {
+      return;
+    }
+    let id;
+    try {
+      id = decodeURIComponent(hash.slice(1));
+    } catch (_error) {
+      return;
+    }
+    if (!id) return;
+    const target = document.getElementById(id);
+    if (target && typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ block: 'start' });
+    }
+  }
+
+  function enhanceDocument(root, hash) {
     bindPlantUmlDiagrams(root);
     bindPlantUmlToggles(root);
     renderMath(root);
     renderMermaid(root);
-    highlightSourceTarget(root, window.location.hash);
+    scrollToFragment(root, hash === undefined ? window.location.hash : hash);
   }
 
-  function buildStatusBadge(status, oldPath) {
+  function buildStatusBadge(status) {
     const badge = document.createElement('span');
     badge.className = `review-status review-status-${status}`;
     badge.textContent = status;
-    if (!oldPath) return badge;
-    const wrap = document.createElement('span');
-    wrap.appendChild(badge);
+    return badge;
+  }
+
+  function buildRenamedFrom(oldPath) {
     const from = document.createElement('span');
     from.className = 'review-renamed-from';
     from.textContent = `from ${oldPath}`;
-    wrap.appendChild(from);
-    return wrap;
+    return from;
   }
 
   function init() {
@@ -304,18 +336,63 @@
 
     const token = shell.dataset.sessionToken || '';
     const snapshotId = shell.dataset.snapshotId || '1';
+    const base = shell.dataset.base || '';
     const sidebarList = document.getElementById('review-sidebar-list');
     const docRoot = document.getElementById('review-document');
     const headerEl = document.getElementById('review-file-header');
     const branchEl = document.getElementById('review-branch');
     const baseEl = document.getElementById('review-base');
     const headEl = document.getElementById('review-head');
+    let navigationId = 0;
+    let activeNavigationController = null;
+
+    function cancelActiveNavigation() {
+      if (activeNavigationController) {
+        activeNavigationController.abort();
+        activeNavigationController = null;
+      }
+      navigationId += 1;
+    }
 
     function setActiveSidebarPath(activePath) {
       if (!sidebarList) return;
       for (const link of sidebarList.querySelectorAll('.review-file-link')) {
         link.classList.toggle('is-active', link.dataset.filePath === activePath);
       }
+    }
+
+    function renderEmptyState() {
+      cancelActiveNavigation();
+      delete shell.dataset.activePath;
+      delete shell.dataset.activeKind;
+      delete shell.dataset.activeRevision;
+      document.title = `Lens Review: ${base}`;
+      if (headerEl) {
+        const heading = document.createElement('div');
+        heading.className = 'review-file-heading';
+        const title = document.createElement('h1');
+        title.id = 'review-file-title';
+        title.textContent = 'Select a file to review';
+        heading.appendChild(title);
+        const metaWrap = document.createElement('div');
+        metaWrap.id = 'review-file-meta-wrap';
+        headerEl.replaceChildren(heading, metaWrap);
+      }
+      if (docRoot) {
+        revokeMermaidBlobUrls(docRoot);
+        const empty = document.createElement('div');
+        empty.className = 'review-empty';
+        empty.appendChild(
+          document.createTextNode('Select a changed file from the sidebar to inspect it relative to ')
+        );
+        const code = document.createElement('code');
+        code.textContent = base;
+        empty.appendChild(code);
+        empty.appendChild(document.createTextNode('.'));
+        docRoot.replaceChildren(empty);
+      }
+      setActiveSidebarPath('');
+      window.scrollTo(0, 0);
     }
 
     function updateHeader(data) {
@@ -327,15 +404,9 @@
       title.textContent = data.path;
       heading.appendChild(title);
       if (data.status) {
-        const badge = document.createElement('span');
-        badge.className = `review-status review-status-${data.status}`;
-        badge.textContent = data.status;
-        heading.appendChild(badge);
+        heading.appendChild(buildStatusBadge(data.status));
         if (data.old_path) {
-          const from = document.createElement('span');
-          from.className = 'review-renamed-from';
-          from.textContent = `from ${data.old_path}`;
-          heading.appendChild(from);
+          heading.appendChild(buildRenamedFrom(data.old_path));
         }
       }
       const metaWrap = document.createElement('div');
@@ -374,14 +445,11 @@
         name.className = 'review-file-name';
         name.textContent = entry.path;
         row.appendChild(name);
-        row.appendChild(buildStatusBadge(entry.status, null));
+        row.appendChild(buildStatusBadge(entry.status));
         link.appendChild(row);
 
         if (entry.old_path) {
-          const from = document.createElement('span');
-          from.className = 'review-renamed-from';
-          from.textContent = `from ${entry.old_path}`;
-          link.appendChild(from);
+          link.appendChild(buildRenamedFrom(entry.old_path));
         }
 
         item.appendChild(link);
@@ -393,32 +461,50 @@
 
     async function navigateToUrl(targetUrl, pushState) {
       if (!docRoot) return;
+      cancelActiveNavigation();
+      const requestId = navigationId;
+      const controller = new AbortController();
+      activeNavigationController = controller;
+
       const fetchUrl = new URL(targetUrl.toString());
       fetchUrl.searchParams.set('format', 'json');
       if (token && !fetchUrl.searchParams.has('token')) {
         fetchUrl.searchParams.set('token', token);
       }
-      const response = await fetch(fetchUrl.toString(), {
-        cache: 'no-store',
-        headers: token ? { 'X-Lens-Token': token } : {},
-      });
-      if (!response.ok) {
-        window.location.assign(targetUrl.toString());
-        return;
-      }
-      const data = await response.json();
-      shell.dataset.activePath = data.path;
-      shell.dataset.activeKind = data.kind;
-      document.title = `Lens Review: ${data.path}`;
-      updateHeader(data);
-      setActiveSidebarPath(data.path);
-      docRoot.innerHTML = data.html;
-      if (pushState) {
-        window.history.pushState({ reviewPath: data.path }, '', targetUrl.toString());
-      }
-      enhanceDocument(docRoot);
-      if (!targetUrl.hash) {
-        window.scrollTo(0, 0);
+
+      try {
+        const response = await fetch(fetchUrl.toString(), {
+          cache: 'no-store',
+          signal: controller.signal,
+          headers: token ? { 'X-Lens-Token': token } : {},
+        });
+        if (requestId !== navigationId) return;
+        if (!response.ok) {
+          window.location.assign(targetUrl.toString());
+          return;
+        }
+        const data = await response.json();
+        if (requestId !== navigationId) return;
+        shell.dataset.activePath = data.path;
+        shell.dataset.activeKind = data.kind;
+        delete shell.dataset.activeRevision;
+        document.title = `Lens Review: ${data.path}`;
+        updateHeader(data);
+        setActiveSidebarPath(data.path);
+        revokeMermaidBlobUrls(docRoot);
+        docRoot.innerHTML = data.html;
+        if (pushState) {
+          window.history.pushState({ reviewPath: data.path }, '', targetUrl.toString());
+        }
+        enhanceDocument(docRoot, targetUrl.hash);
+      } catch (error) {
+        if (error && error.name === 'AbortError') return;
+        if (requestId !== navigationId) return;
+        throw error;
+      } finally {
+        if (activeNavigationController === controller) {
+          activeNavigationController = null;
+        }
       }
     }
 
@@ -479,12 +565,14 @@
         navigateToUrl(current, false).catch(() => {
           window.location.reload();
         });
+      } else {
+        renderEmptyState();
       }
     });
 
     window.addEventListener('hashchange', () => {
       if (docRoot) {
-        highlightSourceTarget(docRoot, window.location.hash);
+        scrollToFragment(docRoot, window.location.hash);
       }
     });
 
