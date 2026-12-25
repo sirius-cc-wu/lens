@@ -295,7 +295,7 @@ pub(crate) fn normalize_relative_link(current_document: &str, destination: &str)
     (!components.is_empty()).then(|| components.join("/"))
 }
 
-fn has_valid_percent_encoding(destination: &str) -> bool {
+pub(crate) fn has_valid_percent_encoding(destination: &str) -> bool {
     let bytes = destination.as_bytes();
     let mut index = 0;
     while index < bytes.len() {

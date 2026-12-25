@@ -30,7 +30,7 @@ impl InterceptedBlock {
     }
 }
 
-const LENS_OPTIONS: Options = Options::ENABLE_TABLES
+pub(crate) const LENS_OPTIONS: Options = Options::ENABLE_TABLES
     .union(Options::ENABLE_FOOTNOTES)
     .union(Options::ENABLE_STRIKETHROUGH)
     .union(Options::ENABLE_TASKLISTS)
@@ -46,6 +46,47 @@ pub fn render(
     known_documents: &BTreeSet<String>,
     source_links: &SourceLinkResolver,
 ) -> RenderedDocument {
+    let diagram_url_prefix = format!("/diagrams/{document_id}");
+    render_markdown_with_hooks(
+        markdown,
+        |diagram_id| diagram_id.to_string(),
+        &diagram_url_prefix,
+        |destination| {
+            resolve_link(
+                destination,
+                current_document,
+                current_document_path,
+                known_documents,
+                source_links,
+            )
+        },
+    )
+}
+
+pub(crate) fn render_review_markdown(
+    markdown: &str,
+    current_path: &str,
+    snapshot_id: u64,
+    diagram_url_prefix: &str,
+    diagram_key_for: impl Fn(usize) -> String,
+    is_authorized_link: impl Fn(&str) -> bool,
+) -> RenderedDocument {
+    render_markdown_with_hooks(
+        markdown,
+        diagram_key_for,
+        diagram_url_prefix,
+        |destination| {
+            resolve_review_link(destination, current_path, snapshot_id, &is_authorized_link)
+        },
+    )
+}
+
+fn render_markdown_with_hooks(
+    markdown: &str,
+    diagram_key_for: impl Fn(usize) -> String,
+    diagram_url_prefix: &str,
+    resolve_destination: impl Fn(&str) -> String,
+) -> RenderedDocument {
     let frontmatter = frontmatter(markdown);
     let parser = Parser::new_ext(frontmatter.body, LENS_OPTIONS);
     let mut events = Vec::new();
@@ -59,11 +100,13 @@ pub fn render(
                 Event::End(TagEnd::CodeBlock) => match intercepted_block.take().unwrap() {
                     InterceptedBlock::PlantUml(source) => {
                         let diagram_id = diagrams.len();
+                        let diagram_key = diagram_key_for(diagram_id);
+                        let url = join_diagram_url(diagram_url_prefix, &diagram_key);
                         diagrams.push(Diagram {
                             source: source.clone(),
                         });
                         events.push(Event::Html(
-                            diagram_placeholder(document_id, diagram_id, &source).into(),
+                            diagram_placeholder_with_url(&url, &source).into(),
                         ));
                     }
                     InterceptedBlock::Mermaid(source) => {
@@ -134,13 +177,7 @@ pub fn render(
                 let resolved_destination = if link_type == LinkType::Email {
                     dest_url.to_string()
                 } else {
-                    resolve_link(
-                        &dest_url,
-                        current_document,
-                        current_document_path,
-                        known_documents,
-                        source_links,
-                    )
+                    resolve_destination(&dest_url)
                 };
                 events.push(Event::Start(Tag::Link {
                     link_type,
@@ -352,10 +389,11 @@ fn frontmatter_error(problem: &str) -> String {
 }
 
 pub fn render_standalone_plantuml(document_id: usize, source: &str) -> RenderedDocument {
+    let url = format!("/diagrams/{document_id}/0");
     RenderedDocument {
         html: format!(
             r#"<p class="standalone-plantuml">Standalone PlantUML file.</p>{}"#,
-            diagram_placeholder(document_id, 0, source)
+            diagram_placeholder_with_url(&url, source)
         ),
         diagrams: vec![Diagram {
             source: source.to_owned(),
@@ -363,9 +401,28 @@ pub fn render_standalone_plantuml(document_id: usize, source: &str) -> RenderedD
     }
 }
 
-fn diagram_placeholder(document_id: usize, diagram_id: usize, source: &str) -> String {
+pub(crate) fn render_review_standalone_plantuml(
+    diagram_url_prefix: &str,
+    diagram_key: &str,
+    source: &str,
+) -> RenderedDocument {
+    let url = join_diagram_url(diagram_url_prefix, diagram_key);
+    RenderedDocument {
+        html: diagram_placeholder_with_url(&url, source),
+        diagrams: vec![Diagram {
+            source: source.to_owned(),
+        }],
+    }
+}
+
+fn join_diagram_url(prefix: &str, key: &str) -> String {
+    format!("{}/{key}", prefix.trim_end_matches('/'))
+}
+
+fn diagram_placeholder_with_url(url: &str, source: &str) -> String {
     format!(
-        r#"<figure class="diagram" data-diagram-container><img src="/diagrams/{document_id}/{diagram_id}" alt="Rendered PlantUML diagram" data-diagram><p class="diagram-error" hidden>PlantUML rendering failed. The source is shown below.</p><button type="button" data-diagram-retry hidden>Retry diagram rendering</button><details class="diagram-source"><summary>PlantUML source</summary><pre><code>{}</code></pre></details></figure>"#,
+        r#"<figure class="diagram" data-diagram-container><img src="{}" alt="Rendered PlantUML diagram" data-diagram><p class="diagram-error" hidden>PlantUML rendering failed. The source is shown below.</p><button type="button" data-diagram-retry hidden>Retry diagram rendering</button><details class="diagram-source"><summary>PlantUML source</summary><pre><code>{}</code></pre></details></figure>"#,
+        escape_html(url),
         escape_html(source),
     )
 }
@@ -417,6 +474,42 @@ fn resolve_link(
     }
 
     destination.to_owned()
+}
+
+fn resolve_review_link(
+    destination: &str,
+    current_path: &str,
+    snapshot_id: u64,
+    is_authorized_link: impl Fn(&str) -> bool,
+) -> String {
+    let (path, suffix) = split_link_suffix(destination);
+    if path.is_empty() {
+        return destination.to_owned();
+    }
+
+    let Some(candidate) = normalize_relative_link(current_path, path) else {
+        return destination.to_owned();
+    };
+    if !is_authorized_link(&candidate) {
+        return destination.to_owned();
+    }
+
+    let encoded = encode_route_path(&candidate);
+    if crate::target::document_kind(Path::new(&candidate)).is_some()
+        || is_valid_source_suffix(suffix)
+    {
+        return format!(
+            "/review/view/{encoded}{}",
+            with_snapshot_query(suffix, snapshot_id)
+        );
+    }
+
+    destination.to_owned()
+}
+
+fn with_snapshot_query(suffix: &str, snapshot_id: u64) -> String {
+    let fragment = suffix.find('#').map_or("", |pos| &suffix[pos..]);
+    format!("?snapshot_id={snapshot_id}{fragment}")
 }
 
 fn is_valid_source_suffix(suffix: &str) -> bool {
@@ -478,7 +571,10 @@ pub fn escape_html(value: &str) -> String {
 mod tests {
     use std::{collections::BTreeSet, fs, path::PathBuf};
 
-    use super::{render, render_standalone_plantuml, RenderedDocument};
+    use super::{
+        render, render_review_markdown, render_review_standalone_plantuml,
+        render_standalone_plantuml, RenderedDocument,
+    };
     use crate::source_link::SourceLinkResolver;
 
     fn render_test(
@@ -1848,6 +1944,156 @@ mod tests {
             .html
             .contains("<pre><code class=\"language-math\">foo\n</code></pre>"));
         assert!(!document.html.contains("data-math-block"));
+    }
+
+    #[test]
+    fn review_markdown_relative_links_then_rewrite_with_snapshot_id_before_fragment() {
+        let markdown = concat!(
+            "[Doc](other.md#sec-1) ",
+            "[Diagram](../diagrams/arch.puml#top) ",
+            "[Code](../src/lib.rs#L10-L20)"
+        );
+        let authorized = BTreeSet::from([
+            "docs/other.md".to_owned(),
+            "diagrams/arch.puml".to_owned(),
+            "src/lib.rs".to_owned(),
+        ]);
+
+        let document = render_review_markdown(
+            markdown,
+            "docs/spec.md",
+            7,
+            "/review/diagrams/7",
+            |idx| format!("key-{idx}"),
+            |path| authorized.contains(path),
+        );
+
+        assert!(document
+            .html
+            .contains(r#"href="/review/view/docs/other.md?snapshot_id=7#sec-1""#));
+        assert!(document
+            .html
+            .contains(r#"href="/review/view/diagrams/arch.puml?snapshot_id=7#top""#));
+        assert!(document
+            .html
+            .contains(r#"href="/review/view/src/lib.rs?snapshot_id=7#L10-L20""#));
+    }
+
+    #[test]
+    fn review_markdown_authored_query_parameters_then_strip_while_preserving_fragment() {
+        let markdown = concat!(
+            "[Token](other.md?token=fake#sec-1) ",
+            "[Format](other.md?format=json#sec-2) ",
+            "[Snapshot](other.md?snapshot_id=99&extra=1#sec-3) ",
+            "[Plain](other.md?snapshot_id=99)"
+        );
+
+        let document = render_review_markdown(
+            markdown,
+            "docs/spec.md",
+            3,
+            "/review/diagrams/3",
+            |idx| format!("key-{idx}"),
+            |path| path == "docs/other.md",
+        );
+
+        assert!(document
+            .html
+            .contains(r#"href="/review/view/docs/other.md?snapshot_id=3#sec-1""#));
+        assert!(document
+            .html
+            .contains(r#"href="/review/view/docs/other.md?snapshot_id=3#sec-2""#));
+        assert!(document
+            .html
+            .contains(r#"href="/review/view/docs/other.md?snapshot_id=3#sec-3""#));
+        assert!(document
+            .html
+            .contains(r#"href="/review/view/docs/other.md?snapshot_id=3""#));
+        assert!(!document.html.contains("token=fake"));
+        assert!(!document.html.contains("format=json"));
+        assert!(!document.html.contains("snapshot_id=99"));
+        assert!(!document.html.contains("extra=1"));
+    }
+
+    #[test]
+    fn review_markdown_authorized_dotfile_link_then_rewrites_to_review_view() {
+        let markdown = "[Workflow](../.github/workflows/ci.yml#L12)";
+
+        let document = render_review_markdown(
+            markdown,
+            "docs/spec.md",
+            4,
+            "/review/diagrams/4",
+            |idx| format!("key-{idx}"),
+            |path| path == ".github/workflows/ci.yml",
+        );
+
+        assert!(document
+            .html
+            .contains(r#"href="/review/view/.github/workflows/ci.yml?snapshot_id=4#L12""#));
+    }
+
+    #[test]
+    fn review_markdown_unauthorized_external_and_invalid_source_links_then_stay_unrewritten() {
+        let markdown = concat!(
+            "[Secret](../secret.rs) ",
+            "[External](https://example.com/docs/a.md) ",
+            "[BadLine](../src/lib.rs#Lx) ",
+            "[Reversed](../src/lib.rs#L60-L42) ",
+            "[Zero](../src/lib.rs#L0)"
+        );
+
+        let document = render_review_markdown(
+            markdown,
+            "docs/spec.md",
+            5,
+            "/review/diagrams/5",
+            |idx| format!("key-{idx}"),
+            |path| path == "src/lib.rs",
+        );
+
+        assert!(document.html.contains(r#"href="../secret.rs""#));
+        assert!(document
+            .html
+            .contains(r#"href="https://example.com/docs/a.md""#));
+        assert!(document.html.contains(r#"href="../src/lib.rs#Lx""#));
+        assert!(document.html.contains(r#"href="../src/lib.rs#L60-L42""#));
+        assert!(document.html.contains(r#"href="../src/lib.rs#L0""#));
+        assert!(!document.html.contains("/review/view/"));
+    }
+
+    #[test]
+    fn review_markdown_plantuml_block_then_uses_configured_prefix_and_diagram_key() {
+        let markdown = concat!(
+            "```plantuml\n@startuml\nA -> B\n@enduml\n```\n\n",
+            "```plantuml\n@startuml\nB -> C\n@enduml\n```"
+        );
+
+        let document = render_review_markdown(
+            markdown,
+            "docs/spec.md",
+            9,
+            "/review/diagrams/9/",
+            |idx| format!("hash-{idx}"),
+            |_| false,
+        );
+
+        assert_eq!(document.diagrams.len(), 2);
+        assert!(document.html.contains(r#"src="/review/diagrams/9/hash-0""#));
+        assert!(document.html.contains(r#"src="/review/diagrams/9/hash-1""#));
+    }
+
+    #[test]
+    fn review_standalone_plantuml_then_uses_configured_prefix_and_diagram_key() {
+        let source = "@startuml\nAlice -> Bob\n@enduml";
+
+        let document = render_review_standalone_plantuml("/review/diagrams/12/", "abc123", source);
+
+        assert_eq!(document.diagrams.len(), 1);
+        assert_eq!(document.diagrams[0].source, source);
+        assert!(document
+            .html
+            .contains(r#"src="/review/diagrams/12/abc123""#));
     }
 
     fn temporary_source_link_root(name: &str) -> PathBuf {

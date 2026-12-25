@@ -9,10 +9,8 @@ use crate::source_link::{read_bounded_bytes_from_file, BoundedRead};
 
 use super::types::WorktreeRoot;
 
-#[allow(dead_code)] // Scaffolding: consumed in Slice 2 (PR #26)
 pub(crate) const MAX_REVIEW_FILE_BYTES: u64 = 2_097_152;
 
-#[allow(dead_code)] // Scaffolding: consumed in Slice 2 (PR #26)
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum ContainedFileResolution {
     Text {
@@ -69,7 +67,6 @@ fn is_authorized_member(
         || (visible_untracked_paths.contains(relative_path) && !has_hidden_segment(relative_path))
 }
 
-#[allow(dead_code)] // Scaffolding: consumed in Slice 2 (PR #26)
 pub(crate) fn is_path_allowed(
     relative_path: &str,
     tracked_paths: &HashSet<String>,
@@ -102,7 +99,6 @@ pub(crate) fn is_visible_untracked_regular_file(root: &WorktreeRoot, relative_pa
             .is_some()
 }
 
-#[allow(dead_code)] // Scaffolding: consumed in Slice 2 (PR #26)
 pub(crate) fn open_and_read_contained(
     root: &WorktreeRoot,
     relative_path: &str,
