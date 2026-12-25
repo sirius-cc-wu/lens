@@ -64,6 +64,13 @@ impl GitPort for GitCliAdapter {
             explicit_base,
         ))
     }
+
+    fn current_branch<'a>(
+        &'a self,
+        worktree: &'a Path,
+    ) -> Pin<Box<dyn Future<Output = Result<BranchKey, GitError>> + Send + 'a>> {
+        Box::pin(resolve_branch_key(worktree))
+    }
 }
 
 async fn inspect_worktree_impl(

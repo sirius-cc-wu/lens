@@ -10,7 +10,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use tokio::{
-    sync::{oneshot, watch},
+    sync::{oneshot, watch as tokio_watch},
     task::JoinHandle,
 };
 
@@ -18,8 +18,11 @@ pub(crate) mod containment;
 pub(crate) mod git;
 mod page;
 pub(crate) mod routes;
+pub(crate) mod sections;
+pub(crate) mod snapshot;
 pub(crate) mod store;
 pub(crate) mod types;
+pub(crate) mod watch;
 
 use git::{GitCliAdapter, GitError};
 use routes::ReviewAppState;
@@ -27,6 +30,23 @@ use store::{resolve_state_dir, AtomicJsonReviewStore, StoreError};
 use types::{BranchKey, ChangedFile, CommitSha, ReviewRecord, SnapshotId, WorktreeRoot};
 
 pub(crate) const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_millis(1000);
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct WatchConfig {
+    pub(crate) poll_interval: Duration,
+    pub(crate) coalesce_window: Duration,
+    pub(crate) max_coalesce_delay: Duration,
+}
+
+impl Default for WatchConfig {
+    fn default() -> Self {
+        Self {
+            poll_interval: watch::POLL_INTERVAL,
+            coalesce_window: watch::COALESCE_WINDOW,
+            max_coalesce_delay: watch::MAX_COALESCE_DELAY,
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub(crate) struct WorktreeSnapshot {
@@ -47,6 +67,11 @@ pub(crate) trait GitPort: Send + Sync {
         target: Option<&'a Path>,
         explicit_base: Option<&'a str>,
     ) -> Pin<Box<dyn Future<Output = Result<WorktreeSnapshot, GitError>> + Send + 'a>>;
+
+    fn current_branch<'a>(
+        &'a self,
+        worktree: &'a Path,
+    ) -> Pin<Box<dyn Future<Output = Result<BranchKey, GitError>> + Send + 'a>>;
 }
 
 pub(crate) trait ReviewStorePort: Send + Sync {
@@ -56,7 +81,6 @@ pub(crate) trait ReviewStorePort: Send + Sync {
         branch: &'a BranchKey,
     ) -> Pin<Box<dyn Future<Output = Result<ReviewRecord, StoreError>> + Send + 'a>>;
 
-    #[allow(dead_code)] // Scaffolding: consumed in Slice 3 (PR #26)
     fn save<'a>(
         &'a self,
         worktree: &'a WorktreeRoot,
@@ -64,12 +88,12 @@ pub(crate) trait ReviewStorePort: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>>;
 }
 
-#[allow(dead_code)] // Scaffolding: consumed in Slice 3 (PR #26)
+#[allow(dead_code)] // Scaffolding: consumed in Slice 4
 pub(crate) trait ClockPort: Send + Sync {
     fn now_rfc3339(&self) -> String;
 }
 
-#[allow(dead_code)] // Scaffolding: consumed in Slice 3 (PR #26)
+#[allow(dead_code)] // Scaffolding: consumed in Slice 4
 pub(crate) struct SystemClock;
 
 impl ClockPort for SystemClock {
@@ -81,7 +105,7 @@ impl ClockPort for SystemClock {
     }
 }
 
-#[allow(dead_code)] // Scaffolding: consumed in Slice 3 (PR #26)
+#[allow(dead_code)] // Scaffolding: consumed in Slice 4
 pub(crate) fn format_rfc3339_utc(unix_seconds: u64) -> String {
     let days = (unix_seconds / 86_400) as i64;
     let seconds_of_day = unix_seconds % 86_400;
@@ -92,7 +116,7 @@ pub(crate) fn format_rfc3339_utc(unix_seconds: u64) -> String {
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
 }
 
-#[allow(dead_code)] // Scaffolding: consumed in Slice 3 (PR #26)
+#[allow(dead_code)] // Scaffolding: consumed in Slice 4
 fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
@@ -120,8 +144,9 @@ pub(crate) struct ReviewLaunchRequest {
 pub(crate) struct ReviewSession {
     view_url: String,
     server_task: JoinHandle<Result<()>>,
+    watcher_task: JoinHandle<()>,
     shutdown_sender: Option<oneshot::Sender<()>>,
-    shutdown_watch: watch::Sender<bool>,
+    shutdown_watch: tokio_watch::Sender<bool>,
 }
 
 impl ReviewSession {
@@ -134,6 +159,7 @@ impl ReviewSession {
         if let Some(shutdown_sender) = self.shutdown_sender.take() {
             let _ = shutdown_sender.send(());
         }
+        self.watcher_task.abort();
         let _ = tokio::time::timeout(SHUTDOWN_DRAIN_TIMEOUT, &mut self.server_task).await;
     }
 }
@@ -141,19 +167,20 @@ impl ReviewSession {
 impl Drop for ReviewSession {
     fn drop(&mut self) {
         self.shutdown_watch.send_replace(true);
+        self.watcher_task.abort();
         self.server_task.abort();
     }
 }
 
 pub(crate) async fn start_review_session(request: ReviewLaunchRequest) -> Result<ReviewSession> {
-    let git = GitCliAdapter;
+    let git = Arc::new(GitCliAdapter);
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let invocation_directory = request.invocation_directory.clone();
     let state_dir_override = request.state_dir_override.clone();
     let xdg_state_home = request.xdg_state_home.clone();
     start_review_session_with(
         request,
-        &git,
+        git,
         move |worktree, git_common_dir| {
             let invocation_directory = invocation_directory.clone();
             let state_dir_override = state_dir_override.clone();
@@ -172,42 +199,72 @@ pub(crate) async fn start_review_session(request: ReviewLaunchRequest) -> Result
             }
         },
         SystemClock,
+        WatchConfig::default(),
     )
     .await
 }
 
 pub(crate) async fn start_review_session_with<G, S, F, Fut, C>(
     request: ReviewLaunchRequest,
-    git: &G,
+    git: Arc<G>,
     build_store: F,
     _clock: C,
+    watch_config: WatchConfig,
 ) -> Result<ReviewSession>
 where
-    G: GitPort,
-    S: ReviewStorePort,
+    G: GitPort + 'static,
+    S: ReviewStorePort + 'static,
     F: FnOnce(&WorktreeRoot, &Path) -> Fut,
     Fut: Future<Output = Result<S, StoreError>>,
     C: ClockPort,
 {
-    let snapshot = git
+    let worktree_snapshot = git
         .inspect_worktree(
             &request.invocation_directory,
             request.path.as_deref(),
             request.base.as_deref(),
         )
         .await?;
-    let store = build_store(&snapshot.worktree, &snapshot.git_common_dir).await?;
-    let _ = store.load(&snapshot.worktree, &snapshot.branch).await?;
+    let store: Arc<dyn ReviewStorePort> = Arc::new(
+        build_store(
+            &worktree_snapshot.worktree,
+            &worktree_snapshot.git_common_dir,
+        )
+        .await?,
+    );
+    let mut record = store
+        .load(&worktree_snapshot.worktree, &worktree_snapshot.branch)
+        .await?;
+    let initial_snapshot = tokio::task::spawn_blocking(move || {
+        snapshot::build_review_snapshot(SnapshotId::new(1), worktree_snapshot)
+    })
+    .await
+    .context("Failed to build initial review snapshot")?;
+    if watch::sync_section_orders(&mut record, &initial_snapshot) {
+        let _ = store.save(&initial_snapshot.worktree, &record).await;
+    }
+
     let session_token = crate::viewer::generate_session_token()?;
     let client = crate::viewer::renderer_client()?;
+    let (shutdown_watch, shutdown_watch_rx) = tokio_watch::channel(false);
+    let git_port: Arc<dyn GitPort> = git;
     let state = Arc::new(ReviewAppState::new(
-        snapshot,
-        SnapshotId::new(1),
+        git_port,
+        store,
+        request.base,
+        initial_snapshot,
+        record,
         session_token.clone(),
         client,
         request.plantuml_server,
+        shutdown_watch_rx.clone(),
     ));
-    let (shutdown_watch, _shutdown_watch_rx) = watch::channel(false);
+    let watcher_task = tokio::spawn(watch::run_watcher(
+        state.clone(),
+        watch_config,
+        shutdown_watch_rx,
+    ));
+
     let listener = TcpListener::bind("127.0.0.1:0")
         .context("Could not start the loopback review workbench")?;
     let address = listener
@@ -229,6 +286,7 @@ where
     Ok(ReviewSession {
         view_url: format!("http://{address}/?token={session_token}"),
         server_task,
+        watcher_task,
         shutdown_sender: Some(shutdown_sender),
         shutdown_watch,
     })
@@ -242,18 +300,21 @@ mod tests {
         future::Future,
         path::{Path, PathBuf},
         pin::Pin,
+        sync::Arc,
+        time::Duration,
     };
 
+    use futures_util::StreamExt;
     use reqwest::StatusCode;
 
     use super::{
-        format_rfc3339_utc,
         routes::constant_time_eq,
         start_review_session_with,
         types::{BranchKey, ChangedFile, CommitSha, FileStatus, ReviewRecord, WorktreeRoot},
-        ClockPort, GitPort, ReviewLaunchRequest, ReviewStorePort, WorktreeSnapshot,
+        ClockPort, GitPort, ReviewLaunchRequest, ReviewStorePort, WatchConfig, WorktreeSnapshot,
+        SHUTDOWN_DRAIN_TIMEOUT,
     };
-    use crate::review::{git::GitError, store::StoreError};
+    use crate::review::{format_rfc3339_utc, git::GitError, store::StoreError};
 
     struct FakeGit {
         snapshot: WorktreeSnapshot,
@@ -268,6 +329,14 @@ mod tests {
         ) -> Pin<Box<dyn Future<Output = Result<WorktreeSnapshot, GitError>> + Send + 'a>> {
             let snapshot = self.snapshot.clone();
             Box::pin(async move { Ok(snapshot) })
+        }
+
+        fn current_branch<'a>(
+            &'a self,
+            _worktree: &'a Path,
+        ) -> Pin<Box<dyn Future<Output = Result<BranchKey, GitError>> + Send + 'a>> {
+            let branch = self.snapshot.branch.clone();
+            Box::pin(async move { Ok(branch) })
         }
     }
 
@@ -360,9 +429,10 @@ mod tests {
                 state_dir_override: None,
                 xdg_state_home: None,
             },
-            &FakeGit { snapshot },
+            Arc::new(FakeGit { snapshot }),
             |_, _| async { Ok(FakeStore) },
             FixedClock,
+            WatchConfig::default(),
         )
         .await
         .expect("review session should start");
@@ -458,6 +528,71 @@ mod tests {
         let watch_rx = session.shutdown_watch.subscribe();
         session.stop().await;
         assert!(*watch_rx.borrow());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn stopping_review_session_then_closes_open_sse_stream_within_drain_timeout() {
+        let dir = std::env::temp_dir().join(format!("lens-review-sse-stop-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("temp dir should be creatable");
+        let worktree = WorktreeRoot::new(dir.clone()).expect("temp dir should resolve");
+        let snapshot = WorktreeSnapshot {
+            worktree: worktree.clone(),
+            git_common_dir: PathBuf::from("/tmp/fake-git-common"),
+            branch: BranchKey::named("refs/heads/main").expect("branch ref should be valid"),
+            base: "origin/main".to_owned(),
+            head_sha: CommitSha::new("a".repeat(40)).expect("sha should be valid"),
+            tracked_paths: HashSet::new(),
+            visible_untracked_paths: HashSet::new(),
+            changed_files: Vec::new(),
+        };
+        let session = start_review_session_with(
+            ReviewLaunchRequest {
+                invocation_directory: worktree.as_path().to_path_buf(),
+                path: None,
+                base: None,
+                plantuml_server: "http://127.0.0.1:8080".to_owned(),
+                state_dir_override: None,
+                xdg_state_home: None,
+            },
+            Arc::new(FakeGit { snapshot }),
+            |_, _| async { Ok(FakeStore) },
+            FixedClock,
+            WatchConfig {
+                poll_interval: Duration::from_secs(60),
+                coalesce_window: Duration::from_millis(20),
+                max_coalesce_delay: Duration::from_millis(100),
+            },
+        )
+        .await
+        .expect("review session should start");
+
+        let (origin, query) = session
+            .view_url()
+            .split_once("/?")
+            .expect("url should include query token");
+        let token = query
+            .strip_prefix("token=")
+            .expect("query should carry token");
+
+        let client = reqwest::Client::new();
+        let sse_res = client
+            .get(format!("{origin}/review/events?token={token}"))
+            .send()
+            .await
+            .expect("sse request should succeed");
+        assert_eq!(sse_res.status(), StatusCode::OK);
+        let mut stream = sse_res.bytes_stream();
+
+        let started = std::time::Instant::now();
+        session.stop().await;
+        assert!(started.elapsed() <= SHUTDOWN_DRAIN_TIMEOUT);
+
+        let next = tokio::time::timeout(SHUTDOWN_DRAIN_TIMEOUT, stream.next())
+            .await
+            .expect("sse stream should close within drain timeout");
+        assert!(next.is_none());
         let _ = fs::remove_dir_all(dir);
     }
 }

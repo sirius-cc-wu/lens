@@ -6,9 +6,12 @@ use axum::{
 };
 use sha2::{Digest, Sha256};
 
-use super::routes::ReviewAppState;
+use super::sections::EvaluatedSection;
 use crate::{
-    markdown::{escape_html, render_review_markdown, render_review_standalone_plantuml},
+    markdown::{
+        escape_html, render_review_markdown_with_sections, render_review_standalone_plantuml,
+        Diagram, SectionWrapper,
+    },
     target::{document_kind, DocumentKind},
     viewer::{
         format_byte_size, format_oversized_notice_message, inject_capability,
@@ -31,6 +34,17 @@ pub(super) struct PreloadedView<'a> {
     pub(super) rendered: &'a RenderedFileView,
 }
 
+pub(super) struct ShellContext<'a> {
+    pub(super) session_token: &'a str,
+    pub(super) base: &'a str,
+    pub(super) branch: &'a str,
+    pub(super) head_sha: &'a str,
+    pub(super) short_head: &'a str,
+    pub(super) snapshot_id: u64,
+    pub(super) branch_frozen: bool,
+    pub(super) pending_branch: Option<&'a str>,
+}
+
 pub(super) fn diagram_key(path: &str, index: usize) -> String {
     let mut hasher = Sha256::new();
     hasher.update(path.as_bytes());
@@ -39,62 +53,99 @@ pub(super) fn diagram_key(path: &str, index: usize) -> String {
     format!("{:x}", hasher.finalize())[..16].to_owned()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_text_view(
-    state: &ReviewAppState,
+    session_token: &str,
+    snapshot_id: u64,
     path: &str,
     content: &str,
     byte_size: u64,
     revision: String,
-) -> RenderedFileView {
-    let diagram_prefix = format!("/review/diagrams/{}", state.snapshot_id.get());
+    evaluated_sections: &[EvaluatedSection],
+    is_authorized_link: impl Fn(&str) -> bool,
+) -> (RenderedFileView, Vec<(String, Diagram)>) {
+    let diagram_prefix = format!("/review/diagrams/{snapshot_id}");
     let line_count = content.lines().count();
     match document_kind(Path::new(path)) {
         Some(DocumentKind::Markdown) => {
-            let rendered = render_review_markdown(
+            let (preamble_eval, heading_evals) = match evaluated_sections.first() {
+                Some(first) if first.level == 0 => (Some(first), &evaluated_sections[1..]),
+                _ => (None, evaluated_sections),
+            };
+            let preamble = preamble_eval.map(|sec| SectionWrapper {
+                key_id: &sec.key_id,
+                state: sec.status.as_str(),
+                level: sec.level,
+            });
+            let headings: Vec<SectionWrapper<'_>> = heading_evals
+                .iter()
+                .map(|sec| SectionWrapper {
+                    key_id: &sec.key_id,
+                    state: sec.status.as_str(),
+                    level: sec.level,
+                })
+                .collect();
+            let rendered = render_review_markdown_with_sections(
                 content,
                 path,
-                state.snapshot_id.get(),
+                snapshot_id,
                 &diagram_prefix,
                 |idx| diagram_key(path, idx),
-                |candidate| state.is_authorized_link(candidate),
+                is_authorized_link,
+                preamble,
+                &headings,
             );
-            for (idx, diagram) in rendered.diagrams.into_iter().enumerate() {
-                state.store_diagram(diagram_key(path, idx), diagram);
-            }
-            RenderedFileView {
-                kind: "markdown",
-                line_count: Some(line_count),
-                byte_size: Some(byte_size),
-                revision: Some(revision),
-                html: inject_capability(&rendered.html, &state.session_token),
-            }
+            let diagrams: Vec<(String, Diagram)> = rendered
+                .diagrams
+                .into_iter()
+                .enumerate()
+                .map(|(idx, diagram)| (diagram_key(path, idx), diagram))
+                .collect();
+            (
+                RenderedFileView {
+                    kind: "markdown",
+                    line_count: Some(line_count),
+                    byte_size: Some(byte_size),
+                    revision: Some(revision),
+                    html: inject_capability(&rendered.html, session_token),
+                },
+                diagrams,
+            )
         }
         Some(DocumentKind::PlantUml) => {
             let key = diagram_key(path, 0);
             let rendered = render_review_standalone_plantuml(&diagram_prefix, &key, content);
-            if let Some(diagram) = rendered.diagrams.into_iter().next() {
-                state.store_diagram(key, diagram);
-            }
-            let visual_html = inject_capability(&rendered.html, &state.session_token);
+            let diagrams: Vec<(String, Diagram)> = rendered
+                .diagrams
+                .into_iter()
+                .map(|diagram| (key.clone(), diagram))
+                .collect();
+            let visual_html = inject_capability(&rendered.html, session_token);
             let source_html = render_source_table(content);
             let html = format!(
                 r#"<div class="puml-view" data-puml-view><div class="puml-toggle" role="tablist" aria-label="PlantUML view mode"><button type="button" class="puml-tab is-active" data-puml-tab="visual" role="tab" aria-selected="true">Diagram</button><button type="button" class="puml-tab" data-puml-tab="source" role="tab" aria-selected="false">Source</button></div><div class="puml-panel" data-puml-panel="visual">{visual_html}</div><div class="puml-panel" data-puml-panel="source" hidden>{source_html}</div></div>"#
             );
+            (
+                RenderedFileView {
+                    kind: "plantuml",
+                    line_count: Some(line_count),
+                    byte_size: Some(byte_size),
+                    revision: Some(revision),
+                    html,
+                },
+                diagrams,
+            )
+        }
+        None => (
             RenderedFileView {
-                kind: "plantuml",
+                kind: "source",
                 line_count: Some(line_count),
                 byte_size: Some(byte_size),
                 revision: Some(revision),
-                html,
-            }
-        }
-        None => RenderedFileView {
-            kind: "source",
-            line_count: Some(line_count),
-            byte_size: Some(byte_size),
-            revision: Some(revision),
-            html: render_source_table(content),
-        },
+                html: render_source_table(content),
+            },
+            Vec::new(),
+        ),
     }
 }
 
@@ -130,7 +181,7 @@ pub(super) fn binary_notice_view(revision: String) -> RenderedFileView {
     )
 }
 
-pub(super) fn render_notice_view(
+fn render_notice_view(
     kind: &'static str,
     heading: &str,
     message: &str,
@@ -159,15 +210,24 @@ fn render_source_table(content: &str) -> String {
 }
 
 pub(super) fn render_workbench_shell(
-    state: &ReviewAppState,
+    context: &ShellContext<'_>,
     preloaded: Option<PreloadedView<'_>>,
 ) -> String {
-    let token = &state.session_token;
-    let escaped_base = escape_html(&state.base);
-    let escaped_branch = escape_html(&state.branch.to_string());
-    let escaped_head = escape_html(state.head_sha.as_str());
-    let escaped_short_head = escape_html(state.head_sha.short());
-    let snapshot_id = state.snapshot_id.get();
+    let token = context.session_token;
+    let escaped_base = escape_html(context.base);
+    let escaped_branch = escape_html(context.branch);
+    let escaped_head = escape_html(context.head_sha);
+    let escaped_short_head = escape_html(context.short_head);
+    let snapshot_id = context.snapshot_id;
+    let frozen_attr = if context.branch_frozen {
+        "true"
+    } else {
+        "false"
+    };
+    let pending_branch_attr = context
+        .pending_branch
+        .map(|branch| format!(r#" data-pending-branch="{}""#, escape_html(branch)))
+        .unwrap_or_default();
 
     let (title, active_attrs, header_html, body_html) = match preloaded {
         Some(view) => {
@@ -190,8 +250,13 @@ pub(super) fn render_workbench_shell(
                 r#" data-active-path="{escaped_path}" data-active-kind="{}"{revision_attr}"#,
                 view.rendered.kind
             );
+            let mark_file_btn = if view.rendered.kind == "markdown" {
+                r#"<button type="button" class="review-mark-file-btn" data-mark-file-reviewed>Mark File Reviewed</button>"#
+            } else {
+                ""
+            };
             let header = format!(
-                r#"<div class="review-file-heading"><h1 id="review-file-title">{escaped_path}</h1>{status_html}</div><div id="review-file-meta-wrap">{meta_html}</div>"#
+                r#"<div class="review-file-heading"><h1 id="review-file-title">{escaped_path}</h1>{status_html}</div><div class="review-file-actions" id="review-file-meta-wrap">{meta_html}{mark_file_btn}</div>"#
             );
             (
                 format!("Lens Review: {escaped_path}"),
@@ -203,7 +268,7 @@ pub(super) fn render_workbench_shell(
         None => (
             format!("Lens Review: {escaped_base}"),
             String::new(),
-            r#"<div class="review-file-heading"><h1 id="review-file-title">Select a file to review</h1></div><div id="review-file-meta-wrap"></div>"#.to_owned(),
+            r#"<div class="review-file-heading"><h1 id="review-file-title">Select a file to review</h1></div><div class="review-file-actions" id="review-file-meta-wrap"></div>"#.to_owned(),
             format!(
                 r#"<div class="review-empty">Select a changed file from the sidebar to inspect it relative to <code>{escaped_base}</code>.</div>"#
             ),
@@ -222,7 +287,7 @@ pub(super) fn render_workbench_shell(
   <link rel="stylesheet" href="/review.css?token={token}">
 </head>
 <body>
-  <div class="review-shell" data-session-token="{token}" data-snapshot-id="{snapshot_id}" data-base="{escaped_base}" data-branch="{escaped_branch}" data-head-sha="{escaped_head}"{active_attrs}>
+  <div class="review-shell" data-session-token="{token}" data-snapshot-id="{snapshot_id}" data-base="{escaped_base}" data-branch="{escaped_branch}" data-head-sha="{escaped_head}" data-branch-frozen="{frozen_attr}"{pending_branch_attr}{active_attrs}>
     <aside class="review-sidebar" aria-label="Changed files">
       <header class="review-sidebar-header">
         <p class="eyebrow">Lens Review</p>
@@ -235,6 +300,7 @@ pub(super) fn render_workbench_shell(
       <nav id="review-sidebar-list" class="review-sidebar-list" aria-label="Changed files list"></nav>
     </aside>
     <main class="review-main">
+      <div id="review-banners" class="review-banners"></div>
       <header class="review-file-header" id="review-file-header">{header_html}</header>
       <article id="review-document" class="review-document">{body_html}</article>
     </main>
@@ -264,7 +330,7 @@ fn render_status_badge(status: Option<&'static str>, old_path: Option<&str>) -> 
     )
 }
 
-pub(super) fn not_found_html(state: &ReviewAppState) -> Response {
+pub(super) fn not_found_html(context: &ShellContext<'_>) -> Response {
     let rendered = render_notice_view(
         "not_found",
         "File unavailable",
@@ -274,7 +340,7 @@ pub(super) fn not_found_html(state: &ReviewAppState) -> Response {
     (
         StatusCode::NOT_FOUND,
         Html(render_workbench_shell(
-            state,
+            context,
             Some(PreloadedView {
                 path: "Unavailable",
                 status: None,
@@ -286,12 +352,12 @@ pub(super) fn not_found_html(state: &ReviewAppState) -> Response {
         .into_response()
 }
 
-pub(super) fn conflict_html(state: &ReviewAppState, message: &str) -> Response {
+pub(super) fn conflict_html(context: &ShellContext<'_>, message: &str) -> Response {
     let rendered = render_notice_view("snapshot_mismatch", "Snapshot mismatch", message, None);
     (
         StatusCode::CONFLICT,
         Html(render_workbench_shell(
-            state,
+            context,
             Some(PreloadedView {
                 path: "Snapshot mismatch",
                 status: None,
