@@ -1,11 +1,13 @@
 use std::path::PathBuf;
 
-use clap::{Parser, Subcommand};
+use clap::{
+    error::ErrorKind, parser::ValueSource, CommandFactory, FromArgMatches, Parser, Subcommand,
+};
 
 #[derive(Debug, Parser)]
 #[command(
     about = "Open a Markdown file with PlantUML diagrams in a browser",
-    after_help = "Examples:\n  lens\n  lens docs\n  lens stop\n  lens --scope target .hidden/docs    Limit discovery to a visible directory below a hidden parent"
+    after_help = "Examples:\n  lens\n  lens docs\n  lens review\n  lens stop\n  lens --scope target .hidden/docs    Limit discovery to a visible directory below a hidden parent"
 )]
 struct Arguments {
     #[arg(value_name = "TARGET")]
@@ -23,17 +25,59 @@ struct Arguments {
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]
 enum Command {
+    /// Open a live review workbench for a Git worktree
+    Review {
+        #[arg(value_name = "PATH")]
+        path: Option<PathBuf>,
+
+        #[arg(long, value_name = "REF")]
+        base: Option<String>,
+    },
     /// Stop the background Lens service for the current user
     Stop,
 }
 
+fn try_parse_arguments<I, T>(args: I) -> Result<Arguments, clap::Error>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<std::ffi::OsString> + Clone,
+{
+    let matches = Arguments::command().try_get_matches_from(args)?;
+    let scope_explicit = matches.value_source("scope") == Some(ValueSource::CommandLine);
+    let arguments = Arguments::from_arg_matches(&matches)?;
+    if arguments.command.is_some() {
+        if scope_explicit {
+            return Err(Arguments::command().error(
+                ErrorKind::ArgumentConflict,
+                "the argument '--scope <SCOPE>' cannot be used with a subcommand",
+            ));
+        }
+        if arguments.target.is_some() {
+            return Err(Arguments::command().error(
+                ErrorKind::ArgumentConflict,
+                "a target path cannot be used with a subcommand",
+            ));
+        }
+        if arguments.background_service {
+            return Err(Arguments::command().error(
+                ErrorKind::ArgumentConflict,
+                "the argument '--lens-background-service' cannot be used with a subcommand",
+            ));
+        }
+    }
+    Ok(arguments)
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let arguments = Arguments::parse();
+    let arguments = try_parse_arguments(std::env::args_os()).unwrap_or_else(|error| error.exit());
     if arguments.background_service {
         lens::run_background_service().await
-    } else if let Some(Command::Stop) = arguments.command {
-        lens::stop().await
+    } else if let Some(command) = arguments.command {
+        match command {
+            Command::Review { path, base } => lens::review(path, base).await,
+            Command::Stop => lens::stop().await,
+        }
     } else {
         lens::open(arguments.target, arguments.scope).await
     }
@@ -43,45 +87,90 @@ async fn main() -> anyhow::Result<()> {
 mod tests {
     use std::path::PathBuf;
 
-    use clap::Parser;
-
-    use super::{Arguments, Command};
+    use super::{try_parse_arguments, Command};
 
     #[test]
     fn stop_argument_then_parses_as_stop_command() {
-        // Arrange
-        let args = ["lens", "stop"];
+        let parsed = try_parse_arguments(["lens", "stop"]).expect("arguments should parse");
 
-        // Act
-        let parsed = Arguments::try_parse_from(args).expect("arguments should parse");
-
-        // Assert
         assert_eq!(parsed.command, Some(Command::Stop));
         assert_eq!(parsed.target, None);
     }
 
     #[test]
+    fn review_argument_without_options_then_parses_review_command() {
+        let parsed = try_parse_arguments(["lens", "review"]).expect("arguments should parse");
+
+        assert_eq!(
+            parsed.command,
+            Some(Command::Review {
+                path: None,
+                base: None,
+            })
+        );
+        assert_eq!(parsed.target, None);
+    }
+
+    #[test]
+    fn review_argument_with_path_and_base_then_parses_review_command() {
+        let parsed = try_parse_arguments(["lens", "review", "docs/spec", "--base", "main"])
+            .expect("arguments should parse");
+
+        assert_eq!(
+            parsed.command,
+            Some(Command::Review {
+                path: Some(PathBuf::from("docs/spec")),
+                base: Some("main".to_owned()),
+            })
+        );
+    }
+
+    #[test]
+    fn dot_slash_review_argument_then_parses_as_literal_target() {
+        let parsed = try_parse_arguments(["lens", "./review"]).expect("arguments should parse");
+
+        assert_eq!(parsed.target, Some(PathBuf::from("./review")));
+        assert_eq!(parsed.command, None);
+    }
+
+    #[test]
+    fn scope_flag_with_dot_slash_review_then_parses_as_literal_target() {
+        let parsed = try_parse_arguments(["lens", "--scope", "target", "./review"])
+            .expect("arguments should parse");
+
+        assert_eq!(parsed.target, Some(PathBuf::from("./review")));
+        assert_eq!(parsed.scope, lens::TargetScope::Target);
+        assert_eq!(parsed.command, None);
+    }
+
+    #[test]
+    fn scope_flag_with_review_subcommand_then_rejects_invalid_combination() {
+        let error = try_parse_arguments(["lens", "--scope", "target", "review"])
+            .expect_err("scope flag with review subcommand should fail");
+
+        assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
+    }
+
+    #[test]
+    fn scope_flag_with_stop_subcommand_then_rejects_invalid_combination() {
+        let error = try_parse_arguments(["lens", "--scope", "target", "stop"])
+            .expect_err("scope flag with stop subcommand should fail");
+
+        assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
+    }
+
+    #[test]
     fn target_argument_then_parses_as_target_without_command() {
-        // Arrange
-        let args = ["lens", "docs/spec.md"];
+        let parsed = try_parse_arguments(["lens", "docs/spec.md"]).expect("arguments should parse");
 
-        // Act
-        let parsed = Arguments::try_parse_from(args).expect("arguments should parse");
-
-        // Assert
         assert_eq!(parsed.target, Some(PathBuf::from("docs/spec.md")));
         assert_eq!(parsed.command, None);
     }
 
     #[test]
     fn empty_arguments_then_target_and_command_are_none() {
-        // Arrange
-        let args = ["lens"];
+        let parsed = try_parse_arguments(["lens"]).expect("arguments should parse");
 
-        // Act
-        let parsed = Arguments::try_parse_from(args).expect("arguments should parse");
-
-        // Assert
         assert_eq!(parsed.target, None);
         assert_eq!(parsed.command, None);
     }

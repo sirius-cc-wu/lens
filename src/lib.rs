@@ -3,6 +3,7 @@ compile_error!("lens supports Unix platforms (Linux and macOS) only");
 
 mod markdown;
 mod plantuml;
+mod review;
 mod service;
 mod source_link;
 mod target;
@@ -20,6 +21,16 @@ pub async fn open(target: Option<std::path::PathBuf>, scope: TargetScope) -> any
     let invocation = service::client::OpenInvocation::capture(target, scope)?;
     let service::client::ClientOutcome::Ready { view_url } =
         service::client::request_target_view(invocation).await?;
+    println!("{view_url}");
+    Ok(())
+}
+
+#[doc(hidden)]
+/// Internal CLI entry point for opening a review workbench through the reusable background service.
+pub async fn review(path: Option<std::path::PathBuf>, base: Option<String>) -> anyhow::Result<()> {
+    let invocation = service::client::ReviewInvocation::capture(path, base)?;
+    let service::client::ClientOutcome::Ready { view_url } =
+        service::client::request_review_workbench(invocation).await?;
     println!("{view_url}");
     Ok(())
 }

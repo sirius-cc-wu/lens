@@ -10,6 +10,8 @@ mod rendering;
 mod routes;
 mod state;
 
+pub(crate) use page::content_security_policy;
+
 use rendering::renderer_client;
 use routes::router;
 use state::{viewer_state, watch_documents};
@@ -59,7 +61,7 @@ impl ViewerSession {
     }
 }
 
-fn generate_session_token() -> Result<String> {
+pub(crate) fn generate_session_token() -> Result<String> {
     use std::fmt::Write;
 
     let mut bytes = [0u8; 16];

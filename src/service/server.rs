@@ -11,10 +11,24 @@ use super::{
     endpoint::{self, EndpointError, ServerConnection},
     protocol::{
         self, OpenError, OpenErrorCode, OpenRequest, ProtocolError, ProtocolVersion, RequestId,
-        ServiceRequest, ServiceResponse, StopRequest,
+        ReviewRequest, ServiceRequest, ServiceResponse, StopRequest,
     },
 };
-use crate::viewer::ViewerSession;
+use crate::{review::ReviewSession, viewer::ViewerSession};
+
+enum ManagedSession {
+    Document(ViewerSession),
+    Review(ReviewSession),
+}
+
+impl ManagedSession {
+    async fn stop(self) {
+        match self {
+            Self::Document(session) => session.stop().await,
+            Self::Review(session) => session.stop().await,
+        }
+    }
+}
 
 const CONTROLLER_CAPACITY: usize = 32;
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_millis(1000);
@@ -108,6 +122,7 @@ async fn handle_connection(
 
     let response = match request {
         ServiceRequest::Open(request) => controller.open(request).await?,
+        ServiceRequest::Review(request) => controller.open_review(request).await?,
         ServiceRequest::Stop(request) => controller.stop(request).await?,
     };
     protocol::write_frame(&mut connection, &response).await?;
@@ -167,6 +182,18 @@ impl ServiceControllerHandle {
         response.await.map_err(|_| ControllerError::Unavailable)
     }
 
+    pub(crate) async fn open_review(
+        &self,
+        request: ReviewRequest,
+    ) -> Result<ServiceResponse, ControllerError> {
+        let (reply, response) = oneshot::channel();
+        self.sender
+            .send(ControllerMessage::OpenReview { request, reply })
+            .await
+            .map_err(|_| ControllerError::Unavailable)?;
+        response.await.map_err(|_| ControllerError::Unavailable)
+    }
+
     pub(crate) async fn stop(
         &self,
         request: StopRequest,
@@ -221,6 +248,10 @@ enum ControllerMessage {
         request: OpenRequest,
         reply: oneshot::Sender<ServiceResponse>,
     },
+    OpenReview {
+        request: ReviewRequest,
+        reply: oneshot::Sender<ServiceResponse>,
+    },
     Stop {
         request: StopRequest,
         reply: oneshot::Sender<ServiceResponse>,
@@ -247,6 +278,9 @@ impl ServiceController {
         while let Some(message) = receiver.recv().await {
             match message {
                 ControllerMessage::Open { request, reply } => self.open(request, reply),
+                ControllerMessage::OpenReview { request, reply } => {
+                    self.open_review(request, reply)
+                }
                 ControllerMessage::Stop { request, reply } => self.stop(request, reply).await,
                 ControllerMessage::Complete {
                     request_id,
@@ -261,9 +295,24 @@ impl ServiceController {
     }
 
     fn open(&mut self, request: OpenRequest, reply: oneshot::Sender<ServiceResponse>) {
+        self.submit_session(request.request_id, reply, create_session(request));
+    }
+
+    fn open_review(&mut self, request: ReviewRequest, reply: oneshot::Sender<ServiceResponse>) {
+        self.submit_session(request.request_id, reply, create_review_session(request));
+    }
+
+    fn submit_session<F>(
+        &mut self,
+        request_id: RequestId,
+        reply: oneshot::Sender<ServiceResponse>,
+        create: F,
+    ) where
+        F: std::future::Future<Output = SessionCompletion> + Send + 'static,
+    {
         if self.state == ControllerState::Stopping {
             let _ = reply.send(ServiceResponse::Rejected {
-                request_id: request.request_id,
+                request_id,
                 error: OpenError {
                     code: OpenErrorCode::Session,
                     message: "Lens background service is stopping".to_owned(),
@@ -272,7 +321,6 @@ impl ServiceController {
             return;
         }
 
-        let request_id = request.request_id;
         match self.requests.entries.entry(request_id) {
             Entry::Occupied(mut entry) => match entry.get_mut() {
                 RequestState::InFlight { waiters } => waiters.push(reply),
@@ -286,7 +334,7 @@ impl ServiceController {
                 });
                 let sender = self.completion_sender.clone();
                 tokio::spawn(async move {
-                    let completion = create_session(request).await;
+                    let completion = create.await;
                     let _ = sender
                         .send(ControllerMessage::Complete {
                             request_id,
@@ -302,18 +350,23 @@ impl ServiceController {
         let is_first_stop = self.state == ControllerState::Running;
         self.state = ControllerState::Stopping;
 
-        let _ = reply.send(ServiceResponse::Stopped {
-            request_id: request.request_id,
-        });
-
         if is_first_stop {
             let sessions = self.requests.drain_sessions();
-            for session in sessions {
-                session.stop().await;
-            }
+            let _ = tokio::time::timeout(
+                SHUTDOWN_DRAIN_TIMEOUT,
+                futures_util::future::join_all(sessions.into_iter().map(ManagedSession::stop)),
+            )
+            .await;
+            let _ = reply.send(ServiceResponse::Stopped {
+                request_id: request.request_id,
+            });
             if let Some(shutdown) = self.shutdown_signal.take() {
                 let _ = shutdown.send(());
             }
+        } else {
+            let _ = reply.send(ServiceResponse::Stopped {
+                request_id: request.request_id,
+            });
         }
     }
 
@@ -351,7 +404,7 @@ impl RequestLedger {
         );
     }
 
-    fn drain_sessions(&mut self) -> Vec<ViewerSession> {
+    fn drain_sessions(&mut self) -> Vec<ManagedSession> {
         let mut sessions = Vec::new();
         for state in self.entries.values_mut() {
             if let RequestState::Complete { session, .. } = state {
@@ -390,13 +443,13 @@ enum RequestState {
     },
     Complete {
         response: ServiceResponse,
-        session: Option<ViewerSession>,
+        session: Option<ManagedSession>,
     },
 }
 
 struct SessionCompletion {
     response: ServiceResponse,
-    session: Option<ViewerSession>,
+    session: Option<ManagedSession>,
 }
 
 async fn create_session(request: OpenRequest) -> SessionCompletion {
@@ -424,7 +477,54 @@ async fn create_session(request: OpenRequest) -> SessionCompletion {
                 request_id,
                 view_url: session.view_url().to_owned(),
             },
-            session: Some(session),
+            session: Some(ManagedSession::Document(session)),
+        },
+        Err(error) => rejected(request_id, OpenErrorCode::Session, error.to_string()),
+    }
+}
+
+async fn create_review_session(request: ReviewRequest) -> SessionCompletion {
+    let request_id = request.request_id;
+    let invocation_directory = match request.invocation_directory.into_path() {
+        Ok(path) => path,
+        Err(error) => return rejected(request_id, OpenErrorCode::Target, error.to_string()),
+    };
+    let path = match request.path.map(|path| path.into_path()).transpose() {
+        Ok(path) => path,
+        Err(error) => return rejected(request_id, OpenErrorCode::Target, error.to_string()),
+    };
+    let state_dir_override = match request
+        .state_dir_override
+        .map(|path| path.into_path())
+        .transpose()
+    {
+        Ok(path) => path,
+        Err(error) => return rejected(request_id, OpenErrorCode::Target, error.to_string()),
+    };
+    let xdg_state_home = match request
+        .xdg_state_home
+        .map(|path| path.into_path())
+        .transpose()
+    {
+        Ok(path) => path,
+        Err(error) => return rejected(request_id, OpenErrorCode::Target, error.to_string()),
+    };
+    let plantuml_server = crate::plantuml::server_from_value(request.plantuml_server.as_deref());
+    let launch = crate::review::ReviewLaunchRequest {
+        invocation_directory,
+        path,
+        base: request.base,
+        plantuml_server,
+        state_dir_override,
+        xdg_state_home,
+    };
+    match crate::review::start_review_session(launch).await {
+        Ok(session) => SessionCompletion {
+            response: ServiceResponse::Ready {
+                request_id,
+                view_url: session.view_url().to_owned(),
+            },
+            session: Some(ManagedSession::Review(session)),
         },
         Err(error) => rejected(request_id, OpenErrorCode::Session, error.to_string()),
     }
@@ -683,6 +783,117 @@ mod tests {
         drop(runtime);
         fs::remove_dir_all(first_root).expect("first fixture should be removable");
         fs::remove_dir_all(second_root).expect("second fixture should be removable");
+    }
+
+    #[tokio::test]
+    async fn stop_with_document_and_review_sessions_then_drains_listeners_before_stopped_reply() {
+        let root = document_root("stop-mixed-sessions", "# Mixed stop");
+        let state_dir = root.with_extension("review-state");
+        let _ = fs::remove_dir_all(&state_dir);
+        let git_init = std::process::Command::new("git")
+            .args(["init", "-b", "main"])
+            .arg(&root)
+            .status()
+            .expect("git init should run");
+        assert!(git_init.success());
+        for args in [
+            vec!["-C", root.to_str().unwrap(), "config", "user.name", "Lens"],
+            vec![
+                "-C",
+                root.to_str().unwrap(),
+                "config",
+                "user.email",
+                "lens@example.com",
+            ],
+            vec![
+                "-C",
+                root.to_str().unwrap(),
+                "config",
+                "commit.gpgsign",
+                "false",
+            ],
+            vec!["-C", root.to_str().unwrap(), "add", "-A"],
+            vec!["-C", root.to_str().unwrap(), "commit", "-m", "initial"],
+        ] {
+            assert!(std::process::Command::new("git")
+                .args(args)
+                .status()
+                .expect("git command should run")
+                .success());
+        }
+
+        let runtime = start_controller();
+        let handle = runtime.handle();
+        let doc_url = ready_url(
+            handle
+                .open(open_request(40, &root, PUBLIC_SERVER))
+                .await
+                .expect("document open should succeed"),
+        );
+        let review_url = ready_url(
+            handle
+                .open_review(crate::service::protocol::ReviewRequest {
+                    protocol_version: ProtocolVersion::CURRENT,
+                    request_id: RequestId::from_bytes([41; 16]),
+                    invocation_directory: WirePath::from_path(&root),
+                    path: None,
+                    base: Some("main".to_owned()),
+                    plantuml_server: Some(PUBLIC_SERVER.to_owned()),
+                    state_dir_override: Some(WirePath::from_path(&state_dir)),
+                    xdg_state_home: None,
+                })
+                .await
+                .expect("review open should succeed"),
+        );
+        let review_status = reqwest::get(&review_url)
+            .await
+            .expect("review session should respond")
+            .status();
+        assert_eq!(review_status, reqwest::StatusCode::OK);
+
+        let stopped = handle
+            .stop(StopRequest {
+                protocol_version: ProtocolVersion::CURRENT,
+                request_id: RequestId::from_bytes([42; 16]),
+            })
+            .await
+            .expect("stop should succeed");
+        assert_eq!(
+            stopped,
+            ServiceResponse::Stopped {
+                request_id: RequestId::from_bytes([42; 16]),
+            }
+        );
+
+        let doc_addr: std::net::SocketAddr = doc_url
+            .strip_prefix("http://")
+            .unwrap()
+            .split('/')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let review_addr: std::net::SocketAddr = review_url
+            .strip_prefix("http://")
+            .unwrap()
+            .split('/')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(std::net::TcpStream::connect_timeout(
+            &doc_addr,
+            std::time::Duration::from_millis(50)
+        )
+        .is_err());
+        assert!(std::net::TcpStream::connect_timeout(
+            &review_addr,
+            std::time::Duration::from_millis(50)
+        )
+        .is_err());
+        drop(runtime);
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&state_dir);
     }
 
     #[tokio::test]

@@ -50,6 +50,18 @@ pub(crate) struct OpenRequest {
     pub(crate) plantuml_server: Option<String>,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct ReviewRequest {
+    pub(crate) protocol_version: ProtocolVersion,
+    pub(crate) request_id: RequestId,
+    pub(crate) invocation_directory: WirePath,
+    pub(crate) path: Option<WirePath>,
+    pub(crate) base: Option<String>,
+    pub(crate) plantuml_server: Option<String>,
+    pub(crate) state_dir_override: Option<WirePath>,
+    pub(crate) xdg_state_home: Option<WirePath>,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct StopRequest {
     pub(crate) protocol_version: ProtocolVersion,
@@ -60,6 +72,7 @@ pub(crate) struct StopRequest {
 #[serde(tag = "type", content = "body", rename_all = "snake_case")]
 pub(crate) enum ServiceRequest {
     Open(OpenRequest),
+    Review(ReviewRequest),
     Stop(StopRequest),
 }
 
@@ -67,6 +80,7 @@ impl ServiceRequest {
     pub(crate) fn validate_version(&self) -> Result<(), ProtocolError> {
         let received = match self {
             Self::Open(request) => request.protocol_version,
+            Self::Review(request) => request.protocol_version,
             Self::Stop(request) => request.protocol_version,
         };
         if received == ProtocolVersion::CURRENT {
@@ -187,15 +201,15 @@ fn wire_path_into_native(path: WirePath) -> Result<PathBuf, ProtocolError> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use serde::{de::DeserializeOwned, Serialize};
     use tokio::io::{duplex, AsyncWriteExt};
 
     use super::{
         read_frame, write_frame, OpenError, OpenErrorCode, OpenRequest, ProtocolError,
-        ProtocolVersion, RequestId, ServiceRequest, ServiceResponse, StopRequest, WirePath,
-        MAX_FRAME_BYTES,
+        ProtocolVersion, RequestId, ReviewRequest, ServiceRequest, ServiceResponse, StopRequest,
+        WirePath, MAX_FRAME_BYTES,
     };
     use crate::TargetScope;
 
@@ -312,6 +326,52 @@ mod tests {
 
         // Assert
         assert_eq!(decoded, responses);
+    }
+
+    #[tokio::test]
+    async fn review_request_frame_then_preserves_paths_base_and_state_overrides() {
+        let invocation_directory = native_test_path();
+        let state_dir = invocation_directory.join("state");
+        let xdg_state = invocation_directory.join("xdg");
+        let request = ServiceRequest::Review(ReviewRequest {
+            protocol_version: ProtocolVersion::CURRENT,
+            request_id: request_id(11),
+            invocation_directory: WirePath::from_path(&invocation_directory),
+            path: Some(WirePath::from_path(Path::new("docs"))),
+            base: Some("origin/main".to_owned()),
+            plantuml_server: Some("http://127.0.0.1:8080/plantuml".to_owned()),
+            state_dir_override: Some(WirePath::from_path(&state_dir)),
+            xdg_state_home: Some(WirePath::from_path(&xdg_state)),
+        });
+
+        let decoded: ServiceRequest = framed_round_trip(&request).await;
+
+        assert_eq!(decoded, request);
+        assert!(decoded.validate_version().is_ok());
+    }
+
+    #[test]
+    fn incompatible_review_request_version_then_reports_supported_version() {
+        let request = ServiceRequest::Review(ReviewRequest {
+            protocol_version: ProtocolVersion(99),
+            request_id: request_id(12),
+            invocation_directory: WirePath::from_path(&native_test_path()),
+            path: None,
+            base: None,
+            plantuml_server: None,
+            state_dir_override: None,
+            xdg_state_home: None,
+        });
+
+        let result = request.validate_version();
+
+        assert!(matches!(
+            result,
+            Err(ProtocolError::IncompatibleVersion {
+                received: ProtocolVersion(99),
+                supported: ProtocolVersion::CURRENT
+            })
+        ));
     }
 
     #[tokio::test]

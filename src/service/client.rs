@@ -12,7 +12,7 @@ use super::{
     endpoint::{self, ClientConnection, EndpointError},
     process::{self, ProcessError},
     protocol::{
-        self, OpenErrorCode, OpenRequest, ProtocolError, ProtocolVersion, RequestId,
+        self, OpenErrorCode, OpenRequest, ProtocolError, ProtocolVersion, RequestId, ReviewRequest,
         ServiceRequest, ServiceResponse, StopRequest, WirePath,
     },
 };
@@ -43,6 +43,34 @@ impl OpenInvocation {
             target,
             scope,
             plantuml_server: std::env::var("LENS_PLANTUML_SERVER").ok(),
+        })
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct ReviewInvocation {
+    pub(crate) invocation_directory: PathBuf,
+    pub(crate) path: Option<PathBuf>,
+    pub(crate) base: Option<String>,
+    pub(crate) plantuml_server: Option<String>,
+    pub(crate) state_dir_override: Option<PathBuf>,
+    pub(crate) xdg_state_home: Option<PathBuf>,
+}
+
+impl ReviewInvocation {
+    pub(crate) fn capture(
+        path: Option<PathBuf>,
+        base: Option<String>,
+    ) -> Result<Self, ClientError> {
+        let invocation_directory =
+            std::env::current_dir().map_err(ClientError::CurrentDirectory)?;
+        Ok(Self {
+            invocation_directory,
+            path,
+            base,
+            plantuml_server: std::env::var("LENS_PLANTUML_SERVER").ok(),
+            state_dir_override: std::env::var_os("LENS_STATE_DIR").map(PathBuf::from),
+            xdg_state_home: std::env::var_os("XDG_STATE_HOME").map(PathBuf::from),
         })
     }
 }
@@ -80,6 +108,8 @@ pub(crate) enum ClientError {
     MismatchedResponse,
     #[error("Lens background service uses an incompatible command protocol")]
     IncompatibleService,
+    #[error("Lens background service could not handle the review request (an older service may be running). Run `lens stop` and retry.")]
+    OutdatedServiceForReview,
     #[error("Lens background service returned an invalid loopback URL: {0}")]
     InvalidLoopbackUrl(String),
     #[error("{message}")]
@@ -206,6 +236,84 @@ where
         result => result?,
     };
 
+    interpret_open_response(request_id, response)
+}
+
+pub(crate) async fn request_review_workbench(
+    invocation: ReviewInvocation,
+) -> Result<ClientOutcome, ClientError> {
+    request_review_workbench_with(invocation, || {
+        process::spawn_detached_service().map_err(ClientError::from)
+    })
+    .await
+}
+
+pub(crate) async fn request_review_workbench_with<S>(
+    invocation: ReviewInvocation,
+    mut spawn_service: S,
+) -> Result<ClientOutcome, ClientError>
+where
+    S: FnMut() -> Result<(), ClientError>,
+{
+    let request_id = new_request_id()?;
+    let request = ServiceRequest::Review(ReviewRequest {
+        protocol_version: ProtocolVersion::CURRENT,
+        request_id,
+        invocation_directory: WirePath::from_path(&invocation.invocation_directory),
+        path: invocation.path.as_deref().map(WirePath::from_path),
+        base: invocation.base,
+        plantuml_server: invocation.plantuml_server,
+        state_dir_override: invocation
+            .state_dir_override
+            .as_deref()
+            .map(WirePath::from_path),
+        xdg_state_home: invocation
+            .xdg_state_home
+            .as_deref()
+            .map(WirePath::from_path),
+    });
+    let mut connection = connect_or_start(&mut spawn_service).await?;
+    let response =
+        match exchange_with_timeout(&mut connection, &request, ACKNOWLEDGMENT_TIMEOUT).await {
+            Err(ExchangeError::Protocol(ProtocolError::Io(_))) => {
+                let mut connection = connect_or_start(&mut spawn_service).await?;
+                return exchange_review_connection(&mut connection, request_id, &request).await;
+            }
+            Err(ExchangeError::Protocol(ProtocolError::MalformedJson(_))) => {
+                return Err(ClientError::OutdatedServiceForReview);
+            }
+            result => result?,
+        };
+    interpret_open_response(request_id, response)
+}
+
+async fn exchange_review_connection<C>(
+    connection: &mut C,
+    request_id: RequestId,
+    request: &ServiceRequest,
+) -> Result<ClientOutcome, ClientError>
+where
+    C: AsyncRead + AsyncWrite + Unpin,
+{
+    let response = match exchange_with_timeout(connection, request, ACKNOWLEDGMENT_TIMEOUT).await {
+        Ok(response) => response,
+        Err(ExchangeError::Protocol(ProtocolError::MalformedJson(_))) => {
+            return Err(ClientError::OutdatedServiceForReview);
+        }
+        Err(ExchangeError::Protocol(ProtocolError::Io(ref error)))
+            if error.kind() == std::io::ErrorKind::UnexpectedEof =>
+        {
+            return Err(ClientError::OutdatedServiceForReview);
+        }
+        Err(error) => return Err(error.into()),
+    };
+    interpret_open_response(request_id, response)
+}
+
+fn interpret_open_response(
+    request_id: RequestId,
+    response: ServiceResponse,
+) -> Result<ClientOutcome, ClientError> {
     match response {
         ServiceResponse::Ready {
             request_id: response_id,
@@ -815,6 +923,104 @@ mod tests {
             Err(super::ExchangeError::AcknowledgmentTimeout)
         ));
         service_task.abort();
+    }
+
+    fn review_request(marker: u8) -> (RequestId, ServiceRequest) {
+        let request_id = RequestId::from_bytes([marker; 16]);
+        let request = ServiceRequest::Review(crate::service::protocol::ReviewRequest {
+            protocol_version: ProtocolVersion::CURRENT,
+            request_id,
+            invocation_directory: WirePath::from_path(Path::new(".")),
+            path: None,
+            base: None,
+            plantuml_server: None,
+            state_dir_override: None,
+            xdg_state_home: None,
+        });
+        (request_id, request)
+    }
+
+    #[tokio::test]
+    async fn review_exchange_when_older_service_drops_connection_then_suggests_lens_stop() {
+        let (mut client, mut server) = duplex(4096);
+        let (request_id, request) = review_request(15);
+        let server_task = tokio::spawn(async move {
+            let _: ServiceRequest = read_frame(&mut server).await.unwrap();
+            drop(server);
+        });
+        let error = super::exchange_review_connection(&mut client, request_id, &request)
+            .await
+            .expect_err("eof should return outdated service error");
+        assert!(matches!(error, ClientError::OutdatedServiceForReview));
+        assert!(error.to_string().contains("lens stop"));
+        server_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn review_exchange_when_older_service_returns_malformed_json_then_suggests_lens_stop() {
+        use tokio::io::AsyncWriteExt;
+
+        let (mut client, mut server) = duplex(4096);
+        let (request_id, request) = review_request(16);
+        let server_task = tokio::spawn(async move {
+            let _: ServiceRequest = read_frame(&mut server).await.unwrap();
+            let payload = b"{not-json";
+            server
+                .write_all(&(payload.len() as u32).to_be_bytes())
+                .await
+                .unwrap();
+            server.write_all(payload).await.unwrap();
+        });
+        let error = super::exchange_review_connection(&mut client, request_id, &request)
+            .await
+            .expect_err("malformed json should return outdated service error");
+        assert!(matches!(error, ClientError::OutdatedServiceForReview));
+        assert!(error.to_string().contains("lens stop"));
+        server_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn review_request_round_trip_then_starts_service_and_serves_readiness_json() {
+        let mut fixture = TestRuntime::new("review-round-trip");
+        let repo = fixture.document_root("review-repo", "# Review Repo\n");
+        let state_dir = fixture.directory.join("review-state");
+        for args in [
+            vec!["init", "-b", "main"],
+            vec!["config", "user.name", "Lens Test"],
+            vec!["config", "user.email", "lens-test@example.com"],
+            vec!["config", "commit.gpgsign", "false"],
+            vec!["add", "-A"],
+            vec!["commit", "-m", "initial"],
+        ] {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .status()
+                .expect("git command should execute");
+            assert!(status.success());
+        }
+
+        let outcome = super::request_review_workbench_with(
+            super::ReviewInvocation {
+                invocation_directory: repo,
+                path: None,
+                base: Some("main".to_owned()),
+                plantuml_server: None,
+                state_dir_override: Some(state_dir),
+                xdg_state_home: None,
+            },
+            fixture.service_spawner(),
+        )
+        .await
+        .expect("review request should succeed");
+        let view_url = outcome_url(&outcome);
+        let body = response_text(&view_url).await;
+        let json: serde_json::Value = serde_json::from_str(&body).expect("body should be JSON");
+        assert_eq!(json["branch"], "refs/heads/main");
+        assert_eq!(json["base"], "main");
+        assert_eq!(json["changed_file_count"], 0);
+        fixture.shutdown().await;
     }
 
     #[tokio::test]
