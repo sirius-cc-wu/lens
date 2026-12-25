@@ -60,6 +60,15 @@ pub(crate) fn has_hidden_segment(relative_path: &str) -> bool {
     relative_path.split('/').any(|s| s.starts_with('.'))
 }
 
+fn is_authorized_member(
+    relative_path: &str,
+    tracked_paths: &HashSet<String>,
+    visible_untracked_paths: &HashSet<String>,
+) -> bool {
+    tracked_paths.contains(relative_path)
+        || (visible_untracked_paths.contains(relative_path) && !has_hidden_segment(relative_path))
+}
+
 #[allow(dead_code)] // Scaffolding: consumed in Slice 2 (PR #26)
 pub(crate) fn is_path_allowed(
     relative_path: &str,
@@ -67,9 +76,7 @@ pub(crate) fn is_path_allowed(
     visible_untracked_paths: &HashSet<String>,
 ) -> bool {
     validate_relative_path(relative_path).is_some()
-        && (tracked_paths.contains(relative_path)
-            || (visible_untracked_paths.contains(relative_path)
-                && !has_hidden_segment(relative_path)))
+        && is_authorized_member(relative_path, tracked_paths, visible_untracked_paths)
 }
 
 fn walk_contained_regular_file(root: &WorktreeRoot, segments: &[&str]) -> Option<PathBuf> {
@@ -105,9 +112,7 @@ pub(crate) fn open_and_read_contained(
     let Some(segments) = validate_relative_path(relative_path) else {
         return ContainedFileResolution::NotFoundOrUnauthorized;
     };
-    let allowed = tracked_paths.contains(relative_path)
-        || (visible_untracked_paths.contains(relative_path) && !has_hidden_segment(relative_path));
-    if !allowed {
+    if !is_authorized_member(relative_path, tracked_paths, visible_untracked_paths) {
         return ContainedFileResolution::NotFoundOrUnauthorized;
     }
     let Some(candidate) = walk_contained_regular_file(root, &segments) else {
