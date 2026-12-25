@@ -13,7 +13,7 @@ does not prescribe the implementation architecture.
 
 ## Runtime and Portability
 
-- Lens supports Linux, macOS, and Windows and prints the loopback URL for the
+- Lens supports Unix platforms (Linux, including WSL, and macOS) and prints the loopback URL for the
   user to open in a browser.
 - The supported source-install command is `cargo install --path . --locked`.
 - Release artifacts use a target-specific archive name and contain the native

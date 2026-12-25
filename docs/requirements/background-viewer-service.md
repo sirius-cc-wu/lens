@@ -192,7 +192,7 @@ Extensions:
 
 ## Implementation and Transition Outcomes
 
-- ADR-022 selects per-user Unix-domain sockets or Windows named pipes with
+- ADR-022 selects per-user Unix-domain sockets with
   atomic endpoint ownership and platform-native peer authorization.
 - The short-lived client owns service discovery, automatic startup, browser
   launch, and terminal errors. The background process owns request outcomes and
@@ -204,6 +204,6 @@ Extensions:
   command frames at 64 KiB. C16 recorded optimized Linux timing and retained
   session resource baselines in the
   [release-readiness checklist](../release-readiness.md#background-service-checks).
-- Native Linux, macOS, and Windows Rust checks are pull-request gates. The
+- Native Linux and macOS Rust checks are pull-request gates. The
   compiled-browser suite waits for the ordinary client to exit before it
   verifies continued viewing and automatic refresh.

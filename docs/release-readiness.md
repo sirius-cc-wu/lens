@@ -23,7 +23,7 @@ cargo package --allow-dirty
 ```
 
 Pull requests and pushes to `main` run the locked Rust test, Clippy, and package
-checks on native x86-64 Linux, macOS, and Windows runners. Formatting and the
+checks on native Linux (`x86_64` and `aarch64`) and macOS (`x86_64`) runners. Formatting and the
 compiled-browser suite run on Linux.
 
 ## Browser End-to-End Checks
@@ -123,7 +123,7 @@ tar -tzf lens-*-x86_64-unknown-linux-gnu.tar.gz
 ```
 
 Expected result: checksum verification succeeds and the archive contains a
-single target-named directory with `lens` (or `lens.exe` on Windows), `README.md`,
+single target-named directory with `lens`, `README.md`,
 and `LICENSE`. The packaging command refuses to overwrite an existing archive
 or checksum.
 
@@ -138,8 +138,8 @@ or checksum.
 GitHub Actions runs native Rust test, Clippy, and package checks plus Linux
 formatting and browser checks for pull requests and pushes to `main`. A pushed
 tag named `v<package-version>` starts the release workflow. It rejects a tag
-whose version does not match `Cargo.toml`, builds native archives on Linux,
-Intel macOS, and Windows runners, and uploads all archives and checksums to the
+whose version does not match `Cargo.toml`, builds native archives on Linux and
+Intel macOS runners, and uploads all archives and checksums to the
 GitHub Release only after every build succeeds.
 
 The release workflow is not a substitute for this checklist: a release manager
@@ -256,14 +256,12 @@ Expected results:
 
 ## Supported Platforms
 
-- Linux, macOS, and Windows launch their default browser through `xdg-open`,
-  `open`, and `cmd /C start` respectively. A launch failure still prints the
+- Linux (including WSL) and macOS launch their default browser through `xdg-open`
+  and `open` respectively. A launch failure still prints the
   loopback URL for manual opening.
 - Linux and macOS use a private per-user Unix-domain socket and verify the peer
-  user before decoding commands. Windows uses a user-SID-specific named pipe
-  whose access policy permits only that user and LocalSystem and rejects remote
-  clients. Native pull-request checks compile and execute each platform's
-  implementation.
+  user before decoding commands. Native pull-request checks compile and execute
+  the Unix implementation on Linux and macOS.
 - Documentation-only HTTP surface: Lens does not serve source-code contents;
   qualifying local links may hand a validated path to the optional stable VS
   Code URL handler.

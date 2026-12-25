@@ -69,8 +69,7 @@ deadlines; they never turn an unknown outcome into reported success.
   the local IPC operation or supply a filesystem path through an HTTP route.
 
 Unix-domain socket permissions and peer credentials establish the Unix user
-boundary. An explicit named-pipe access-control list establishes the Windows
-user boundary. Target validation still runs for every request; peer identity is
+boundary. Target validation still runs for every request; peer identity is
 not a substitute for canonicalization or the fixed document set.
 The endpoint module fails with actionable guidance when it cannot establish a
 verified user-private runtime location or access policy; it never falls back to
@@ -93,9 +92,8 @@ their public APIs rather than relying on their current transitive presence.
 | `scope: TargetScope` | Retain repository or explicit target scope for this session. |
 | `plantuml_server: Option<String>` | Carry the invoking command's raw environment value for existing normalization in the background process. |
 
-`WirePath` is a closed platform-tagged value: Unix paths use owned bytes and
-Windows paths use owned UTF-16 code units. The decoder accepts only the variant
-for the current platform and rejects invalid native path values before target
+`WirePath` is a platform-tagged value holding owned Unix bytes (`WirePath::Unix(Vec<u8>)`).
+The decoder rejects non-Unix variants and invalid native path values before target
 resolution.
 
 Responses form a closed enum:
@@ -115,7 +113,7 @@ remain client-side failures because no valid service response exists.
 | Responsibility | Owner | GRASP basis and consequence |
 |---|---|---|
 | Capture one invocation and complete the system operation | `service::client::request_target_view` | Facade Controller: coordinates endpoint, protocol, browser, and errors without taking target or session rules. |
-| Connect, claim, accept, and authorize the per-user endpoint | `service::endpoint` | Protected Variations and Pure Fabrication: isolates the closed Unix/Windows platform difference behind a cohesive module API. |
+| Connect, claim, accept, and authorize the per-user endpoint | `service::endpoint` | Protected Variations and Pure Fabrication: isolates the Unix socket platform boundary behind a cohesive module API. |
 | Start a detached service candidate | `service::process` | Information Expert: owns executable, standard-I/O, and native process-creation details without coupling them to request handling. |
 | Encode and bound messages | `service::protocol` | Information Expert: owns protocol version, native path representation, frame limit, and typed errors. |
 | Coordinate request identity and session ownership | `ServiceController` | Use-Case Controller: receives open commands and delegates target/session creation while exclusively owning request and session collections. |
@@ -219,13 +217,13 @@ package "service" {
     +request_target_view(invocation): Result<ClientOutcome, ClientError>
   }
 
-  class "endpoint\n<<module; cfg(unix/windows)>>" as Endpoint {
+  class "endpoint\n<<module; unix>>" as Endpoint {
     ~connect(): Result<Connection, EndpointError>
     ~claim(): Result<Listener, EndpointError>
     ~authorize(connection): Result<(), EndpointError>
   }
 
-  class "process\n<<module; cfg(unix/windows)>>" as Process {
+  class "process\n<<module; unix>>" as Process {
     ~spawn_detached(executable): Result<(), ProcessError>
   }
 
@@ -254,7 +252,6 @@ package "service" {
 
   enum WirePath {
     Unix(Vec<u8>)
-    Windows(Vec<u16>)
   }
 
   enum ServiceRequest {
@@ -431,8 +428,8 @@ Construction kept one commit per thin implementation iteration:
    `browser_launch_failure_then_reports_manual_url_and_keeps_session_available`.
    Extend the compiled-browser harness to prove the command exits while its
    page and automatic refresh remain usable.
-7. **C16, transition and measurement:** added native Linux, macOS, and Windows
-   pull-request checks; established startup, reuse acknowledgment, and failure
+7. **C16, transition and measurement:** added native Unix pull-request checks
+   (later scoped to Linux and macOS by [ADR-028](../decisions/adr-028-unix-only-platform-scope.md)); established startup, reuse acknowledgment, and failure
    timeout budgets; measured retained-session memory and refresh work; and
    updated user, release, risk, and lifecycle guidance.
 
@@ -469,5 +466,5 @@ complete browser suite after each module split.
   command require the separate lifecycle and large-repository evidence tracked
   by [improvement 20](../proposals/post-v1-backlog.md#20-measured-and-bounded-background-service-lifecycle).
 - Native pull-request checks execute platform-specific endpoint and detached
-  process code on Linux, macOS, and Windows. Actual desktop browser handoff and
+  process code on Linux and macOS. Actual desktop browser handoff and
   downloaded-archive behavior remain release-readiness checks.

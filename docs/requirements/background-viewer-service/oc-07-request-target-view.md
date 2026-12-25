@@ -114,8 +114,7 @@ their software responsibilities in the feature design.
 
 ## Design Outcomes and Construction Parameters
 
-- ADR-022 selects per-user Unix-domain sockets on Linux and macOS and an
-  explicitly access-controlled named pipe on Windows. Endpoint ownership elects
+- ADR-022 selects per-user Unix-domain sockets on Linux and macOS. Endpoint ownership elects
   one background process, and the platform module rejects a different user's
   peer before decoding an open request.
 - A generated `RequestId` and process-lifetime `RequestLedger` make one
