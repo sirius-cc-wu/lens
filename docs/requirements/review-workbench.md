@@ -3,7 +3,8 @@ type: "Feature Specification"
 title: "Live Spec and PR Review Workbench Requirements"
 description: "Prescriptive black-box requirements, system sequence diagrams, and external operation contracts for the rendered lens review workbench, Docs-first changed-file sidebar, section and source-line comments, and published-comment CLI export."
 id: "REQ-REVIEW-WORKBENCH"
-status: "proposed"
+status: "accepted"
+verified: { by: "human:sirius", at: "2026-12-26" }
 tags: [requirements, specification, review-workbench, comments, example-mapping]
 generated: { by: "agent/thinker", at: "2026-12-25T22:50:00+08:00" }
 ---
