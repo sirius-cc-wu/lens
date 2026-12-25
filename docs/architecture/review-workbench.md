@@ -41,19 +41,19 @@ flowchart LR
 
 ### Target Module Layout
 
-| Path | Responsibility |
-|---|---|
-| `src/review/mod.rs` | `ReviewSession`, `ReviewState`, `start_review_session`, `export_review`, and `pub(crate)` ports (`GitPort`, `ReviewStorePort`, `ClockPort`). |
-| `src/review/types.rs` | Type-anchored values (`WorktreeRoot`, `BranchKey`, `SnapshotId`, `CommitSha`, `CommentId`, `CommentBody`, `SectionKey`, `LineRange`, `Anchor`, `CommentState`, `Severity`, `ReviewComment`, `ReviewRecord`, `FileStatus`). |
-| `src/review/sections.rs` | Pure Markdown AST section partitioning (`into_offset_iter()` with `LENS_OPTIONS`), SHA-256 hashing, UTF-8-safe snippet truncation, and review HTML rendering. |
-| `src/review/containment.rs` | Worktree containment, `tracked_paths` allowlist, single-open `2,097,152`-byte cap, binary/UTF-8 check, uniform `HTTP 404`. |
-| `src/review/git.rs` | `GitCliAdapter` (`GitPort`) invoking `Command::new("git")` with `-C`, `--`, and `-z`. |
-| `src/review/store.rs` | `AtomicJsonReviewStore` (`ReviewStorePort`) in owner-private local state dir with atomic temp-sync-rename writes. |
-| `src/review/snapshot.rs` | `SnapshotCache` retaining `BranchKey`-bound `ReviewSnapshot` entries (`HEAD`, changed files, bounded lazy `viewed_files`, sections, diagram map). |
-| `src/review/watch.rs` | Supervised polling loop (`POLL_INTERVAL = 500ms`, `COALESCE_WINDOW = 250ms`) emitting coalesced `ReviewEvent` messages over `broadcast`. |
-| `src/review/routes.rs` | Standalone `axum::Router` for review pages, JSON APIs, diagram proxy, static assets, and SSE `/review/events`. |
-| `src/review/export.rs` | Pure deterministic sorting and JSON (`schema_version: 1`) / Markdown rendering shared by HTTP and offline CLI export. |
-| `src/viewer/assets/review.{js,css}` | Embedded UI: Docs-first sidebar, sticky update banner, `Apply & Stay Here`, section controls, comment forms, `.puml` source toggle, SSE reconnect. |
+| Path | Responsibility | GRASP Basis |
+|---|---|---|
+| `src/review/mod.rs` | `ReviewSession`, `ReviewState`, `start_review_session`, `export_review`, and `pub(crate)` ports (`GitPort`, `ReviewStorePort`, `ClockPort`). | Controller, Indirection |
+| `src/review/types.rs` | Type-anchored values (`WorktreeRoot`, `BranchKey`, `SnapshotId`, `CommitSha`, `CommentId`, `CommentBody`, `SectionKey`, `LineRange`, `Anchor`, `CommentState`, `Severity`, `ReviewComment`, `ReviewRecord`, `FileStatus`). | Information Expert, High Cohesion |
+| `src/review/sections.rs` | Pure Markdown AST section partitioning (`into_offset_iter()` with `LENS_OPTIONS`), SHA-256 hashing, UTF-8-safe snippet truncation, and review HTML rendering. | Information Expert |
+| `src/review/containment.rs` | Worktree containment, `tracked_paths` allowlist, single-open `2,097,152`-byte cap, binary/UTF-8 check, uniform `HTTP 404`. | Pure Fabrication, Protected Variations |
+| `src/review/git.rs` | `GitCliAdapter` (`GitPort`) invoking `Command::new("git")` with `-C`, `--`, and `-z`. | Pure Fabrication, Protected Variations |
+| `src/review/store.rs` | `AtomicJsonReviewStore` (`ReviewStorePort`) in owner-private local state dir with atomic temp-sync-rename writes. | Pure Fabrication, Protected Variations |
+| `src/review/snapshot.rs` | `SnapshotCache` retaining `BranchKey`-bound `ReviewSnapshot` entries (`HEAD`, changed files, bounded lazy `viewed_files`, sections, diagram map). | Creator, Information Expert |
+| `src/review/watch.rs` | Supervised polling loop (`POLL_INTERVAL = 500ms`, `COALESCE_WINDOW = 250ms`) emitting coalesced `ReviewEvent` messages over `broadcast`. | Pure Fabrication, Low Coupling |
+| `src/review/routes.rs` | Standalone `axum::Router` for review pages, JSON APIs, diagram proxy, static assets, and SSE `/review/events`. | Controller |
+| `src/review/export.rs` | Pure deterministic sorting and JSON (`schema_version: 1`) / Markdown rendering shared by HTTP and offline CLI export. | Information Expert, High Cohesion |
+| `src/viewer/assets/review.{js,css}` | Embedded UI: Docs-first sidebar, sticky update banner, `Apply & Stay Here`, section controls, comment forms, `.puml` source toggle, SSE reconnect. | Low Coupling |
 
 ### Minimal Integration Hooks in Existing Modules
 
