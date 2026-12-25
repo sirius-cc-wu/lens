@@ -25,7 +25,7 @@ scope, and PlantUML server selection.
 
 Lens is the system under discussion. It includes the command invoked by the
 developer and the background Lens process that keeps browser-facing sessions
-available. The operating system supplies process and browser-launch facilities,
+available. The operating system supplies process facilities,
 and the browser displays Lens responses outside the system boundary.
 
 ## Actors
@@ -69,8 +69,7 @@ Main success scenario:
 5. Lens establishes a new isolated viewing session for the request.
 6. Lens acknowledges the request after the target's browser-facing URL is
    ready to serve.
-7. Lens asks the operating system browser to open that view alongside existing
-   Lens documents.
+7. Lens prints the ready authenticated loopback URL directly to `stdout`.
 8. Lens returns control to the invoking terminal without waiting for the
    browser view to close.
 9. The developer continues using the terminal while the requested view remains
@@ -93,9 +92,9 @@ Extensions:
 - 5b. Even when an existing viewing session has the same root and
   configuration, Lens creates a fresh session so this command receives the
   current fixed discovery snapshot and its own browser view.
-- 7a. If the operating system cannot open the browser automatically, Lens
-  reports the local URL for manual opening while leaving the accepted viewing
-  session available.
+- 7a. Lens does not spawn an OS-specific browser launcher; the user opens the
+  printed loopback URL directly in a browser while the accepted viewing session
+  remains available.
 - 9a. If a diagram request or another browser-time operation fails after the
   command succeeds, the browser view reports that failure under the existing
   viewing-session rules.
@@ -194,12 +193,12 @@ Extensions:
 
 - ADR-022 selects per-user Unix-domain sockets with
   atomic endpoint ownership and platform-native peer authorization.
-- The short-lived client owns service discovery, automatic startup, browser
-  launch, and terminal errors. The background process owns request outcomes and
-  isolated viewing-session handles.
+- The short-lived client owns service discovery, automatic startup, direct
+  `stdout` URL output, and terminal errors. The background process owns request
+  outcomes and isolated viewing-session handles.
 - C10 through C15 implement the browser boundary, independently retained
   sessions, bounded protocol, per-user endpoint, state-owning controller,
-  automatic startup, and client-side browser handoff.
+  automatic startup, and direct `stdout` URL output.
 - Startup is bounded at three seconds, acknowledgment at ten seconds, and
   command frames at 64 KiB. C16 recorded optimized Linux timing and retained
   session resource baselines in the

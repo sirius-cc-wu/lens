@@ -31,7 +31,7 @@ participant "Configured PlantUML server" as PlantUML
 
 Developer -> Lens: open_markdown_target(target_path)
 Lens --> Developer: view_url
-Lens -> Browser: open(view_url)
+Developer -> Browser: open view_url
 Browser -> Lens: request_document_view()
 Lens --> Browser: rendered_markdown
 Browser -> Lens: request_diagram(diagram_id)
@@ -44,9 +44,10 @@ Lens --> Browser: diagram_or_failure
 System Events:
 
 1. Developer -> Lens: `open_markdown_target(target_path)`
-2. Lens -> Developer: `view_url` when automatic browser opening is unavailable.
-3. Browser -> Lens: `request_document_view()`
-4. Browser -> Lens: `request_diagram(diagram_id)` for each recognized PlantUML
+2. Lens -> Developer: `view_url` (printed to `stdout`).
+3. Developer -> Browser: open `view_url`.
+4. Browser -> Lens: `request_document_view()`
+5. Browser -> Lens: `request_diagram(diagram_id)` for each recognized PlantUML
    block.
 
 Discovered System Operations:

@@ -54,8 +54,7 @@ known-document-route, success, and failure behavior for PlantUML.
 
 ## Background Service Checks
 
-Use a disposable repository and a browser launcher that can be observed or
-controlled. Run two ordinary commands from one terminal:
+Use a disposable repository. Run two ordinary commands from one terminal:
 
 ```bash
 lens README.md
@@ -65,14 +64,12 @@ lens docs/release-readiness.md
 Expected results:
 
 - The first command starts the per-user service automatically, prints a ready
-  loopback URL, attempts one browser handoff, and exits without waiting for the
-  page to close.
+  loopback URL to `stdout`, and exits without waiting for the page to close.
 - The second command reuses the process, creates a different loopback URL, and
   exits while both pages remain available.
 - Saving a displayed document refreshes its page after the client has exited.
-- A missing or unsupported target returns an actionable CLI error and performs
-  no browser handoff. A missing browser launcher reports the manual ready URL
-  and leaves that URL available.
+- A missing or unsupported target returns an actionable CLI error and prints
+  no URL.
 - Concurrent first commands reach one endpoint owner and both receive isolated
   views. After forcibly stopping the service, its old URLs fail and the next
   command removes the verified stale endpoint and starts a replacement.
@@ -160,9 +157,9 @@ lens --scope target docs/features
 
 Expected results:
 
-- Lens prints a loopback URL and opens it with `xdg-open`, or prints the URL for
-  manual opening if browser launch fails. The command then exits while its view
-  remains available through the background service.
+- Lens prints the authenticated loopback URL to `stdout` for the user to open
+  in a browser without spawning an OS-specific browser launcher. The command
+  then exits while its view remains available through the background service.
 - File, directory, and current-directory targets recognize the nearest
   non-symbolic-link `.git` directory or regular `.git` file as their default
   root.

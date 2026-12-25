@@ -28,8 +28,8 @@ Postconditions on success:
 - The viewing session has a local loopback URL for the Markdown document.
 - The viewing session exposes only the selected document, its fixed viewer
   assets, and diagrams recognized in that document.
-- Lens attempted to open the viewing session's URL in the operating system
-  browser and made the URL available to the developer.
+- Lens printed the viewing session's authenticated loopback URL to `stdout`
+  without spawning an OS-specific browser launcher.
 - The source Markdown document was not modified.
 
 Postconditions on validation failure:
