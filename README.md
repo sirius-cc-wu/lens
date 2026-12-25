@@ -7,7 +7,7 @@ does not depend on Obsidian.
 ## Requirements
 
 - A browser to open the loopback URL Lens prints.
-- Rust 1.75 or newer to build from source.
+- Rust 1.93 or newer to build from source.
 - Network access to the selected PlantUML server. Lens uses
   `https://www.plantuml.com/plantuml` by default.
 
