@@ -23,7 +23,7 @@ cargo package --allow-dirty
 ```
 
 Pull requests and pushes to `main` run the locked Rust test, Clippy, and package
-checks on native x86-64 Linux, macOS, and Windows runners. Formatting and the
+checks on native Linux (`x86_64` and `aarch64`) and macOS (`x86_64`) runners. Formatting and the
 compiled-browser suite run on Linux.
 
 ## Browser End-to-End Checks
@@ -54,8 +54,7 @@ known-document-route, success, and failure behavior for PlantUML.
 
 ## Background Service Checks
 
-Use a disposable repository and a browser launcher that can be observed or
-controlled. Run two ordinary commands from one terminal:
+Use a disposable repository. Run two ordinary commands from one terminal:
 
 ```bash
 lens README.md
@@ -65,14 +64,12 @@ lens docs/release-readiness.md
 Expected results:
 
 - The first command starts the per-user service automatically, prints a ready
-  loopback URL, attempts one browser handoff, and exits without waiting for the
-  page to close.
+  loopback URL to `stdout`, and exits without waiting for the page to close.
 - The second command reuses the process, creates a different loopback URL, and
   exits while both pages remain available.
 - Saving a displayed document refreshes its page after the client has exited.
-- A missing or unsupported target returns an actionable CLI error and performs
-  no browser handoff. A missing browser launcher reports the manual ready URL
-  and leaves that URL available.
+- A missing or unsupported target returns an actionable CLI error and prints
+  no URL.
 - Concurrent first commands reach one endpoint owner and both receive isolated
   views. After forcibly stopping the service, its old URLs fail and the next
   command removes the verified stale endpoint and starts a replacement.
@@ -123,7 +120,7 @@ tar -tzf lens-*-x86_64-unknown-linux-gnu.tar.gz
 ```
 
 Expected result: checksum verification succeeds and the archive contains a
-single target-named directory with `lens` (or `lens.exe` on Windows), `README.md`,
+single target-named directory with `lens`, `README.md`,
 and `LICENSE`. The packaging command refuses to overwrite an existing archive
 or checksum.
 
@@ -138,8 +135,8 @@ or checksum.
 GitHub Actions runs native Rust test, Clippy, and package checks plus Linux
 formatting and browser checks for pull requests and pushes to `main`. A pushed
 tag named `v<package-version>` starts the release workflow. It rejects a tag
-whose version does not match `Cargo.toml`, builds native archives on Linux,
-Intel macOS, and Windows runners, and uploads all archives and checksums to the
+whose version does not match `Cargo.toml`, builds native archives on Linux and
+Intel macOS runners, and uploads all archives and checksums to the
 GitHub Release only after every build succeeds.
 
 The release workflow is not a substitute for this checklist: a release manager
@@ -160,9 +157,9 @@ lens --scope target docs/features
 
 Expected results:
 
-- Lens prints a loopback URL and opens it with `xdg-open`, or prints the URL for
-  manual opening if browser launch fails. The command then exits while its view
-  remains available through the background service.
+- Lens prints the authenticated loopback URL to `stdout` for the user to open
+  in a browser without spawning an OS-specific browser launcher. The command
+  then exits while its view remains available through the background service.
 - File, directory, and current-directory targets recognize the nearest
   non-symbolic-link `.git` directory or regular `.git` file as their default
   root.
@@ -256,14 +253,12 @@ Expected results:
 
 ## Supported Platforms
 
-- Linux, macOS, and Windows launch their default browser through `xdg-open`,
-  `open`, and `cmd /C start` respectively. A launch failure still prints the
-  loopback URL for manual opening.
+- Linux (including WSL) and macOS print the authenticated loopback URL to
+  `stdout` for the user to open in a browser without spawning an OS-specific
+  browser launcher.
 - Linux and macOS use a private per-user Unix-domain socket and verify the peer
-  user before decoding commands. Windows uses a user-SID-specific named pipe
-  whose access policy permits only that user and LocalSystem and rejects remote
-  clients. Native pull-request checks compile and execute each platform's
-  implementation.
+  user before decoding commands. Native pull-request checks compile and execute
+  the Unix implementation on Linux and macOS.
 - Documentation-only HTTP surface: Lens does not serve source-code contents;
   qualifying local links may hand a validated path to the optional stable VS
   Code URL handler.

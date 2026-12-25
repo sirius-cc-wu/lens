@@ -39,7 +39,7 @@ node "Linux workstation" {
   component "viewer module\n127.0.0.1 ephemeral port" as Viewer
   component "markdown module" as Markdown
   component "plantuml module" as Encoder
-  component "System browser\nxdg-open" as Browser
+  component "System browser" as Browser
   database "Document root\nMarkdown files" as Files
 }
 cloud "Public PlantUML server" as PlantUML
@@ -48,7 +48,7 @@ Developer --> CLI : lens [TARGET]
 CLI --> Target : load target
 Target --> Files : discover and read
 CLI --> Viewer : serve document set
-Viewer --> Browser : open loopback URL
+Viewer --> Developer : print loopback URL to stdout
 Browser --> Viewer : GET documents and diagrams
 Viewer --> Markdown : render document
 Markdown --> Encoder : SVG URL for PlantUML blocks
@@ -89,7 +89,7 @@ Main -> Serve : serve(target)
 Serve -> Render : render each discovered document
 Render --> Serve : immutable HTML and diagram URLs
 Serve -> State : viewer_state(rendered documents, initial document, client)
-Serve -> Browser : xdg-open(loopback URL)
+Serve -> Developer : print loopback URL to stdout
 
 Browser -> Handler : GET / or /documents/{id}
 Handler -> KnownDocuments : index(document ID)
@@ -163,10 +163,6 @@ package "viewer" {
   class "viewer module" as ViewerModule <<module>> {
     +serve(target: MarkdownTarget): Result<(), anyhow::Error>
   }
-  class "browser module" as BrowserModule <<module>> {
-    ~open_browser(url): Result<(), std::io::Error>
-    -browser_command(platform, url): BrowserCommand
-  }
   class "routes module" as RoutesModule <<module>> {
     ~router(state: Arc<ViewerState>): Router
     -document_view(state, document_id): Response
@@ -231,7 +227,6 @@ Lib --> ViewerModule : re-exports function
 TargetModule --> MarkdownTarget : creates
 MarkdownTarget *-- "1..*" MarkdownDocument : owns
 ViewerModule --> MarkdownTarget : consumes
-ViewerModule ..> BrowserModule : opens loopback URL
 ViewerModule ..> RenderingModule : creates HTTP client
 ViewerModule ..> RoutesModule : serves router
 ViewerModule ..> StateModule : creates session and starts refresh
@@ -264,8 +259,8 @@ Rust adaptation notes:
   document collection stays behind `RwLock`. The split does not add locks or
   hold a lock across an `.await`.
 - The viewer module is the composition root. Route functions coordinate Axum
-  requests, while state, page, rendering, known-document authorization, and
-  browser modules own their specialized behavior and tests.
+  requests, while state, page, rendering, and known-document authorization
+  modules own their specialized behavior and tests.
 - JavaScript and CSS remain compile-time-owned data included by the page module
   from dedicated asset files; they do not become runtime filesystem inputs.
 - There are no new traits because the viewer uses one session-configured

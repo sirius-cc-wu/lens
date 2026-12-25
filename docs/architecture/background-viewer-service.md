@@ -17,8 +17,8 @@ An ordinary Lens command becomes a short-lived client. It connects to a local
 background Lens process, starting one automatically when needed, and submits
 the target in the context of the invoking shell. The background process creates
 a fresh viewing session with the same fixed root and document rules Lens uses
-today. Once that session's loopback URL is ready, the client opens the URL and
-returns the terminal prompt.
+today. Once that session's loopback URL is ready, the client prints the URL to
+`stdout` and returns the terminal prompt.
 
 The reusable unit is the process, not the viewing-session state. Keeping a
 separate listener and `ViewerState` for every accepted command preserves the
@@ -46,9 +46,8 @@ are accepted in [ADR-022](../decisions/adr-022-per-user-background-service.md).
 6. The controller retains the `ViewerSession` handle and its ready outcome in
    a process-lifetime `RequestLedger`. A retry with the same identifier receives
    that outcome without creating another listener.
-7. The client receives `Ready(view_url)`, asks the operating system to open it,
-   and returns. A browser-launch failure instead prints the same URL for manual
-   opening while the service continues to host it.
+7. The client receives `Ready(view_url)`, prints the URL directly to `stdout`,
+   and returns while the service continues to host it.
 
 Target or session creation failure returns a typed rejection and creates no
 reachable viewing session. Endpoint startup and acknowledgment use bounded
@@ -56,9 +55,9 @@ deadlines; they never turn an unknown outcome into reported success.
 
 ## Process and Trust Boundaries
 
-- **Lens client:** retains the invoking working directory, environment, terminal
-  error reporting, and browser-launch context. It owns no browser-facing server
-  state after it exits.
+- **Lens client:** retains the invoking working directory, environment, and
+  terminal error reporting. It owns no browser-facing server state after it
+  exits.
 - **Background Lens service:** one process per operating-system user. It owns
   the local command endpoint, request outcomes, and all accepted viewing-session
   handles.
@@ -69,8 +68,7 @@ deadlines; they never turn an unknown outcome into reported success.
   the local IPC operation or supply a filesystem path through an HTTP route.
 
 Unix-domain socket permissions and peer credentials establish the Unix user
-boundary. An explicit named-pipe access-control list establishes the Windows
-user boundary. Target validation still runs for every request; peer identity is
+boundary. Target validation still runs for every request; peer identity is
 not a substitute for canonicalization or the fixed document set.
 The endpoint module fails with actionable guidance when it cannot establish a
 verified user-private runtime location or access policy; it never falls back to
@@ -93,9 +91,8 @@ their public APIs rather than relying on their current transitive presence.
 | `scope: TargetScope` | Retain repository or explicit target scope for this session. |
 | `plantuml_server: Option<String>` | Carry the invoking command's raw environment value for existing normalization in the background process. |
 
-`WirePath` is a closed platform-tagged value: Unix paths use owned bytes and
-Windows paths use owned UTF-16 code units. The decoder accepts only the variant
-for the current platform and rejects invalid native path values before target
+`WirePath` is a platform-tagged value holding owned Unix bytes (`WirePath::Unix(Vec<u8>)`).
+The decoder rejects non-Unix variants and invalid native path values before target
 resolution.
 
 Responses form a closed enum:
@@ -114,8 +111,8 @@ remain client-side failures because no valid service response exists.
 
 | Responsibility | Owner | GRASP basis and consequence |
 |---|---|---|
-| Capture one invocation and complete the system operation | `service::client::request_target_view` | Facade Controller: coordinates endpoint, protocol, browser, and errors without taking target or session rules. |
-| Connect, claim, accept, and authorize the per-user endpoint | `service::endpoint` | Protected Variations and Pure Fabrication: isolates the closed Unix/Windows platform difference behind a cohesive module API. |
+| Capture one invocation and complete the system operation | `service::client::request_target_view` | Facade Controller: coordinates endpoint, protocol, URL output, and errors without taking target or session rules. |
+| Connect, claim, accept, and authorize the per-user endpoint | `service::endpoint` | Protected Variations and Pure Fabrication: isolates the Unix socket platform boundary behind a cohesive module API. |
 | Start a detached service candidate | `service::process` | Information Expert: owns executable, standard-I/O, and native process-creation details without coupling them to request handling. |
 | Encode and bound messages | `service::protocol` | Information Expert: owns protocol version, native path representation, frame limit, and typed errors. |
 | Coordinate request identity and session ownership | `ServiceController` | Use-Case Controller: receives open commands and delegates target/session creation while exclusively owning request and session collections. |
@@ -123,8 +120,7 @@ remain client-side failures because no valid service response exists.
 | Create a browser-ready viewing session | `create_session` | Creator: receives all initialization data and composes target resolution with the viewer session starter. It remains a function because it has no independent state. |
 | Resolve target and discover authorized documents | `target` module | Information Expert: preserves existing canonicalization, scope, discovery, and error rules. |
 | Own listener and task lifetime | `ViewerSession` | Information Expert and Creator: contains the listener-derived URL, viewer state, watcher task, and HTTP task needed to keep one session alive. |
-| Build and spawn one session | `viewer::start_session` | Pure Fabrication at the existing composition boundary: creates `ViewerSession` without launching a browser or waiting for Ctrl-C. |
-| Select and spawn the browser command | crate-level `browser` module | Information Expert: preserves current platform command construction and manual-URL error boundary for both foreground and client paths. |
+| Build and spawn one session | `viewer::start_session` | Pure Fabrication at the existing composition boundary: creates `ViewerSession` without waiting for Ctrl-C. |
 
 No runtime trait is introduced for supported operating systems because the
 variation is closed at compile time. Protocol read/write helpers can be generic
@@ -134,9 +130,9 @@ store trait objects.
 ## RZ-04: Request Target View Realization
 
 The realization keeps connection startup in the client, request/session state
-in one controller, filesystem expertise in `target`, and browser launch back in
-the invoking process. It shows the successful creation path and the retained
-outcome path used by a transport retry.
+in one controller, filesystem expertise in `target`, and direct `stdout` URL
+output back in the invoking process. It shows the successful creation path and
+the retained outcome path used by a transport retry.
 
 ```plantuml
 @startuml
@@ -151,7 +147,6 @@ participant "ServiceController\n<<struct>>" as Controller
 participant "create_session\n<<function>>" as Factory
 participant "target\n<<module>>" as Target
 participant "viewer::start_session\n<<function>>" as Viewer
-participant "browser\n<<module>>" as Browser
 
 Developer -> Main: lens(target?)
 Main -> Client: request_target_view(invocation)
@@ -179,9 +174,8 @@ else new request
   Controller --> Server: Ready(view_url)
 end
 Server --> Client: Ready(view_url)
-Client -> Browser: open_browser(view_url)
-Client --> Main: Opened | ManualUrl
-Main --> Developer: command completed
+Client --> Main: Ready(view_url)
+Main --> Developer: print view_url to stdout and complete
 @enduml
 ```
 
@@ -198,9 +192,6 @@ Main --> Developer: command completed
   outcome for retry but retains no `ViewerSession`.
 - **Session task failure before readiness:** `viewer::start_session` returns an
   error before publishing a URL. No session handle enters the controller.
-- **Browser launch failure:** the client maps `open_browser` failure to
-  `ManualUrl(view_url)`. It neither retries the service request nor destroys the
-  accepted session.
 - **Service crash:** endpoint ownership and all session handles disappear. A
   later client starts a replacement, while old browser URLs remain unavailable.
 
@@ -219,13 +210,13 @@ package "service" {
     +request_target_view(invocation): Result<ClientOutcome, ClientError>
   }
 
-  class "endpoint\n<<module; cfg(unix/windows)>>" as Endpoint {
+  class "endpoint\n<<module; unix>>" as Endpoint {
     ~connect(): Result<Connection, EndpointError>
     ~claim(): Result<Listener, EndpointError>
     ~authorize(connection): Result<(), EndpointError>
   }
 
-  class "process\n<<module; cfg(unix/windows)>>" as Process {
+  class "process\n<<module; unix>>" as Process {
     ~spawn_detached(executable): Result<(), ProcessError>
   }
 
@@ -254,7 +245,6 @@ package "service" {
 
   enum WirePath {
     Unix(Vec<u8>)
-    Windows(Vec<u16>)
   }
 
   enum ServiceRequest {
@@ -311,17 +301,12 @@ package "viewer" {
   class "ViewerState\n<<struct>>" as State
 }
 
-class "browser\n<<module>>" as Browser {
-  ~open_browser(url): Result<(), io::Error>
-}
-
 Client ..> Invocation
 Client ..> RequestId : creates
 Client ..> OpenRequest : converts invocation
 Client ..> Endpoint
 Client ..> Process
 Client ..> Protocol
-Client ..> Browser
 ServiceRequest --> OpenRequest
 OpenRequest --> RequestId
 OpenRequest --> WirePath
@@ -363,8 +348,8 @@ Session *-- State : Arc ownership
 - Closed protocol choices use enums and exhaustive matching. Platform endpoint
   implementations use `cfg`, not dynamic polymorphism. Protocol helpers use
   generic I/O bounds only where test substitution requires them.
-- Expected target, endpoint, protocol, startup, timeout, and browser failures
-  remain typed at their boundaries. `anyhow` may add application context at the
+- Expected target, endpoint, protocol, startup, and timeout failures remain
+  typed at their boundaries. `anyhow` may add application context at the
   executable edge without erasing response categories sent across IPC.
 
 ## Module Placement
@@ -374,7 +359,6 @@ platform dependencies, state, and tests. The initial construction target is:
 
 ```text
 src/
-  browser.rs
   service/
     mod.rs
     client.rs
@@ -396,9 +380,7 @@ message types, lossless native path encoding, frame limits, and framing tests
 together. `server.rs` keeps the controller, request ledger, connection handling,
 and their concurrency tests together until evidence supports another boundary.
 
-The existing browser code moves mechanically from `viewer::browser` to the
-crate-level `browser` module because both foreground `serve` and the new client
-use it. Public paths remain intentional: `lens::serve(MarkdownTarget)` keeps its
+Public paths remain intentional: `lens::serve(MarkdownTarget)` keeps its
 foreground behavior, while the CLI uses a new high-level open operation. The
 internal background-service entry point is hidden from normal help and is not a
 supported manual server command.
@@ -431,8 +413,8 @@ Construction kept one commit per thin implementation iteration:
    `browser_launch_failure_then_reports_manual_url_and_keeps_session_available`.
    Extend the compiled-browser harness to prove the command exits while its
    page and automatic refresh remain usable.
-7. **C16, transition and measurement:** added native Linux, macOS, and Windows
-   pull-request checks; established startup, reuse acknowledgment, and failure
+7. **C16, transition and measurement:** added native Unix pull-request checks
+   (later scoped to Linux and macOS by [ADR-028](../decisions/adr-028-unix-only-platform-scope.md)); established startup, reuse acknowledgment, and failure
    timeout budgets; measured retained-session memory and refresh work; and
    updated user, release, risk, and lifecycle guidance.
 
@@ -469,5 +451,5 @@ complete browser suite after each module split.
   command require the separate lifecycle and large-repository evidence tracked
   by [improvement 20](../proposals/post-v1-backlog.md#20-measured-and-bounded-background-service-lifecycle).
 - Native pull-request checks execute platform-specific endpoint and detached
-  process code on Linux, macOS, and Windows. Actual desktop browser handoff and
-  downloaded-archive behavior remain release-readiness checks.
+  process code on Linux and macOS. Downloaded-archive behavior remains a
+  release-readiness check.

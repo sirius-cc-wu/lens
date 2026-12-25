@@ -71,8 +71,7 @@ src/
 │   ├── server.rs            # Service listener loop, controller state, session drain
 │   └── endpoint/
 │       ├── mod.rs           # Stale endpoint recovery interface
-│       ├── unix.rs          # Unix domain socket unlinking and stale recovery
-│       └── windows.rs       # Windows named pipe lifecycle
+│       └── unix.rs          # Unix domain socket unlinking and stale recovery
 └── viewer/
     └── mod.rs               # ViewerSession graceful shutdown and resource cleanup
 ```
@@ -267,8 +266,6 @@ impl Drop for Listener {
 ```
 When `run_background_service()` returns, `Listener` is dropped, removing `service-v1.sock` atomically.
 
-On Windows, named pipes (`\\.\pipe\lens-{user_sid}\service-v1`) are operating-system kernel objects. Closing the server handle or terminating the process automatically removes the pipe instance from the kernel namespace with no filesystem artifact.
-
 ### Client-Side Stale Endpoint Detection & Recovery
 
 If the background service process was terminated abruptly (e.g. `SIGKILL`, hardware power loss, or operating system crash), an orphaned socket file may remain on disk on Unix systems.
@@ -338,8 +335,8 @@ During architectural specification, five high-stakes failure modes were analyzed
 - *Doubt:* Could an unauthorized entity or rogue script in the browser send an HTTP request to terminate the background service?
 - *Design Resolution:*
   - HTTP loopback listeners **never** expose a shutdown endpoint. The Axum router contains only document, revision, asset, and diagram routes.
-  - Shutdown authority is restricted strictly to the local OS IPC boundary (`service-v1.sock` or Windows named pipe).
-  - The service verifies the connecting peer's OS credentials (`SO_PEERCRED` on Linux, `getpeereid` on BSD/macOS, pipe DACL on Windows) matching the service owner's identity before decoding any frame.
+  - Shutdown authority is restricted strictly to the local OS IPC boundary (`service-v1.sock`).
+  - The service verifies the connecting peer's OS credentials (`SO_PEERCRED` on Linux, `getpeereid` on BSD/macOS) matching the service owner's identity before decoding any frame.
 
 ### 4. Bounded Execution Time & Hung Service Defense
 - *Doubt:* What happens if the background service is deadlocked or unresponsive?
@@ -347,12 +344,11 @@ During architectural specification, five high-stakes failure modes were analyzed
   - `lens stop` enforces a strict client-side timeout (`STOP_TIMEOUT = 3,000 ms`).
   - If the background service accepts the connection but fails to reply within 3 seconds, the client aborts and returns an actionable error: `"Lens background service did not acknowledge stop within three seconds"`. It never hangs the terminal indefinitely.
 
-### 5. Cross-Platform Parity (Linux, macOS, Windows)
-- *Doubt:* Do Unix domain sockets and Windows named pipes behave identically during abrupt client or server termination?
+### 5. Unix Platform Parity (Linux, macOS)
+- *Doubt:* Do Linux and macOS Unix-domain sockets behave identically during abrupt client or server termination?
 - *Design Resolution:*
-  - Unix: Uses flock-based lock files and inode-verified unlinking. Stale socket cleanup explicitly handles dead sockets.
-  - Windows: Named pipe instances automatically clean up when all handles are closed. First pipe instance semantics prevent competing ownership.
-  - User-facing semantics (CLI syntax, exit codes, output text) are 100% identical across all platforms.
+  - Linux and macOS both use flock-based lock files and inode-verified unlinking. Stale socket cleanup explicitly handles dead sockets.
+  - User-facing semantics (CLI syntax, exit codes, output text) are identical across Linux (including WSL) and macOS.
 
 ---
 

@@ -28,7 +28,6 @@ impl RequestId {
 #[serde(tag = "platform", content = "units", rename_all = "snake_case")]
 pub(crate) enum WirePath {
     Unix(Vec<u8>),
-    Windows(Vec<u16>),
 }
 
 impl WirePath {
@@ -126,11 +125,6 @@ pub(crate) enum ProtocolError {
         received: ProtocolVersion,
         supported: ProtocolVersion,
     },
-    #[error("received {received} path encoding on a platform that requires {expected}")]
-    WrongPathEncoding {
-        received: &'static str,
-        expected: &'static str,
-    },
     #[error("native path contains a null unit")]
     InvalidNativePath,
 }
@@ -176,45 +170,18 @@ fn ensure_frame_size(size: usize) -> Result<(), ProtocolError> {
     }
 }
 
-#[cfg(unix)]
 fn wire_path_from_native(path: &Path) -> WirePath {
     use std::os::unix::ffi::OsStrExt;
 
     WirePath::Unix(path.as_os_str().as_bytes().to_vec())
 }
 
-#[cfg(windows)]
-fn wire_path_from_native(path: &Path) -> WirePath {
-    use std::os::windows::ffi::OsStrExt;
-
-    WirePath::Windows(path.as_os_str().encode_wide().collect())
-}
-
-#[cfg(unix)]
 fn wire_path_into_native(path: WirePath) -> Result<PathBuf, ProtocolError> {
     use std::{ffi::OsString, os::unix::ffi::OsStringExt};
 
     match path {
         WirePath::Unix(bytes) if bytes.contains(&0) => Err(ProtocolError::InvalidNativePath),
         WirePath::Unix(bytes) => Ok(PathBuf::from(OsString::from_vec(bytes))),
-        WirePath::Windows(_) => Err(ProtocolError::WrongPathEncoding {
-            received: "Windows",
-            expected: "Unix",
-        }),
-    }
-}
-
-#[cfg(windows)]
-fn wire_path_into_native(path: WirePath) -> Result<PathBuf, ProtocolError> {
-    use std::{ffi::OsString, os::windows::ffi::OsStringExt};
-
-    match path {
-        WirePath::Windows(units) if units.contains(&0) => Err(ProtocolError::InvalidNativePath),
-        WirePath::Windows(units) => Ok(PathBuf::from(OsString::from_wide(&units))),
-        WirePath::Unix(_) => Err(ProtocolError::WrongPathEncoding {
-            received: "Unix",
-            expected: "Windows",
-        }),
     }
 }
 
@@ -422,31 +389,28 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn wrong_platform_path_then_rejects_before_target_resolution() {
-        // Arrange
-        #[cfg(unix)]
-        let path = WirePath::Windows(vec![b'C' as u16, b':' as u16]);
-        #[cfg(windows)]
-        let path = WirePath::Unix(b"/tmp/guide.md".to_vec());
+    #[tokio::test]
+    async fn windows_platform_path_frame_then_fails_deserialization_as_malformed_json() {
+        let payload = br#"{"type":"open","body":{"protocol_version":1,"request_id":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"invocation_directory":{"platform":"windows","units":[67,58]},"target":null,"scope":"target","plantuml_server":null}}"#;
+        let (mut writer, mut reader) = duplex(512);
+        writer
+            .write_all(&(payload.len() as u32).to_be_bytes())
+            .await
+            .expect("frame prefix should be writable");
+        writer
+            .write_all(payload)
+            .await
+            .expect("frame payload should be writable");
 
-        // Act
-        let result = path.into_path();
+        let result = read_frame::<_, ServiceRequest>(&mut reader).await;
 
-        // Assert
-        assert!(matches!(
-            result,
-            Err(ProtocolError::WrongPathEncoding { .. })
-        ));
+        assert!(matches!(result, Err(ProtocolError::MalformedJson(_))));
     }
 
     #[test]
     fn native_path_with_null_unit_then_rejects_before_target_resolution() {
         // Arrange
-        #[cfg(unix)]
         let path = WirePath::Unix(b"/tmp/lens\0guide.md".to_vec());
-        #[cfg(windows)]
-        let path = WirePath::Windows(vec![b'C' as u16, b':' as u16, 0, b'g' as u16]);
 
         // Act
         let result = path.into_path();
@@ -472,22 +436,9 @@ mod tests {
         RequestId::from_bytes([marker; 16])
     }
 
-    #[cfg(unix)]
     fn native_test_path() -> PathBuf {
         use std::{ffi::OsString, os::unix::ffi::OsStringExt};
 
         PathBuf::from(OsString::from_vec(b"/tmp/lens-\xff".to_vec()))
-    }
-
-    #[cfg(windows)]
-    fn native_test_path() -> PathBuf {
-        use std::{ffi::OsString, os::windows::ffi::OsStringExt};
-
-        PathBuf::from(OsString::from_wide(&[
-            b'C' as u16,
-            b':' as u16,
-            b'\\' as u16,
-            0xD800,
-        ]))
     }
 }

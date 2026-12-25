@@ -413,7 +413,6 @@ impl Drop for BackgroundService {
     }
 }
 
-#[cfg(unix)]
 fn create_private_directory(path: &Path) {
     use std::os::unix::fs::DirBuilderExt;
 
@@ -421,11 +420,6 @@ fn create_private_directory(path: &Path) {
         .mode(0o700)
         .create(path)
         .expect("private runtime directory should be creatable");
-}
-
-#[cfg(windows)]
-fn create_private_directory(path: &Path) {
-    std::fs::create_dir(path).expect("private runtime directory should be creatable");
 }
 
 #[cfg(unix)]

@@ -65,9 +65,6 @@ case "$target" in
   *-linux-*|*-apple-darwin)
     binary_name="lens"
     ;;
-  *-pc-windows-gnu|*-pc-windows-msvc)
-    binary_name="lens.exe"
-    ;;
   *)
     printf 'Lens release packaging does not support target: %s\n' "$target" >&2
     exit 2
@@ -103,9 +100,7 @@ mkdir -p "$output_directory"
 archive_directory="${staging_directory}/${package_name}"
 mkdir -p "$archive_directory"
 cp "$binary" "${archive_directory}/${binary_name}"
-if [[ "$binary_name" == "lens" ]]; then
-  chmod 755 "${archive_directory}/lens"
-fi
+chmod 755 "${archive_directory}/${binary_name}"
 cp README.md LICENSE "$archive_directory"
 tar -C "$staging_directory" -czf "$archive" "$package_name"
 (

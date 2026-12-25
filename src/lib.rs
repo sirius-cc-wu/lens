@@ -1,3 +1,6 @@
+#[cfg(not(unix))]
+compile_error!("lens supports Unix platforms (Linux and macOS) only");
+
 mod markdown;
 mod plantuml;
 mod service;

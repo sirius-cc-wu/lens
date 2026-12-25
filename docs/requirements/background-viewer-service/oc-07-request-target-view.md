@@ -50,22 +50,21 @@ not merge document authority or PlantUML configuration between commands.
   set, target scope, source-link authorization, selected initial document, and
   normalized PlantUML server independently of every existing viewing session.
 - A loopback browser listener was ready to serve the new viewing session before
-  Lens produced `view_ready(view_url)` or
-  `manual_open_required(view_url)`.
+  Lens produced `view_ready(view_url)`.
 - `view_url` addressed the selected initial document in the new viewing
   session. It did not contain an actor-supplied filesystem path that a browser
   route would later interpret.
-- Lens attempted the operating-system browser handoff exactly once for this
-  accepted request.
-- The invoking command completed after the handoff attempt and did not wait for
-  the browser to request the document or close the resulting view.
+- Lens printed `view_url` directly to `stdout` without spawning an
+  OS-specific browser launcher.
+- The invoking command completed after printing `view_url` and did not wait
+  for the browser to request the document or close the resulting view.
 - Every viewing session that existed before the operation retained the same
   listener, root, document set, configuration, and browser-visible state.
 
 ## Postconditions on Target or Scope Failure
 
 - No viewing session was created for the rejected request.
-- No browser handoff was attempted.
+- No URL was printed to `stdout`.
 - The command completed with the actionable target or scope error already
   defined by `FEAT-01` and `OC-02`.
 - Existing viewing sessions remained available and unchanged.
@@ -74,21 +73,13 @@ not merge document authority or PlantUML configuration between commands.
 
 - The command did not report `view_ready` or otherwise claim that the target
   was accepted.
-- No browser handoff was attempted without a returned `view_url`.
+- No URL was printed without a returned `view_url`.
 - The command completed within a bounded failure interval with an error that
   distinguishes process startup, service discovery, request delivery, or
   acknowledgment timeout where the available evidence permits.
 - Stale discovery state did not require a separate user cleanup command.
 - Any incomplete internal session state from the failed operation was not made
   reachable through a browser URL and did not change an existing viewing
-  session.
-
-## Postconditions on Browser-Handoff Failure
-
-- The accepted viewing session and its `view_url` remained available.
-- The command reported `manual_open_required(view_url)` with the same manual
-  opening guidance as the current foreground Lens behavior.
-- The failure did not stop the background Lens process or another viewing
   session.
 
 ## State Rules for Design
@@ -98,7 +89,7 @@ not merge document authority or PlantUML configuration between commands.
   current per-invocation document-set snapshot and avoids silently admitting a
   newly created document to an older fixed session.
 - A transport retry belonging to one command must not create more than one
-  reachable viewing session or more than one browser handoff. A separately
+  reachable viewing session. A separately
   invoked `lens` command is a new request and intentionally opens another
   browser view.
 - The exact idle shutdown policy remains unspecified. If the background
@@ -114,15 +105,14 @@ their software responsibilities in the feature design.
 
 ## Design Outcomes and Construction Parameters
 
-- ADR-022 selects per-user Unix-domain sockets on Linux and macOS and an
-  explicitly access-controlled named pipe on Windows. Endpoint ownership elects
+- ADR-022 selects per-user Unix-domain sockets on Linux and macOS. Endpoint ownership elects
   one background process, and the platform module rejects a different user's
   peer before decoding an open request.
 - A generated `RequestId` and process-lifetime `RequestLedger` make one
   command's transport retry idempotent. Every separate invocation generates a
   new identifier and therefore a new viewing session.
-- The short-lived client owns browser launch so it retains the invoking desktop
-  environment and can report `manual_open_required(view_url)`.
+- The short-lived client prints the ready loopback URL directly to `stdout`
+  without spawning an OS browser launcher.
 - Construction sets a 64 KiB frame maximum, a three-second startup deadline,
   and a ten-second acknowledgment deadline. C16 reference thresholds and
   retained-session measurements are recorded in the

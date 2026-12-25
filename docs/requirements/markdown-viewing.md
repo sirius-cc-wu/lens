@@ -64,7 +64,7 @@ Main success scenario:
 1. Lens validates and resolves the file target.
 2. Lens selects one PlantUML server for the viewing session and starts a local
    browser-facing session for the target.
-3. Lens opens the session in the user's browser.
+3. Lens prints the session's authenticated loopback URL directly to `stdout`.
 4. Lens parses the Markdown document.
 5. Lens recognizes each fenced block labeled `plantuml`.
 6. Lens renders the Markdown and requests each valid PlantUML block from the
@@ -82,8 +82,8 @@ Extensions:
   `https://www.plantuml.com/plantuml`.
 - 2b. If the normalized `LENS_PLANTUML_SERVER` value is non-empty, Lens selects
   that base URL for every diagram request in the viewing session.
-- 3a. If a browser cannot be opened automatically, Lens reports the local URL
-  for the user to open manually.
+- 3a. Lens does not spawn an OS-specific browser launcher; the user opens the
+  printed loopback URL directly in a browser.
 - 5a. Fenced blocks in other languages remain code blocks.
 - 6a. If a PlantUML block is invalid or the selected server is unavailable,
   invalid, or rejects the request, Lens keeps

@@ -591,7 +591,6 @@ dependencies = [
  "thiserror",
  "tokio",
  "tower",
- "windows-sys 0.52.0",
 ]
 
 [[package]]

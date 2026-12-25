@@ -29,7 +29,7 @@ actor Browser
 
 Developer -> Lens: open_document_root(target_path?)
 Lens --> Developer: view_url
-Lens -> Browser: open(view_url)
+Developer -> Browser: open view_url
 Browser -> Lens: request_document(document_id)
 Lens --> Browser: rendered_markdown
 Browser -> Lens: request_document(linked_document_id)
@@ -40,9 +40,10 @@ Lens --> Browser: rendered_markdown
 System Events:
 
 1. Developer -> Lens: `open_document_root(target_path?)`
-2. Lens -> Developer: `view_url` when automatic browser opening is unavailable.
-3. Browser -> Lens: `request_document(document_id)`
-4. Browser -> Lens: `request_document(linked_document_id)`
+2. Lens -> Developer: `view_url` (printed to `stdout`).
+3. Developer -> Browser: open `view_url`.
+4. Browser -> Lens: `request_document(document_id)`
+5. Browser -> Lens: `request_document(linked_document_id)`
 
 Discovered System Operations:
 

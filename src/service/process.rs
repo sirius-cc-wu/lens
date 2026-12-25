@@ -12,16 +12,13 @@ pub(crate) const SERVICE_ARGUMENT: &str = "--lens-background-service";
 pub(crate) enum ProcessError {
     #[error("Could not identify the Lens executable: {0}")]
     CurrentExecutable(std::io::Error),
-    #[cfg_attr(unix, allow(dead_code))]
-    #[error("Could not identify a stable service working directory: {0}")]
-    StableWorkingDirectory(std::io::Error),
     #[error("Could not start the Lens background service: {0}")]
     Spawn(std::io::Error),
 }
 
 pub(crate) fn spawn_detached_service() -> Result<(), ProcessError> {
     let executable = env::current_exe().map_err(ProcessError::CurrentExecutable)?;
-    let working_directory = stable_working_directory()?;
+    let working_directory = stable_working_directory();
     service_command(&executable, &working_directory)
         .spawn()
         .map(|_| ())
@@ -40,29 +37,10 @@ fn service_command(executable: &Path, working_directory: &Path) -> Command {
     command
 }
 
-#[cfg(unix)]
-fn stable_working_directory() -> Result<PathBuf, ProcessError> {
-    Ok(PathBuf::from("/"))
+fn stable_working_directory() -> PathBuf {
+    PathBuf::from("/")
 }
 
-#[cfg(windows)]
-fn stable_working_directory() -> Result<PathBuf, ProcessError> {
-    env::var_os("SystemRoot")
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("windir").map(PathBuf::from))
-        .or_else(|| {
-            env::var_os("SystemDrive")
-                .map(|drive| PathBuf::from(format!("{}\\", drive.to_string_lossy())))
-        })
-        .ok_or_else(|| {
-            ProcessError::StableWorkingDirectory(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                "Could not determine Windows system root",
-            ))
-        })
-}
-
-#[cfg(unix)]
 fn detach(command: &mut Command) {
     use std::os::unix::process::CommandExt;
 
@@ -79,14 +57,6 @@ fn detach(command: &mut Command) {
     }
 }
 
-#[cfg(windows)]
-fn detach(command: &mut Command) {
-    use std::os::windows::process::CommandExt;
-    use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS};
-
-    command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
-}
-
 #[cfg(test)]
 mod tests {
     use std::{ffi::OsStr, path::Path};
@@ -97,8 +67,7 @@ mod tests {
     fn detached_candidate_then_uses_hidden_service_mode() {
         // Arrange
         let executable = Path::new("lens-test-executable");
-        let working_directory =
-            stable_working_directory().expect("stable working directory should be available");
+        let working_directory = stable_working_directory();
 
         // Act
         let command = service_command(executable, &working_directory);

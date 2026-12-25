@@ -96,7 +96,7 @@ The user runs `lens stop` in a shell.
 #### Rule 3: Total Resource Reclamation
 *Stopping the service must completely free all system resources held by the background process.*
 - **Example 3.1 (Network ports and watchers):** The background service has 3 viewing sessions with 3 bound loopback HTTP ports and active filesystem watchers. Upon `lens stop`, all 3 ports are closed and immediately available for re-binding; all filesystem watcher handles are dropped.
-- **Example 3.2 (IPC endpoint cleanup):** The service communication endpoint (Unix-domain socket file or Windows named pipe) is deleted from the filesystem so no stale artifact remains.
+- **Example 3.2 (IPC endpoint cleanup):** The service communication endpoint (Unix-domain socket file) is deleted from the filesystem so no stale artifact remains.
 
 #### Rule 4: Stale Endpoint Recovery
 *If an endpoint exists on disk but the owning process is dead (e.g. from an ungraceful crash or forced SIGKILL), `lens stop` must clean up the orphaned endpoint safely.*
@@ -185,6 +185,6 @@ The user runs `lens stop` in a shell.
    - Trigger cancellation / shutdown signals across all retained `ViewerSession` instances.
    - Allow a brief drain window for in-flight HTTP requests.
    - Close Axum listeners and notify file watchers to terminate.
-3. **Endpoint Unlink:** Ensure the service deletes its Unix-domain socket (or closes its named pipe handle) during clean exit, while the client also incorporates fallback unlink logic for dead sockets.
+3. **Endpoint Unlink:** Ensure the service deletes its Unix-domain socket during clean exit, while the client also incorporates fallback unlink logic for dead sockets.
 4. **Client-Side Timeout Bounds:** Enforce a strict timeout (e.g. 3000ms) on waiting for service shutdown acknowledgment before falling back to an actionable error.
-5. **Cross-Platform Parity:** Ensure identical user-facing behavior across Linux (Unix domain sockets), macOS, and Windows (named pipes).
+5. **Unix Platform Parity:** Ensure identical user-facing behavior across Linux (including WSL) and macOS using Unix-domain sockets.

@@ -1,6 +1,6 @@
 # Lens
 
-Lens is a cross-platform command-line viewer for repository Markdown,
+Lens is a Unix (Linux, WSL, and macOS) command-line viewer for repository Markdown,
 PlantUML, and Mermaid diagrams. It starts loopback-only browser sessions and
 does not depend on Obsidian.
 
@@ -29,7 +29,7 @@ scripts/package-release.sh --target x86_64-unknown-linux-gnu
 
 The command writes `dist/lens-<version>-<target>.tar.gz` and a matching
 `.sha256` file. The archive contains the `lens` binary, `README.md`, and
-`LICENSE`; Windows archives contain `lens.exe`. Verify the checksum before
+`LICENSE`. Verify the checksum before
 extracting it.
 
 ## Use

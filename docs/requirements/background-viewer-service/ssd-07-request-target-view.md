@@ -17,7 +17,7 @@ A developer invokes Lens from a working directory with an optional target,
 target scope, and PlantUML server environment value. Lens may need to start its
 background process or may reuse one that is already available. That distinction
 is invisible in the successful interaction: the browser-facing URL is ready,
-the browser handoff is attempted, and the command completes without waiting for
+the authenticated loopback URL is printed to `stdout`, and the command completes without waiting for
 the resulting browser view to close.
 
 The background process is inside the Lens system boundary. This system sequence
@@ -37,10 +37,10 @@ actor "Operating system browser" as Browser
 
 Developer -> Lens: request_target_view(target?, invocation_directory,\nscope, plantuml_server?)
 activate Lens
-Lens -> Browser: open(view_url)
 Lens --> Developer: view_ready(view_url)
 deactivate Lens
 
+Developer -> Browser: open view_url
 Browser -> Lens: request_document(document_id)
 Lens --> Browser: rendered_document
 @enduml
@@ -50,8 +50,8 @@ Lens --> Browser: rendered_document
 
 1. Developer -> Lens:
    `request_target_view(target?, invocation_directory, scope, plantuml_server?)`
-2. Lens -> Operating system browser: `open(view_url)`
-3. Lens -> Developer: `view_ready(view_url)`
+2. Lens -> Developer: `view_ready(view_url)` (printed to `stdout`)
+3. Developer -> Operating system browser: open `view_url`
 4. Operating system browser -> Lens: `request_document(document_id)`
 5. Lens -> Operating system browser: `rendered_document`
 
@@ -67,7 +67,7 @@ creates the viewing session.
 - `request_target_view(target?, invocation_directory, scope, plantuml_server?)`:
   validate the invocation in its original filesystem context, make an isolated
   browser-facing viewing session available through the background Lens process,
-  attempt the browser handoff, and complete the command.
+  print the authenticated loopback URL to `stdout`, and complete the command.
 - `request_document(document_id)`: return one document already authorized by
   the viewing session addressed by the browser URL. This existing operation
   remains specified by `FEAT-01` and its contracts.
@@ -77,10 +77,9 @@ creates the viewing session.
 - A target-validation, background-startup, command-delivery, or acknowledgment
   failure returns `open_failed(reason)` to the developer. Lens opens no browser
   view and does not report the request as accepted.
-- If the browser handoff fails after the viewing session becomes available,
-  Lens returns `manual_open_required(view_url)` instead of `view_ready`. The
-  developer can open the URL manually, and the background process continues to
-  host it.
+- Lens does not spawn an OS-specific browser launcher; the developer opens the
+  printed `view_url` directly in a browser while the background process
+  continues to host it.
 - A diagram or document-time failure after `view_ready` follows the existing
   browser-visible failure behavior; it does not reactivate or block the
   completed command.
