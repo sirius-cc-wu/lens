@@ -93,7 +93,10 @@ async fn inspect_worktree_impl(
     if !toplevel_out.status.success() {
         return Err(GitError::NotAWorktree(dir.display().to_string()));
     }
-    let worktree = WorktreeRoot::new(os_path_from_git_bytes(&toplevel_out.stdout))
+    let toplevel_path = os_path_from_git_bytes(&toplevel_out.stdout);
+    let worktree = tokio::task::spawn_blocking(move || WorktreeRoot::new(toplevel_path))
+        .await
+        .map_err(|e| GitError::CommandFailed(e.to_string()))?
         .map_err(|e| GitError::InvalidOutput(e.to_string()))?;
     let root = worktree.as_path();
 

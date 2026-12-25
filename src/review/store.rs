@@ -70,10 +70,21 @@ impl AtomicJsonReviewStore {
         let git_common_dir = git_common_dir.to_path_buf();
         let task_state_dir = state_dir.clone();
         let canonical_dir = tokio::task::spawn_blocking(move || {
-            ensure_outside_repository(&task_state_dir, &worktree, &git_common_dir)?;
-            ensure_private_directory(&task_state_dir)?;
+            let resolved_dir =
+                ensure_outside_repository(&task_state_dir, &worktree, &git_common_dir)?;
+            match fs::symlink_metadata(&task_state_dir) {
+                Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+                    return Err(StoreError::UnsafeStatePath(
+                        task_state_dir.display().to_string(),
+                    ));
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => return Err(io_err(&task_state_dir, e)),
+            }
+            ensure_private_directory(&resolved_dir)?;
             let canonical_dir =
-                fs::canonicalize(&task_state_dir).map_err(|e| io_err(&task_state_dir, e))?;
+                fs::canonicalize(&resolved_dir).map_err(|e| io_err(&resolved_dir, e))?;
             ensure_outside_repository(&canonical_dir, &worktree, &git_common_dir)?;
             probe_directory_writable(&canonical_dir)?;
             Ok(canonical_dir)
@@ -173,14 +184,14 @@ pub(crate) fn ensure_outside_repository(
     state_dir: &Path,
     worktree: &WorktreeRoot,
     git_common_dir: &Path,
-) -> Result<(), StoreError> {
+) -> Result<PathBuf, StoreError> {
     if !state_dir.is_absolute() {
         return Err(StoreError::RelativeStateDirectory(
             state_dir.display().to_string(),
         ));
     }
-    let resolved_state = resolve_canonical_or_ancestor(state_dir);
-    let resolved_common = resolve_canonical_or_ancestor(git_common_dir);
+    let resolved_state = resolve_components_left_to_right(state_dir);
+    let resolved_common = resolve_components_left_to_right(git_common_dir);
     if resolved_state.starts_with(worktree.as_path())
         || resolved_state.starts_with(&resolved_common)
     {
@@ -188,44 +199,39 @@ pub(crate) fn ensure_outside_repository(
             state_dir.display().to_string(),
         ));
     }
-    Ok(())
+    Ok(resolved_state)
 }
 
-fn normalize_lexical(path: &Path) -> PathBuf {
-    let mut normalized = PathBuf::new();
+fn resolve_components_left_to_right(path: &Path) -> PathBuf {
+    if let Ok(canonical) = fs::canonicalize(path) {
+        return canonical;
+    }
+    let mut resolved = PathBuf::new();
     for component in path.components() {
         match component {
+            Component::Prefix(prefix) => {
+                resolved.clear();
+                resolved.push(prefix.as_os_str());
+            }
+            Component::RootDir => {
+                resolved.push(component.as_os_str());
+            }
             Component::CurDir => {}
-            Component::ParentDir => {
-                if !normalized.pop() && !path.is_absolute() {
-                    normalized.push(component);
+            Component::Normal(seg) => {
+                resolved.push(seg);
+                if let Ok(canonical) = fs::canonicalize(&resolved) {
+                    resolved = canonical;
                 }
             }
-            other => normalized.push(other),
+            Component::ParentDir => {
+                if let Ok(canonical) = fs::canonicalize(&resolved) {
+                    resolved = canonical;
+                }
+                resolved.pop();
+            }
         }
     }
-    normalized
-}
-
-fn resolve_canonical_or_ancestor(path: &Path) -> PathBuf {
-    let normalized = normalize_lexical(path);
-    let mut current = normalized.clone();
-    let mut suffix = Vec::new();
-    loop {
-        if let Ok(canonical) = fs::canonicalize(&current) {
-            return suffix
-                .into_iter()
-                .rev()
-                .fold(canonical, |acc, c| acc.join(c));
-        }
-        let Some(name) = current.file_name().map(PathBuf::from) else {
-            return normalized;
-        };
-        suffix.push(name);
-        if !current.pop() {
-            return normalized;
-        }
-    }
+    resolved
 }
 
 pub(crate) fn ensure_private_directory(dir: &Path) -> Result<(), StoreError> {
@@ -256,10 +262,11 @@ pub(crate) fn ensure_private_directory(dir: &Path) -> Result<(), StoreError> {
         }
         Err(e) => return Err(io_err(dir, e)),
     };
-    let current_mode = fs::symlink_metadata(dir)
-        .map_err(|e| io_err(dir, e))?
-        .permissions()
-        .mode();
+    let meta = fs::symlink_metadata(dir).map_err(|e| io_err(dir, e))?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(StoreError::UnsafeStatePath(dir.display().to_string()));
+    }
+    let current_mode = meta.permissions().mode();
     if !existed || (current_mode & 0o077) != 0 {
         fs::set_permissions(dir, Permissions::from_mode(0o700)).map_err(|e| {
             StoreError::PermissionError {
@@ -558,6 +565,77 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn traversal_through_symlink_to_repo_subdir_then_rejected_without_creating_polluted_dir()
+    {
+        use std::os::unix::fs::symlink;
+
+        let f = StoreFixture::new("symlink-dotdot-polluted");
+        let wt_sub = f.worktree.as_path().join("sub");
+        let common_sub = f.common_dir.join("sub");
+        fs::create_dir_all(&wt_sub).unwrap();
+        fs::create_dir_all(&common_sub).unwrap();
+        let wt_link = f.base.join("wt-link");
+        let common_link = f.base.join("common-link");
+        symlink(&wt_sub, &wt_link).unwrap();
+        symlink(&common_sub, &common_link).unwrap();
+
+        assert!(matches!(
+            AtomicJsonReviewStore::new(wt_link.join("../polluted"), &f.worktree, &f.common_dir)
+                .await,
+            Err(StoreError::StateDirInsideRepository(_))
+        ));
+        assert!(matches!(
+            AtomicJsonReviewStore::new(common_link.join("../polluted"), &f.worktree, &f.common_dir)
+                .await,
+            Err(StoreError::StateDirInsideRepository(_))
+        ));
+        assert!(!f.worktree.as_path().join("polluted").exists());
+        assert!(!f.common_dir.join("polluted").exists());
+    }
+
+    #[tokio::test]
+    async fn traversal_through_symlink_to_repo_parent_then_rejected_without_changing_permissions() {
+        use std::os::unix::fs::symlink;
+
+        let f = StoreFixture::new("symlink-dotdot-perms");
+        fs::set_permissions(f.worktree.as_path(), Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&f.common_dir, Permissions::from_mode(0o755)).unwrap();
+        let wt_sub = f.worktree.as_path().join("sub");
+        let common_sub = f.common_dir.join("sub");
+        fs::create_dir_all(&wt_sub).unwrap();
+        fs::create_dir_all(&common_sub).unwrap();
+        let wt_link = f.base.join("wt-link");
+        let common_link = f.base.join("common-link");
+        symlink(&wt_sub, &wt_link).unwrap();
+        symlink(&common_sub, &common_link).unwrap();
+
+        assert!(matches!(
+            AtomicJsonReviewStore::new(wt_link.join(".."), &f.worktree, &f.common_dir).await,
+            Err(StoreError::StateDirInsideRepository(_))
+        ));
+        assert!(matches!(
+            AtomicJsonReviewStore::new(common_link.join(".."), &f.worktree, &f.common_dir).await,
+            Err(StoreError::StateDirInsideRepository(_))
+        ));
+        assert_eq!(
+            fs::symlink_metadata(f.worktree.as_path())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o755
+        );
+        assert_eq!(
+            fs::symlink_metadata(&f.common_dir)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o755
+        );
+    }
+
+    #[tokio::test]
     async fn read_only_state_dir_then_fails_and_preserves_mode_0500() {
         let f = StoreFixture::new("readonly-dir");
         fs::create_dir_all(&f.state_dir).unwrap();
@@ -645,6 +723,46 @@ mod tests {
             })
         ));
         assert_eq!(fs::read_to_string(&path).unwrap(), future);
+    }
+
+    #[tokio::test]
+    async fn unreadable_record_file_then_returns_permission_error_without_truncating() {
+        let f = StoreFixture::new("unreadable-record");
+        let store = AtomicJsonReviewStore::new(f.state_dir.clone(), &f.worktree, &f.common_dir)
+            .await
+            .unwrap();
+        let branch = BranchKey::named("refs/heads/unreadable").unwrap();
+        let path = store.record_path(&f.worktree, &branch);
+
+        let content = r#"{"schema_version":1,"sentinel":"keep"}"#;
+        fs::write(&path, content).unwrap();
+        fs::set_permissions(&path, Permissions::from_mode(0o000)).unwrap();
+
+        let result = store.load(&f.worktree, &branch).await;
+        fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
+
+        assert!(matches!(result, Err(StoreError::PermissionError { .. })));
+        assert_eq!(fs::read_to_string(&path).unwrap(), content);
+    }
+
+    #[tokio::test]
+    async fn symlink_record_file_then_returns_unsafe_state_path() {
+        use std::os::unix::fs::symlink;
+
+        let f = StoreFixture::new("symlink-record");
+        let store = AtomicJsonReviewStore::new(f.state_dir.clone(), &f.worktree, &f.common_dir)
+            .await
+            .unwrap();
+        let branch = BranchKey::named("refs/heads/symlink").unwrap();
+        let path = store.record_path(&f.worktree, &branch);
+        let target = f.base.join("outside.json");
+        fs::write(&target, "{}").unwrap();
+        symlink(&target, &path).unwrap();
+
+        assert!(matches!(
+            store.load(&f.worktree, &branch).await,
+            Err(StoreError::UnsafeStatePath(_))
+        ));
     }
 
     #[test]

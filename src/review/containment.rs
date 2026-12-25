@@ -68,7 +68,8 @@ pub(crate) fn is_path_allowed(
 ) -> bool {
     validate_relative_path(relative_path).is_some()
         && (tracked_paths.contains(relative_path)
-            || visible_untracked_paths.contains(relative_path))
+            || (visible_untracked_paths.contains(relative_path)
+                && !has_hidden_segment(relative_path)))
 }
 
 fn walk_contained_regular_file(root: &WorktreeRoot, segments: &[&str]) -> Option<PathBuf> {
@@ -104,7 +105,9 @@ pub(crate) fn open_and_read_contained(
     let Some(segments) = validate_relative_path(relative_path) else {
         return ContainedFileResolution::NotFoundOrUnauthorized;
     };
-    if !tracked_paths.contains(relative_path) && !visible_untracked_paths.contains(relative_path) {
+    let allowed = tracked_paths.contains(relative_path)
+        || (visible_untracked_paths.contains(relative_path) && !has_hidden_segment(relative_path));
+    if !allowed {
         return ContainedFileResolution::NotFoundOrUnauthorized;
     }
     let Some(candidate) = walk_contained_regular_file(root, &segments) else {
@@ -280,6 +283,24 @@ mod tests {
             ".hidden/secret.md"
         ));
         assert!(is_visible_untracked_regular_file(&f.root, "docs/notes.md"));
+    }
+
+    #[test]
+    fn hidden_path_in_visible_untracked_set_then_rejected_by_containment() {
+        let f = Fixture::new("unvalidated-visible-untracked");
+        f.write(".hidden/secret.md", b"secret");
+        let tracked = HashSet::new();
+        let visible_untracked = HashSet::from([".hidden/secret.md".into()]);
+
+        assert!(!is_path_allowed(
+            ".hidden/secret.md",
+            &tracked,
+            &visible_untracked
+        ));
+        assert_eq!(
+            open_and_read_contained(&f.root, ".hidden/secret.md", &tracked, &visible_untracked),
+            ContainedFileResolution::NotFoundOrUnauthorized
+        );
     }
 
     #[test]
