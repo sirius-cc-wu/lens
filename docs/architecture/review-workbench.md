@@ -10,7 +10,7 @@ generated: { by: "agent/thinker", at: "2026-12-26T00:25:00+08:00" }
 
 # Live Spec and PR Review Workbench Architecture
 
-Provenance: [REQ-REVIEW-WORKBENCH](../requirements/review-workbench.md) · [VISION](../../VISION.md) · Accepted ADRs: [ADR-002](../decisions/adr-002-loopback-viewer-scope.md), [ADR-007](../decisions/adr-007-poll-known-document-paths.md), [ADR-017](../decisions/adr-017-session-plantuml-server.md), [ADR-022](../decisions/adr-022-per-user-background-service.md), [ADR-024](../decisions/adr-024-background-service-stop-command.md), [ADR-025](../decisions/adr-025-in-browser-source-code-rendering.md), [ADR-027](../decisions/adr-027-native-parser-math-pulldown-cmark-013.md).
+Provenance: [REQ-REVIEW-WORKBENCH](../requirements/review-workbench.md) · [VISION](../../VISION.md) · Accepted ADRs: [ADR-002](../decisions/adr-002-loopback-viewer-scope.md), [ADR-007](../decisions/adr-007-poll-known-document-paths.md), [ADR-017](../decisions/adr-017-session-plantuml-server.md), [ADR-022](../decisions/adr-022-per-user-background-service.md), [ADR-024](../decisions/adr-024-background-service-stop-command.md), [ADR-025](../decisions/adr-025-in-browser-source-code-rendering.md), [ADR-027](../decisions/adr-027-native-parser-math-pulldown-cmark-013.md), [ADR-028](../decisions/adr-028-unix-only-platform-scope.md).
 
 ## 1. Logical Topology & Module Layout
 
@@ -60,7 +60,6 @@ flowchart LR
 - `src/main.rs` / `src/lib.rs`: Add `Review` and nested `Export` subcommands (preserving `lens [TARGET]`, `--scope`, `stop`, `./review`, `./export`); expose `#[doc(hidden)] pub async fn review` and `review_export`.
 - `src/service/{protocol,client,server}.rs`: Add `ServiceRequest::Review(ReviewRequest)` and `ManagedSession::{Document(ViewerSession), Review(ReviewSession)}`; update `ServiceController::stop` to drain retained sessions **concurrently** within `SHUTDOWN_DRAIN_TIMEOUT = 1000ms` **before** replying `ServiceResponse::Stopped`.
 - `src/viewer/capability.rs`: Promote `inject_capability` to `pub(crate)` and add `/review/diagrams/` (`<img src>`) and `/review/view/` (`<a href>`) prefixes.
-- `src/service/endpoint/windows.rs`: Promote/extend `current_user_sid` and `SecurityDescriptor` to `pub(crate)` with an inheritable directory/file SDDL helper (`D:P(A;OICI;GA;;;SY)(A;OICI;GA;;;{user_sid})`).
 - Visibility promotions only: `markdown::LENS_OPTIONS`, `source_link::{read_bounded_bytes_from_file, BoundedRead}`, `viewer::generate_session_token`, `viewer::page::{content_security_policy, katex_script, katex_stylesheet, mermaid_script}`, `viewer::rendering::{renderer_client, request_diagram}` → `pub(crate)`.
 
 ### Ports & `Cargo.toml` Delta
@@ -72,7 +71,7 @@ flowchart LR
 | `ClockPort` | `SystemClock` | Deterministic RFC 3339 UTC formatting (`YYYY-MM-DDTHH:MM:SSZ`) from `std::time::SystemTime`. |
 
 - `tokio = "=1.35.1"`: add `"process"` and `"sync"` features.
-- Add one pure-Rust SHA-256 crate (e.g., `sha2`). Windows target: add `windows-sys` `Win32_Storage_FileSystem` if needed for owner-private directory creation/DACL.
+- Add one pure-Rust SHA-256 crate (e.g., `sha2`).
 - Do **not** add `git2`/`gix`, `rusqlite`/`redb`, `notify`, or `chrono`/`time`.
 
 ## 2. Architectural Rules (`A1`–`A9`)
@@ -93,7 +92,7 @@ flowchart LR
 - Resolve `base` strictly: (1) `--base <REF>` (fail loudly, no fallthrough), (2) symbolic `refs/remotes/origin/HEAD` if resolvable to a commit (fall through if dangling), (3) qualified refs `refs/remotes/origin/main` → `refs/heads/main` → `refs/remotes/origin/master` → `refs/heads/master`. Fail if `merge-base(base, HEAD)` is absent.
 - Diff `merge-base..working-tree` via `git diff -z --raw -M <merge_base>` (exposing `old_mode`/`new_mode`), excluding entries whose active/deleted mode is `120000` (symlink) or `160000` (submodule) across `A`/`M`/`D`/`R`/`T` (mapping regular-file `T`/`U` to `Modified`). List untracked candidates via `git ls-files -z --others --exclude-standard` and **filter them through containment checks before admitting them to the sidebar** (excluding untracked hidden paths and symlinks). Collect `tracked_paths` via `git ls-files -z -s` excluding `120000`/`160000`.
 
-`review::containment` must reject `..`, empty/NUL/drive-prefix segments, and `.git` segments (case-insensitive), requiring either membership in `tracked_paths` (allowing tracked dotfiles and tracked `.gitignore` matches) or a visible non-ignored untracked regular file with **no hidden component in any segment**. It must open authorized files once without following symlinks (Unix `O_NOFOLLOW` + `fstat` regular file; Windows reparse-point check + `is_file`), reading via `read_bounded_bytes_from_file(file, 2_097_152)` **before** NUL/UTF-8 checks. Rejections, symlinks, dirs, FIFO/socket/devices, missing non-deleted paths, and unreadable files collapse to uniform `HTTP 404` with zero leakage. Realizes `R1`, `R2`, `R3`.
+`review::containment` must reject `..`, empty/NUL/drive-prefix segments, and `.git` segments (case-insensitive), requiring either membership in `tracked_paths` (allowing tracked dotfiles and tracked `.gitignore` matches) or a visible non-ignored untracked regular file with **no hidden component in any segment**. It must open authorized files once without following symlinks (POSIX `O_NOFOLLOW` + `fstat` regular-file check), reading via `read_bounded_bytes_from_file(file, 2_097_152)` **before** NUL/UTF-8 checks. Rejections, symlinks, dirs, FIFO/socket/devices, missing non-deleted paths, and unreadable files collapse to uniform `HTTP 404` with zero leakage. Realizes `R1`, `R2`, `R3`.
 
 ### A4: Type-Anchored Domain Invariants
 
@@ -122,7 +121,7 @@ flowchart LR
 
 ### A7: `AtomicJsonReviewStore` & Zero Repo Pollution
 
-Resolve state dir from the invoking request's `state_dir_override` (`LENS_STATE_DIR`) → `xdg_state_home` (`$XDG_STATE_HOME/lens/review`) → platform local-state dir (`$HOME/.local/state/lens/review`, `%LOCALAPPDATA%\lens\review`). **Reject** any resolved directory whose canonical path (or nearest existing ancestor) equals or lies inside `WorktreeRoot` or `git-common-dir` (covers linked worktrees). Enforce owner-only permissions (`0700`/`0600` Unix; inheritable owner-only DACL Windows) and fail non-zero if unwritable/unsecurable with **zero** fallback to repo or `.git/` writes.
+Resolve state dir from the invoking request's `state_dir_override` (`LENS_STATE_DIR`) → `xdg_state_home` (`$XDG_STATE_HOME/lens/review`) → `$HOME/.local/state/lens/review`. **Reject** any resolved directory whose canonical path (or nearest existing ancestor) equals or lies inside `WorktreeRoot` or `git-common-dir` (covers linked worktrees). Enforce POSIX owner-only permissions (`0700` dir, `0600` file) and fail non-zero if unwritable/unsecurable with **zero** fallback to repo or `.git/` writes.
 
 Key: `<state_dir>/<sha256(canonical_worktree + "\0" + branch_key)>.json`. Writes hold a per-key `Arc<tokio::sync::Mutex<()>>`, write UTF-8 JSON to a sibling temp file, `sync_all()`, and atomically rename (syncing parent dir on Unix). Persisted schema (`schema_version: 1`):
 
@@ -211,7 +210,7 @@ sequenceDiagram
 | Condition | Required Behavior |
 |---|---|
 | Missing/invalid token (route, `<img>`, SSE) | `HTTP 401` before inspecting files, cache, or store. |
-| Traversal, `.git` (any case), symlink, dir, FIFO/socket/device, untracked hidden component, untracked ignored file, missing non-deleted path, unreadable file | Uniform `HTTP 404` with zero leakage; `O_NOFOLLOW`/reparse-point single-open. |
+| Traversal, `.git` (any case), symlink, dir, FIFO/socket/device, untracked hidden component, untracked ignored file, missing non-deleted path, unreadable file | Uniform `HTTP 404` with zero leakage; `O_NOFOLLOW` single-open. |
 | Authorized regular file `> 2,097,152` bytes | `HTTP 200` oversized notice without reading past 2 MB (before NUL/UTF-8 check). |
 | Authorized regular file `<= 2 MB`, NUL/invalid UTF-8 | `HTTP 200` binary notice (`file` comments stay active; `lines`/`section` orphan). |
 | Deleted changed file | Sidebar status `deleted`; `/review/view/*` returns `HTTP 200` deleted notice; comments orphan. |
