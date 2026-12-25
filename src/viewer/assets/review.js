@@ -1146,11 +1146,21 @@
           const branchChanged = Boolean(data.branch && data.branch !== activeBranch);
           if (branchChanged) {
             applySidebarData(data);
+            if (commentsUI) {
+              commentsUI.refreshComments().catch(() => {
+                return;
+              });
+            }
             return;
           }
           if (wasFrozen && !data.branch_frozen && String(data.snapshot_id) !== activeSnapshotId) {
             resetContextToSnapshot(data, true);
             applySidebarData(data);
+            if (commentsUI) {
+              commentsUI.refreshComments().catch(() => {
+                return;
+              });
+            }
             return;
           }
           const freezeChanged = Boolean(data.branch_frozen) !== wasFrozen;
@@ -1178,6 +1188,11 @@
               resetContextToSnapshot(data, Boolean(shell.dataset.activePath));
               renderBanners();
               applySidebarData(data);
+              if (commentsUI) {
+                commentsUI.refreshComments().catch(() => {
+                  return;
+                });
+              }
               return;
             }
           } else {
@@ -1186,6 +1201,11 @@
           refreshSectionStatusesInPlace().catch(() => {
             return;
           });
+          if (commentsUI) {
+            commentsUI.refreshComments().catch(() => {
+              return;
+            });
+          }
         })
         .catch(() => {
           return;
@@ -1371,7 +1391,6 @@
         authHeaders,
         showTransientError,
         loadSidebar,
-        encodeReviewPath,
       });
     }
     bindHeaderActions();

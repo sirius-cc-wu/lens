@@ -268,7 +268,7 @@ where
     .await
     .context("Failed to build initial review snapshot")?;
     if record_changed {
-        let _ = store.save(&initial_snapshot.worktree, &record).await;
+        store.save(&initial_snapshot.worktree, &record).await?;
     }
 
     let session_token = crate::viewer::generate_session_token()?;

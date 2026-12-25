@@ -1,8 +1,6 @@
 use std::{
     cmp::Ordering,
     collections::{BTreeMap, HashMap, HashSet},
-    fs,
-    io::ErrorKind,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -29,10 +27,7 @@ use super::{
     views::{error_response, query_param},
     GitPort,
 };
-use crate::{
-    source_link::{read_bounded_bytes_from_file, BoundedRead},
-    target::{document_kind, DocumentKind},
-};
+use crate::target::{document_kind, DocumentKind};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ReviewExportFormat {
@@ -341,65 +336,27 @@ fn inspect_file_for_export(
     tracked_paths: &HashSet<String>,
     visible_untracked_paths: &HashSet<String>,
 ) -> ExportFileState {
-    if !containment::is_path_allowed(relative_path, tracked_paths, visible_untracked_paths) {
-        return ExportFileState::MissingOrUnauthorized;
-    }
-    let Some(segments) = containment::validate_relative_path(relative_path) else {
-        return ExportFileState::MissingOrUnauthorized;
-    };
-    let mut candidate = root.as_path().to_path_buf();
-    for (index, segment) in segments.iter().enumerate() {
-        candidate.push(segment);
-        match fs::symlink_metadata(&candidate) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() {
-                    return ExportFileState::MissingOrUnauthorized;
-                }
-                let is_last = index + 1 == segments.len();
-                if (!is_last && !meta.is_dir()) || (is_last && !meta.file_type().is_file()) {
-                    return ExportFileState::MissingOrUnauthorized;
-                }
-            }
-            Err(err) if err.kind() == ErrorKind::PermissionDenied => {
-                return ExportFileState::UnreadableExisting;
-            }
-            Err(_) => {
-                return ExportFileState::MissingOrUnauthorized;
-            }
+    match containment::open_and_read_contained(
+        root,
+        relative_path,
+        tracked_paths,
+        visible_untracked_paths,
+    ) {
+        containment::ContainedFileResolution::Text { path, content, .. } => {
+            let sections = matches!(
+                document_kind(Path::new(&path)),
+                Some(DocumentKind::Markdown)
+            )
+            .then(|| partition_markdown_sections(&content));
+            ExportFileState::Text { content, sections }
         }
-    }
-    let Some(file) = containment::open_regular_file_nofollow(&candidate) else {
-        return match fs::symlink_metadata(&candidate) {
-            Ok(meta) if !meta.file_type().is_symlink() && meta.file_type().is_file() => {
-                ExportFileState::UnreadableExisting
-            }
-            _ => ExportFileState::MissingOrUnauthorized,
-        };
-    };
-    if !fs::canonicalize(&candidate)
-        .map(|resolved| resolved.starts_with(root.as_path()))
-        .unwrap_or(false)
-    {
-        return ExportFileState::MissingOrUnauthorized;
-    }
-    match read_bounded_bytes_from_file(file, containment::MAX_REVIEW_FILE_BYTES) {
-        BoundedRead::TooLarge { .. } => ExportFileState::Oversized,
-        BoundedRead::Unreadable => ExportFileState::UnreadableExisting,
-        BoundedRead::Ok { bytes, .. } => {
-            if bytes.contains(&0) {
-                return ExportFileState::Binary;
-            }
-            match String::from_utf8(bytes) {
-                Ok(content) => {
-                    let sections = matches!(
-                        document_kind(Path::new(relative_path)),
-                        Some(DocumentKind::Markdown)
-                    )
-                    .then(|| partition_markdown_sections(&content));
-                    ExportFileState::Text { content, sections }
-                }
-                Err(_) => ExportFileState::Binary,
-            }
+        containment::ContainedFileResolution::Binary { .. } => ExportFileState::Binary,
+        containment::ContainedFileResolution::Oversized { .. } => ExportFileState::Oversized,
+        containment::ContainedFileResolution::NotFoundOrUnauthorized => {
+            ExportFileState::MissingOrUnauthorized
+        }
+        containment::ContainedFileResolution::UnreadableExisting => {
+            ExportFileState::UnreadableExisting
         }
     }
 }
@@ -542,15 +499,111 @@ pub(super) async fn export_handler(
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
+    use std::{fs, future::Future, os::unix::fs::PermissionsExt, pin::Pin};
 
+    use axum::{
+        body::{Body, HttpBody},
+        http::Request,
+    };
     use serde_json::Value;
+    use tokio::sync::watch as tokio_watch;
+    use tower::ServiceExt;
 
     use super::*;
-    use crate::review::{
-        comments::hash_sha256_hex,
-        types::{CommentBody, CommentId, CommentState, CommitSha, LineRange, ReviewComment},
+    use crate::{
+        review::{
+            comments::hash_sha256_hex,
+            git::GitError,
+            routes::router,
+            snapshot::build_review_snapshot,
+            store::StoreError,
+            types::{
+                ChangedFile, CommentBody, CommentId, CommentState, CommitSha, FileStatus,
+                LineRange, ReviewComment, SnapshotId,
+            },
+            ClockPort, ReviewStorePort, WorktreeIdentity, WorktreeSnapshot,
+        },
+        viewer::renderer_client,
     };
+
+    const TEST_TOKEN: &str = "deadbeef01234567deadbeef01234567";
+
+    struct FakeGit {
+        snapshot: WorktreeSnapshot,
+    }
+
+    impl GitPort for FakeGit {
+        fn inspect_worktree<'a>(
+            &'a self,
+            _invocation_directory: &'a Path,
+            _target: Option<&'a Path>,
+            _explicit_base: Option<&'a str>,
+        ) -> Pin<Box<dyn Future<Output = Result<WorktreeSnapshot, GitError>> + Send + 'a>> {
+            let snapshot = self.snapshot.clone();
+            Box::pin(async move { Ok(snapshot) })
+        }
+
+        fn inspect_worktree_identity<'a>(
+            &'a self,
+            _invocation_directory: &'a Path,
+            _target: Option<&'a Path>,
+        ) -> Pin<Box<dyn Future<Output = Result<WorktreeIdentity, GitError>> + Send + 'a>> {
+            let identity = WorktreeIdentity {
+                worktree: self.snapshot.worktree.clone(),
+                git_common_dir: self.snapshot.git_common_dir.clone(),
+                branch: self.snapshot.branch.clone(),
+                tracked_paths: self.snapshot.tracked_paths.clone(),
+                visible_untracked_paths: self.snapshot.visible_untracked_paths.clone(),
+            };
+            Box::pin(async move { Ok(identity) })
+        }
+
+        fn current_branch<'a>(
+            &'a self,
+            _worktree: &'a Path,
+        ) -> Pin<Box<dyn Future<Output = Result<BranchKey, GitError>> + Send + 'a>> {
+            let branch = self.snapshot.branch.clone();
+            Box::pin(async move { Ok(branch) })
+        }
+    }
+
+    struct NullStore;
+
+    impl ReviewStorePort for NullStore {
+        fn load<'a>(
+            &'a self,
+            worktree: &'a WorktreeRoot,
+            branch: &'a BranchKey,
+        ) -> Pin<Box<dyn Future<Output = Result<ReviewRecord, StoreError>> + Send + 'a>> {
+            let record = ReviewRecord::new(worktree, branch.clone());
+            Box::pin(async move { Ok(record) })
+        }
+
+        fn save<'a>(
+            &'a self,
+            _worktree: &'a WorktreeRoot,
+            _record: &'a ReviewRecord,
+        ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+            Box::pin(async move { Ok(()) })
+        }
+    }
+
+    struct FixedClock;
+
+    impl ClockPort for FixedClock {
+        fn now_rfc3339(&self) -> String {
+            "2026-12-26T00:00:00Z".to_owned()
+        }
+    }
+
+    async fn response_text(response: Response) -> String {
+        let mut body = response.into_body();
+        let mut bytes = Vec::new();
+        while let Some(chunk) = body.data().await {
+            bytes.extend_from_slice(&chunk.unwrap());
+        }
+        String::from_utf8(bytes).unwrap()
+    }
 
     fn published_comment(
         id: &str,
@@ -765,5 +818,208 @@ mod tests {
 
         assert!(!payload.comments[0].orphaned);
         assert!(payload.comments[1].orphaned);
+    }
+
+    #[tokio::test]
+    async fn export_http_route_then_enforces_auth_formats_and_live_section_order() {
+        let dir =
+            std::env::temp_dir().join(format!("lens-review-export-http-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("docs")).unwrap();
+        fs::write(
+            dir.join("docs/guide.md"),
+            "# First\nfirst body\n# Second\nsecond body\n",
+        )
+        .unwrap();
+        let worktree = WorktreeRoot::new(dir.clone()).unwrap();
+        let branch = BranchKey::named("refs/heads/feat").unwrap();
+        let ws = WorktreeSnapshot {
+            worktree: worktree.clone(),
+            git_common_dir: dir.join(".git"),
+            branch: branch.clone(),
+            base: "origin/main".to_owned(),
+            head_sha: CommitSha::new("a".repeat(40)).unwrap(),
+            tracked_paths: HashSet::from(["docs/guide.md".to_owned()]),
+            visible_untracked_paths: HashSet::new(),
+            changed_files: vec![ChangedFile {
+                path: "docs/guide.md".to_owned(),
+                status: FileStatus::Modified,
+            }],
+        };
+        let mut record = ReviewRecord::new(&worktree, branch.clone());
+        record.section_orders.insert(
+            "docs/guide.md".to_owned(),
+            vec![
+                SectionKey {
+                    heading_path: vec!["Second".to_owned()],
+                    occurrence: 0,
+                },
+                SectionKey {
+                    heading_path: vec!["First".to_owned()],
+                    occurrence: 0,
+                },
+            ],
+        );
+        record.comments = vec![
+            ReviewComment {
+                id: CommentId::new("d1").unwrap(),
+                created_at: "2026-12-26T00:00:01Z".into(),
+                severity: Severity::Blocker,
+                state: CommentState::Draft,
+                body: CommentBody::new("draft hidden").unwrap(),
+                anchor: Anchor::Section {
+                    path: "docs/guide.md".into(),
+                    heading_path: vec!["First".into()],
+                    occurrence: 0,
+                },
+                anchor_hash: Some("hd".into()),
+                snippet: Some("draft".into()),
+                orphaned: false,
+            },
+            published_comment(
+                "02",
+                Severity::Blocker,
+                Anchor::Section {
+                    path: "docs/guide.md".into(),
+                    heading_path: vec!["Second".into()],
+                    occurrence: 0,
+                },
+                Some("h2"),
+                Some("second body"),
+                false,
+                "2026-12-26T00:00:02Z",
+            ),
+            published_comment(
+                "01",
+                Severity::Blocker,
+                Anchor::Section {
+                    path: "docs/guide.md".into(),
+                    heading_path: vec!["First".into()],
+                    occurrence: 0,
+                },
+                Some("h1"),
+                Some("first body"),
+                false,
+                "2026-12-26T00:00:03Z",
+            ),
+        ];
+        let initial = build_review_snapshot(SnapshotId::new(1), ws.clone());
+        let (_shutdown_tx, shutdown_rx) = tokio_watch::channel(false);
+        let state = Arc::new(ReviewAppState::new(
+            Arc::new(FakeGit { snapshot: ws }),
+            Arc::new(NullStore),
+            Arc::new(FixedClock),
+            None,
+            initial,
+            record,
+            TEST_TOKEN.to_owned(),
+            renderer_client().unwrap(),
+            "http://127.0.0.1:1".to_owned(),
+            shutdown_rx,
+        ));
+        let app = router(state);
+
+        let unauthorized = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/review/export")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+
+        let default_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/review/export")
+                    .header("X-Lens-Token", TEST_TOKEN)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(default_res.status(), StatusCode::OK);
+        assert_eq!(
+            default_res
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("text/markdown; charset=utf-8")
+        );
+        let default_body = response_text(default_res).await;
+        assert!(default_body.starts_with("# Review Comments\n"));
+        assert!(!default_body.contains("draft hidden"));
+        assert!(default_body.find("§ First").unwrap() < default_body.find("§ Second").unwrap());
+
+        let md_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/review/export?format=markdown")
+                    .header("X-Lens-Token", TEST_TOKEN)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(md_res.status(), StatusCode::OK);
+        assert_eq!(
+            md_res
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("text/markdown; charset=utf-8")
+        );
+        assert_eq!(response_text(md_res).await, default_body);
+
+        let json_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/review/export?format=json")
+                    .header("X-Lens-Token", TEST_TOKEN)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(json_res.status(), StatusCode::OK);
+        assert_eq!(
+            json_res
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("application/json")
+        );
+        let json_value: Value = serde_json::from_str(&response_text(json_res).await).unwrap();
+        assert_eq!(json_value["schema_version"], 1);
+        let comments = json_value["comments"].as_array().unwrap();
+        let ids: Vec<&str> = comments
+            .iter()
+            .map(|comment| comment["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, vec!["01", "02"]);
+
+        let invalid_res = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/review/export?format=yaml")
+                    .header("X-Lens-Token", TEST_TOKEN)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(invalid_res.status(), StatusCode::BAD_REQUEST);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -150,7 +150,8 @@ pub(crate) fn load_cached_file_entry(
         ContainedFileResolution::Binary { revision, .. } => {
             Some(CachedFileEntry::Binary { revision })
         }
-        ContainedFileResolution::NotFoundOrUnauthorized => None,
+        ContainedFileResolution::NotFoundOrUnauthorized
+        | ContainedFileResolution::UnreadableExisting => None,
     }
 }
 

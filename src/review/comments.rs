@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     path::Path,
     sync::Arc,
 };
@@ -20,7 +20,7 @@ use super::{
     state::{ReviewAppState, ReviewEvent},
     types::{
         Anchor, CommentBody, CommentId, CommentState, CommitSha, LineRange, ReviewComment,
-        ReviewRecord, Severity, SnapshotId,
+        ReviewRecord, Severity, SnapshotId, WorktreeRoot,
     },
     views::{
         conflict_response, error_response, lookup_snapshot_for_view, resolve_entry_for_view,
@@ -162,22 +162,32 @@ pub(crate) fn collect_uncached_comment_paths(
     paths
 }
 
-pub(crate) fn load_uncached_comment_entries(
-    snapshot: &ReviewSnapshot,
+fn load_comment_entries_for_paths(
+    worktree: &WorktreeRoot,
+    tracked_paths: &HashSet<String>,
+    visible_untracked_paths: &HashSet<String>,
     paths: &[String],
 ) -> HashMap<String, Option<CachedFileEntry>> {
     paths
         .iter()
         .map(|path| {
-            let entry = load_cached_file_entry(
-                &snapshot.worktree,
-                path,
-                &snapshot.tracked_paths,
-                &snapshot.visible_untracked_paths,
-            );
+            let entry =
+                load_cached_file_entry(worktree, path, tracked_paths, visible_untracked_paths);
             (path.clone(), entry)
         })
         .collect()
+}
+
+pub(crate) fn load_uncached_comment_entries(
+    snapshot: &ReviewSnapshot,
+    paths: &[String],
+) -> HashMap<String, Option<CachedFileEntry>> {
+    load_comment_entries_for_paths(
+        &snapshot.worktree,
+        &snapshot.tracked_paths,
+        &snapshot.visible_untracked_paths,
+        paths,
+    )
 }
 
 fn cached_entry_anchor_state(entry: Option<&CachedFileEntry>) -> FileAnchorState<'_> {
@@ -433,7 +443,7 @@ pub(super) async fn create_comment(
             );
         }
     };
-    let comment = ReviewComment {
+    let mut comment = ReviewComment {
         id,
         created_at: state.clock.now_rfc3339(),
         severity: payload.severity,
@@ -445,22 +455,86 @@ pub(super) async fn create_comment(
         orphaned: false,
     };
 
+    let head_section_order = if meta.is_head {
+        match &entry {
+            CachedFileEntry::Text {
+                sections: Some(sections),
+                ..
+            } => Some(sections.iter().map(|s| s.key.clone()).collect()),
+            _ => None,
+        }
+    } else {
+        enum HeadLookup {
+            Deleted,
+            Cached(CachedFileEntry),
+            Uncached {
+                worktree: WorktreeRoot,
+                tracked_paths: HashSet<String>,
+                visible_untracked_paths: HashSet<String>,
+            },
+        }
+        let head_lookup = {
+            let cache = state
+                .snapshots
+                .read()
+                .expect("snapshot cache lock should not poison");
+            let head = cache.head();
+            if head.deleted_paths.contains(&path) {
+                HeadLookup::Deleted
+            } else if let Some(cached) = head.file_entry(&path) {
+                HeadLookup::Cached(cached.clone())
+            } else {
+                HeadLookup::Uncached {
+                    worktree: head.worktree.clone(),
+                    tracked_paths: head.tracked_paths.clone(),
+                    visible_untracked_paths: head.visible_untracked_paths.clone(),
+                }
+            }
+        };
+        let head_entry = match head_lookup {
+            HeadLookup::Deleted => None,
+            HeadLookup::Cached(cached) => Some(cached),
+            HeadLookup::Uncached {
+                worktree,
+                tracked_paths,
+                visible_untracked_paths,
+            } => {
+                let path_for_load = path.clone();
+                tokio::task::spawn_blocking(move || {
+                    let paths = [path_for_load.clone()];
+                    load_comment_entries_for_paths(
+                        &worktree,
+                        &tracked_paths,
+                        &visible_untracked_paths,
+                        &paths,
+                    )
+                    .remove(&path_for_load)
+                    .flatten()
+                })
+                .await
+                .ok()
+                .flatten()
+            }
+        };
+        comment.orphaned =
+            evaluate_comment_orphaned(&comment, cached_entry_anchor_state(head_entry.as_ref()));
+        match &head_entry {
+            Some(CachedFileEntry::Text {
+                sections: Some(sections),
+                ..
+            }) => Some(sections.iter().map(|s| s.key.clone()).collect()),
+            _ => None,
+        }
+    };
+
     let mut next_record = state
         .record
         .read()
         .expect("record lock should not poison")
         .clone();
     next_record.comments.push(comment.clone());
-    if meta.is_head {
-        if let CachedFileEntry::Text {
-            sections: Some(sections),
-            ..
-        } = &entry
-        {
-            next_record
-                .section_orders
-                .insert(path, sections.iter().map(|s| s.key.clone()).collect());
-        }
+    if let Some(order) = head_section_order {
+        next_record.section_orders.insert(path, order);
     }
     if let Err(err) = state.store.save(&state.worktree, &next_record).await {
         return error_response(
@@ -1585,5 +1659,253 @@ mod tests {
             .find(|c| c.id.as_str() == c1_id)
             .unwrap();
         assert_eq!(first.snapshot_sha().unwrap().as_str(), "a".repeat(40));
+    }
+
+    #[tokio::test]
+    async fn comment_created_and_published_on_retained_non_head_snapshot_then_marks_orphaned_against_head(
+    ) {
+        let f = Fixture::new("non-head-orphan");
+        f.write(
+            "docs/spec.md",
+            b"# One\nFirst body.\n# Two\nOriginal section.\n",
+        );
+        f.write("lib/unchanged.rs", b"fn original() {}\n");
+        let ws1 = f.snapshot(
+            vec!["docs/spec.md", "lib/unchanged.rs"],
+            vec![
+                ChangedFile {
+                    path: "docs/spec.md".to_owned(),
+                    status: FileStatus::Modified,
+                },
+                ChangedFile {
+                    path: "lib/unchanged.rs".to_owned(),
+                    status: FileStatus::Modified,
+                },
+            ],
+            'a',
+        );
+        let (state, _store, _tx) = build_state(ws1);
+        let app = router(state.clone());
+
+        f.write(
+            "docs/spec.md",
+            b"# One\nFirst body.\n# Two\nModified section.\n# Three\nAdded.\n",
+        );
+        f.write("lib/unchanged.rs", b"fn rewritten() {}\n");
+        let ws2 = f.snapshot(
+            vec!["docs/spec.md", "lib/unchanged.rs"],
+            vec![ChangedFile {
+                path: "docs/spec.md".to_owned(),
+                status: FileStatus::Modified,
+            }],
+            'b',
+        );
+        state
+            .snapshots
+            .write()
+            .unwrap()
+            .insert(build_review_snapshot(SnapshotId::new(2), ws2));
+
+        let create_sec = app
+            .clone()
+            .oneshot(req(
+                "POST",
+                "/review/comments",
+                Some(json!({
+                    "anchor": { "kind": "section", "path": "docs/spec.md", "heading_path": ["Two"], "occurrence": 0 },
+                    "severity": "Blocker",
+                    "body": "section note",
+                    "snapshot_id": 1
+                })),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(create_sec.status(), StatusCode::CREATED);
+        let sec = response_json(create_sec).await;
+        let sec_id = sec["id"].as_str().unwrap().to_owned();
+        let sec_snippet = sec["snippet"].as_str().unwrap().to_owned();
+        assert_eq!(sec["orphaned"], true);
+        assert!(sec_snippet.contains("Original section."));
+
+        let create_line = app
+            .clone()
+            .oneshot(req(
+                "POST",
+                "/review/comments",
+                Some(json!({
+                    "anchor": { "kind": "lines", "path": "lib/unchanged.rs", "start_line": 1, "end_line": 1 },
+                    "severity": "Question",
+                    "body": "line note",
+                    "snapshot_id": 1
+                })),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(create_line.status(), StatusCode::CREATED);
+        let line = response_json(create_line).await;
+        let line_id = line["id"].as_str().unwrap().to_owned();
+        assert_eq!(line["orphaned"], true);
+        assert_eq!(line["snippet"], "fn original() {}");
+
+        let section_order = state
+            .record
+            .read()
+            .unwrap()
+            .section_orders
+            .get("docs/spec.md")
+            .cloned()
+            .unwrap();
+        assert_eq!(section_order.len(), 3);
+        assert_eq!(section_order[2].heading_path, vec!["Three".to_owned()]);
+
+        for comment_id in [&sec_id, &line_id] {
+            let published = app
+                .clone()
+                .oneshot(req(
+                    "POST",
+                    &format!("/review/comments/{comment_id}/publish"),
+                    Some(json!({ "snapshot_id": 1 })),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(published.status(), StatusCode::OK);
+            let body = response_json(published).await;
+            assert_eq!(body["snapshot_sha"], "a".repeat(40));
+            assert_eq!(body["orphaned"], true);
+        }
+
+        let listed = response_json(
+            app.clone()
+                .oneshot(req("GET", "/review/comments", None))
+                .await
+                .unwrap(),
+        )
+        .await;
+        let listed_items = listed.as_array().unwrap();
+        assert_eq!(listed_items.len(), 2);
+        for item in listed_items {
+            assert_eq!(item["orphaned"], true);
+            assert_eq!(item["snapshot_sha"], "a".repeat(40));
+        }
+        assert_eq!(listed_items[0]["snippet"], sec_snippet);
+        assert_eq!(listed_items[1]["snippet"], "fn original() {}");
+
+        let files = response_json(
+            app.clone()
+                .oneshot(req("GET", "/review/files", None))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(files["specs_and_docs"][0]["path"], "docs/spec.md");
+        assert_eq!(files["specs_and_docs"][0]["orphaned_count"], 1);
+
+        let exported = response_json(
+            app.oneshot(req("GET", "/review/export?format=json", None))
+                .await
+                .unwrap(),
+        )
+        .await;
+        let exported_comments = exported["comments"].as_array().unwrap();
+        assert_eq!(exported_comments.len(), 2);
+        for item in exported_comments {
+            assert_eq!(item["orphaned"], true);
+            assert_eq!(item["snapshot_sha"], "a".repeat(40));
+        }
+        assert_eq!(exported_comments[0]["snippet"], sec_snippet);
+        assert_eq!(exported_comments[1]["snippet"], "fn original() {}");
+    }
+
+    #[tokio::test]
+    async fn publish_with_unknown_snapshot_and_create_on_oversized_file_then_return_409_and_400() {
+        let f = Fixture::new("publish-mismatch-and-oversized");
+        f.write("lib/a.rs", b"fn a() {}\n");
+        f.write(
+            "lib/huge.rs",
+            &vec![b'a'; containment::MAX_REVIEW_FILE_BYTES as usize + 1],
+        );
+        let ws = f.snapshot(
+            vec!["lib/a.rs", "lib/huge.rs"],
+            vec![
+                ChangedFile {
+                    path: "lib/a.rs".to_owned(),
+                    status: FileStatus::Modified,
+                },
+                ChangedFile {
+                    path: "lib/huge.rs".to_owned(),
+                    status: FileStatus::Modified,
+                },
+            ],
+            'a',
+        );
+        let (state, _store, _tx) = build_state(ws);
+        let app = router(state);
+
+        let oversized_res = app
+            .clone()
+            .oneshot(req(
+                "POST",
+                "/review/comments",
+                Some(json!({
+                    "anchor": { "kind": "file", "path": "lib/huge.rs" },
+                    "severity": "Blocker",
+                    "body": "too big",
+                    "snapshot_id": 1
+                })),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(oversized_res.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response_json(oversized_res).await["error"],
+            "invalid_anchor"
+        );
+
+        let created = response_json(
+            app.clone()
+                .oneshot(req(
+                    "POST",
+                    "/review/comments",
+                    Some(json!({
+                        "anchor": { "kind": "file", "path": "lib/a.rs" },
+                        "severity": "Nit",
+                        "body": "draft",
+                        "snapshot_id": 1
+                    })),
+                ))
+                .await
+                .unwrap(),
+        )
+        .await;
+        let comment_id = created["id"].as_str().unwrap().to_owned();
+
+        let publish_one = app
+            .clone()
+            .oneshot(req(
+                "POST",
+                &format!("/review/comments/{comment_id}/publish"),
+                Some(json!({ "snapshot_id": 99 })),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(publish_one.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            response_json(publish_one).await["error"],
+            "snapshot_mismatch"
+        );
+
+        let publish_all = app
+            .oneshot(req(
+                "POST",
+                "/review/comments/publish-all",
+                Some(json!({ "snapshot_id": 99 })),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(publish_all.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            response_json(publish_all).await["error"],
+            "snapshot_mismatch"
+        );
     }
 }

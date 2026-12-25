@@ -1,6 +1,7 @@
 use std::{
     collections::HashSet,
     fs::{self, File, OpenOptions},
+    io::ErrorKind,
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
@@ -30,6 +31,7 @@ pub(crate) enum ContainedFileResolution {
         revision: String,
     },
     NotFoundOrUnauthorized,
+    UnreadableExisting,
 }
 
 pub(crate) fn validate_relative_path(relative_path: &str) -> Option<Vec<&str>> {
@@ -76,20 +78,48 @@ pub(crate) fn is_path_allowed(
         && is_authorized_member(relative_path, tracked_paths, visible_untracked_paths)
 }
 
-fn walk_contained_regular_file(root: &WorktreeRoot, segments: &[&str]) -> Option<PathBuf> {
+enum ContainedWalkResult {
+    RegularFile(PathBuf),
+    NotFoundOrUnauthorized,
+    UnreadableExisting,
+}
+
+fn walk_contained_regular_file_result(
+    root: &WorktreeRoot,
+    segments: &[&str],
+) -> ContainedWalkResult {
     let mut candidate = root.as_path().to_path_buf();
     for (index, segment) in segments.iter().enumerate() {
         candidate.push(segment);
-        let metadata = fs::symlink_metadata(&candidate).ok()?;
-        if metadata.file_type().is_symlink() {
-            return None;
-        }
-        let is_last = index + 1 == segments.len();
-        if (!is_last && !metadata.is_dir()) || (is_last && !metadata.file_type().is_file()) {
-            return None;
+        match fs::symlink_metadata(&candidate) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() {
+                    return ContainedWalkResult::NotFoundOrUnauthorized;
+                }
+                let is_last = index + 1 == segments.len();
+                if (!is_last && !metadata.is_dir()) || (is_last && !metadata.file_type().is_file())
+                {
+                    return ContainedWalkResult::NotFoundOrUnauthorized;
+                }
+            }
+            Err(err) if err.kind() == ErrorKind::PermissionDenied => {
+                return ContainedWalkResult::UnreadableExisting;
+            }
+            Err(_) => {
+                return ContainedWalkResult::NotFoundOrUnauthorized;
+            }
         }
     }
-    Some(candidate)
+    ContainedWalkResult::RegularFile(candidate)
+}
+
+fn walk_contained_regular_file(root: &WorktreeRoot, segments: &[&str]) -> Option<PathBuf> {
+    match walk_contained_regular_file_result(root, segments) {
+        ContainedWalkResult::RegularFile(path) => Some(path),
+        ContainedWalkResult::NotFoundOrUnauthorized | ContainedWalkResult::UnreadableExisting => {
+            None
+        }
+    }
 }
 
 pub(crate) fn is_visible_untracked_regular_file(root: &WorktreeRoot, relative_path: &str) -> bool {
@@ -111,11 +141,18 @@ pub(crate) fn open_and_read_contained(
     if !is_authorized_member(relative_path, tracked_paths, visible_untracked_paths) {
         return ContainedFileResolution::NotFoundOrUnauthorized;
     }
-    let Some(candidate) = walk_contained_regular_file(root, &segments) else {
-        return ContainedFileResolution::NotFoundOrUnauthorized;
+    let candidate = match walk_contained_regular_file_result(root, &segments) {
+        ContainedWalkResult::RegularFile(path) => path,
+        ContainedWalkResult::NotFoundOrUnauthorized => {
+            return ContainedFileResolution::NotFoundOrUnauthorized;
+        }
+        ContainedWalkResult::UnreadableExisting => {
+            return ContainedFileResolution::UnreadableExisting;
+        }
     };
-    let Some(file) = open_regular_file_nofollow(&candidate) else {
-        return ContainedFileResolution::NotFoundOrUnauthorized;
+    let file = match open_regular_file_nofollow_result(&candidate) {
+        Ok(file) => file,
+        Err(resolution) => return resolution,
     };
     if !fs::canonicalize(&candidate)
         .map(|p| p.starts_with(root.as_path()))
@@ -148,17 +185,38 @@ pub(crate) fn open_and_read_contained(
             max_allowed: MAX_REVIEW_FILE_BYTES,
             revision,
         },
-        BoundedRead::Unreadable => ContainedFileResolution::NotFoundOrUnauthorized,
+        BoundedRead::Unreadable => ContainedFileResolution::UnreadableExisting,
     }
 }
 
-pub(crate) fn open_regular_file_nofollow(path: &Path) -> Option<File> {
+fn open_regular_file_nofollow_result(path: &Path) -> Result<File, ContainedFileResolution> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
-        .ok()?;
-    file.metadata().ok()?.file_type().is_file().then_some(file)
+        .map_err(|err| {
+            if err.kind() == ErrorKind::PermissionDenied {
+                ContainedFileResolution::UnreadableExisting
+            } else {
+                ContainedFileResolution::NotFoundOrUnauthorized
+            }
+        })?;
+    let metadata = file.metadata().map_err(|err| {
+        if err.kind() == ErrorKind::PermissionDenied {
+            ContainedFileResolution::UnreadableExisting
+        } else {
+            ContainedFileResolution::NotFoundOrUnauthorized
+        }
+    })?;
+    if metadata.file_type().is_file() {
+        Ok(file)
+    } else {
+        Err(ContainedFileResolution::NotFoundOrUnauthorized)
+    }
+}
+
+pub(crate) fn open_regular_file_nofollow(path: &Path) -> Option<File> {
+    open_regular_file_nofollow_result(path).ok()
 }
 
 #[cfg(test)]
@@ -333,7 +391,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_or_unreadable_authorized_file_then_returns_not_found_or_unauthorized() {
+    fn missing_and_unreadable_authorized_files_then_distinguish_unreadable_existing() {
         use std::os::unix::fs::PermissionsExt;
 
         let f = Fixture::new("missing-or-unreadable");
@@ -348,7 +406,7 @@ mod tests {
         );
         assert_eq!(
             open_and_read_contained(&f.root, "docs/unreadable.md", &tracked, &visible_untracked),
-            ContainedFileResolution::NotFoundOrUnauthorized
+            ContainedFileResolution::UnreadableExisting
         );
         fs::set_permissions(&secret, fs::Permissions::from_mode(0o600)).unwrap();
     }

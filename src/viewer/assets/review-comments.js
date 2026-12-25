@@ -629,11 +629,11 @@
         event.preventDefault();
         let start = clicked;
         let end = clicked;
-        if (event.shiftKey && lastClickedLine !== null) {
-          start = Math.min(lastClickedLine, clicked);
-          end = Math.max(lastClickedLine, clicked);
+        if (event.shiftKey && lastClickedLine && lastClickedLine.path === path) {
+          start = Math.min(lastClickedLine.line, clicked);
+          end = Math.max(lastClickedLine.line, clicked);
         }
-        lastClickedLine = clicked;
+        lastClickedLine = { path, line: clicked };
         const draftKey = draftKeyForNewLines(path, start, end);
         if (!openDraftEditors.has(draftKey)) {
           openDraftEditors.set(draftKey, {
@@ -651,7 +651,7 @@
   }
 
   function clearRenderedCommentNodes(root) {
-    for (const node of root.querySelectorAll('.review-section-comments, .review-file-comments, .review-orphaned-panel, .review-line-comments-row, .review-line-editor-row')) {
+    for (const node of root.querySelectorAll('.review-section-comments, .review-file-comments, .review-orphaned-panel, .review-line-comments-row')) {
       node.remove();
     }
   }
@@ -785,6 +785,14 @@
     const data = await response.json();
     if (!Array.isArray(data)) return;
     allComments = data;
+    const draftIds = new Set(
+      data.filter((comment) => comment && comment.state === 'draft').map((comment) => comment.id),
+    );
+    for (const [key, entry] of openDraftEditors.entries()) {
+      if (key.startsWith('edit:') && (!entry || !entry.commentId || !draftIds.has(entry.commentId))) {
+        openDraftEditors.delete(key);
+      }
+    }
     const docRoot = document.getElementById('review-document');
     if (!docRoot) return;
     const draftValues = new Map();
@@ -840,6 +848,7 @@
   }
 
   function resetDraftContext() {
+    allComments = [];
     lastClickedLine = null;
     openDraftEditors.clear();
   }
