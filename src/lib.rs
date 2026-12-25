@@ -9,6 +9,8 @@ mod source_link;
 mod target;
 mod viewer;
 
+#[doc(hidden)]
+pub use review::export::ReviewExportFormat;
 pub use target::{
     load_markdown_target, load_markdown_target_with_scope, MarkdownTarget, TargetScope,
 };
@@ -32,6 +34,20 @@ pub async fn review(path: Option<std::path::PathBuf>, base: Option<String>) -> a
     let service::client::ClientOutcome::Ready { view_url } =
         service::client::request_review_workbench(invocation).await?;
     println!("{view_url}");
+    Ok(())
+}
+
+#[doc(hidden)]
+/// Internal CLI entry point for offline export of published review comments.
+pub async fn review_export(
+    path: Option<std::path::PathBuf>,
+    format: ReviewExportFormat,
+) -> anyhow::Result<()> {
+    let rendered = review::export_review(path, format).await?;
+    print!("{rendered}");
+    if matches!(format, ReviewExportFormat::Json) && !rendered.ends_with('\n') {
+        println!();
+    }
     Ok(())
 }
 

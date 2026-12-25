@@ -307,6 +307,7 @@ pub(super) fn render_workbench_shell(
   </div>
   <script src="/katex.js?token={token}"></script>
   <script src="/mermaid.js?token={token}"></script>
+  <script src="/review-comments.js?token={token}"></script>
   <script src="/review.js?token={token}"></script>
 </body>
 </html>"#

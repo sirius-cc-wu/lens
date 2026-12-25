@@ -8,7 +8,7 @@ use axum::{
         sse::{Event, KeepAlive, Sse},
         Html, IntoResponse, Response,
     },
-    routing::{get, post},
+    routing::{get, patch, post},
     Json, Router,
 };
 use futures_util::{stream, Stream};
@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast::error::RecvError;
 
 use super::{
-    containment, page,
+    comments, containment, export, page,
     sections::{
         compute_section_counts, evaluate_section_statuses, EvaluatedSection, SectionCounts,
     },
@@ -39,6 +39,7 @@ use crate::{
 const TOKEN_HEADER: &str = "x-lens-token";
 const SSE_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
 const REVIEW_SCRIPT: &str = include_str!("../viewer/assets/review.js");
+const REVIEW_COMMENTS_SCRIPT: &str = include_str!("../viewer/assets/review-comments.js");
 const REVIEW_STYLESHEET: &str = include_str!("../viewer/assets/review.css");
 
 #[derive(Clone, Debug, Serialize)]
@@ -98,9 +99,27 @@ pub(crate) fn router(state: Arc<ReviewAppState>) -> Router {
         .route("/review/view/*path", get(file_view))
         .route("/review/diagrams/:snapshot_id/:diagram_key", get(diagram))
         .route("/review/sections/reviewed", post(mark_reviewed))
+        .route(
+            "/review/comments",
+            get(comments::list_comments).post(comments::create_comment),
+        )
+        .route(
+            "/review/comments/publish-all",
+            post(comments::publish_all_comments),
+        )
+        .route(
+            "/review/comments/:id",
+            patch(comments::update_comment).delete(comments::delete_comment),
+        )
+        .route(
+            "/review/comments/:id/publish",
+            post(comments::publish_comment),
+        )
+        .route("/review/export", get(export::export_handler))
         .route("/review/events", get(events_stream))
         .route("/review/context/reload", post(context_reload))
         .route("/review.js", get(review_script))
+        .route("/review-comments.js", get(review_comments_script))
         .route("/review.css", get(review_stylesheet))
         .route("/katex.css", get(katex_stylesheet_route))
         .route("/katex.js", get(katex_script_route))
@@ -480,7 +499,7 @@ async fn context_reload(State(state): State<Arc<ReviewAppState>>) -> Response {
             return conflict_response("base_incompatible", err.to_string());
         }
     };
-    let mut new_record = match state
+    let new_record = match state
         .store
         .load(&worktree_snapshot.worktree, &worktree_snapshot.branch)
         .await
@@ -499,12 +518,17 @@ async fn context_reload(State(state): State<Arc<ReviewAppState>>) -> Response {
         .write()
         .expect("snapshot cache lock should not poison")
         .allocate_id();
-    let new_snapshot = match tokio::task::spawn_blocking(move || {
-        super::snapshot::build_review_snapshot(new_id, worktree_snapshot)
+    let (new_snapshot, new_record, record_changed) = match tokio::task::spawn_blocking(move || {
+        let snapshot = super::snapshot::build_review_snapshot(new_id, worktree_snapshot);
+        let mut updated_record = new_record;
+        let orders_changed = sync_section_orders(&mut updated_record, &snapshot);
+        let orphans_changed =
+            comments::recompute_orphaned_comments_for_snapshot(&mut updated_record, &snapshot);
+        (snapshot, updated_record, orders_changed || orphans_changed)
     })
     .await
     {
-        Ok(snapshot) => snapshot,
+        Ok(result) => result,
         Err(err) => {
             return error_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -513,22 +537,26 @@ async fn context_reload(State(state): State<Arc<ReviewAppState>>) -> Response {
             );
         }
     };
-    let mut candidate_record = new_record.clone();
-    if sync_section_orders(&mut candidate_record, &new_snapshot)
+    let mut final_record = new_record;
+    if record_changed
         && state
             .store
-            .save(&state.worktree, &candidate_record)
+            .save(&state.worktree, &final_record)
             .await
-            .is_ok()
+            .is_err()
     {
-        new_record = candidate_record;
+        final_record = state
+            .store
+            .load(&state.worktree, &new_snapshot.branch)
+            .await
+            .unwrap_or(final_record);
     }
     state
         .snapshots
         .write()
         .expect("snapshot cache lock should not poison")
         .clear_and_reset(new_snapshot);
-    *state.record.write().expect("record lock should not poison") = new_record;
+    *state.record.write().expect("record lock should not poison") = final_record;
     {
         let mut ctx = state
             .context
@@ -551,6 +579,13 @@ async fn review_script() -> impl IntoResponse {
     (
         [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
         embedded_asset(REVIEW_SCRIPT),
+    )
+}
+
+async fn review_comments_script() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        embedded_asset(REVIEW_COMMENTS_SCRIPT),
     )
 }
 
@@ -623,7 +658,7 @@ mod tests {
                 BranchKey, ChangedFile, CommitSha, FileStatus, ReviewRecord, SnapshotId,
                 WorktreeRoot,
             },
-            GitPort, ReviewStorePort, WorktreeSnapshot,
+            GitPort, ReviewStorePort, SystemClock, WorktreeIdentity, WorktreeSnapshot,
         },
         viewer::{content_security_policy, renderer_client},
     };
@@ -643,6 +678,21 @@ mod tests {
         ) -> Pin<Box<dyn Future<Output = Result<WorktreeSnapshot, GitError>> + Send + 'a>> {
             let snapshot = self.snapshot.clone();
             Box::pin(async move { Ok(snapshot) })
+        }
+
+        fn inspect_worktree_identity<'a>(
+            &'a self,
+            _invocation_directory: &'a Path,
+            _target: Option<&'a Path>,
+        ) -> Pin<Box<dyn Future<Output = Result<WorktreeIdentity, GitError>> + Send + 'a>> {
+            let identity = WorktreeIdentity {
+                worktree: self.snapshot.worktree.clone(),
+                git_common_dir: self.snapshot.git_common_dir.clone(),
+                branch: self.snapshot.branch.clone(),
+                tracked_paths: self.snapshot.tracked_paths.clone(),
+                visible_untracked_paths: self.snapshot.visible_untracked_paths.clone(),
+            };
+            Box::pin(async move { Ok(identity) })
         }
 
         fn current_branch<'a>(
@@ -776,6 +826,7 @@ mod tests {
         let state = Arc::new(ReviewAppState::new(
             git,
             store.clone(),
+            Arc::new(SystemClock),
             None,
             initial,
             record,

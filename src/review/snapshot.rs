@@ -53,6 +53,7 @@ impl CachedFileEntry {
                             sec.key_id.len()
                                 + sec.title.len()
                                 + sec.hash.len()
+                                + sec.snippet.len()
                                 + sec.key.heading_path.iter().map(String::len).sum::<usize>()
                                 + 64
                         })

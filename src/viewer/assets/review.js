@@ -385,10 +385,41 @@
     let hasConnectedOnce = false;
     let disconnected = false;
 
+    const commentsUI = window.LensReviewComments || null;
+
     function authHeaders(extra) {
       const headers = Object.assign({}, extra || {});
       if (token) headers['X-Lens-Token'] = token;
       return headers;
+    }
+
+    function syncBranchFreezeState(frozen, nextPendingBranch) {
+      branchFrozen = Boolean(frozen);
+      pendingBranch = branchFrozen ? (nextPendingBranch || '') : '';
+      shell.dataset.branchFrozen = branchFrozen ? 'true' : 'false';
+      if (pendingBranch) {
+        shell.dataset.pendingBranch = pendingBranch;
+      } else {
+        delete shell.dataset.pendingBranch;
+      }
+      syncControlStates();
+    }
+
+    function resetContextToSnapshot(data, clearActiveView) {
+      pendingUpdate = null;
+      activeBranch = data.branch;
+      activeSnapshotId = String(data.snapshot_id);
+      activeHeadSha = data.head_sha || '';
+      base = data.base;
+      shell.dataset.branch = activeBranch;
+      shell.dataset.snapshotId = activeSnapshotId;
+      shell.dataset.headSha = activeHeadSha;
+      shell.dataset.base = base;
+      if (clearActiveView) {
+        if (commentsUI) commentsUI.resetDraftContext();
+        renderEmptyState();
+        window.history.replaceState({}, '', `/?token=${encodeURIComponent(token)}`);
+      }
     }
 
     function cancelActiveNavigation() {
@@ -414,6 +445,9 @@
         const sectionEl = btn.closest('section.review-section');
         const state = sectionEl ? sectionEl.dataset.sectionState : '';
         btn.disabled = branchFrozen || state === 'reviewed';
+      }
+      if (commentsUI) {
+        commentsUI.syncControlStates(branchFrozen);
       }
     }
 
@@ -485,6 +519,9 @@
       decorateSections(root);
       bindPlantUmlDiagrams(root);
       bindPlantUmlToggles(root);
+      if (commentsUI) {
+        commentsUI.enhanceDocument(root);
+      }
       renderMath(root);
       renderMermaid(root);
       if (!preserveScroll) {
@@ -494,12 +531,20 @@
 
     function bindHeaderActions() {
       const btn = document.querySelector('[data-mark-file-reviewed]');
-      if (!btn || btn.dataset.bound) return;
-      btn.dataset.bound = '1';
-      btn.disabled = branchFrozen;
-      btn.addEventListener('click', () => {
-        markReviewed({ kind: 'file' });
-      });
+      if (btn && !btn.dataset.bound) {
+        btn.dataset.bound = '1';
+        btn.disabled = branchFrozen;
+        btn.addEventListener('click', () => {
+          markReviewed({ kind: 'file' });
+        });
+      }
+      const metaWrap = document.getElementById('review-file-meta-wrap');
+      if (commentsUI && metaWrap && shell.dataset.activePath) {
+        commentsUI.decorateHeader(metaWrap, {
+          path: shell.dataset.activePath,
+          kind: shell.dataset.activeKind || '',
+        });
+      }
     }
 
     async function markReviewed(scope) {
@@ -824,6 +869,11 @@
       revokeMermaidBlobUrls(docRoot);
       docRoot.innerHTML = viewData.html;
       enhanceDocument(docRoot, window.location.hash, viewData.kind !== 'deleted');
+      if (commentsUI) {
+        commentsUI.refreshComments().catch(() => {
+          return;
+        });
+      }
       if (viewData.kind === 'deleted') {
         window.scrollTo(0, 0);
       } else {
@@ -858,24 +908,15 @@
         return;
       }
       const filesData = await response.json();
-      branchFrozen = false;
-      pendingBranch = '';
-      pendingUpdate = null;
-      activeBranch = filesData.branch;
-      activeSnapshotId = String(filesData.snapshot_id);
-      activeHeadSha = filesData.head_sha || '';
-      base = filesData.base;
-      shell.dataset.branch = activeBranch;
-      shell.dataset.branchFrozen = 'false';
-      delete shell.dataset.pendingBranch;
-      shell.dataset.snapshotId = activeSnapshotId;
-      shell.dataset.headSha = activeHeadSha;
-      shell.dataset.base = base;
+      syncBranchFreezeState(false, '');
+      resetContextToSnapshot(filesData, true);
       renderBanners();
       applySidebarData(filesData);
-      syncControlStates();
-      renderEmptyState();
-      window.history.replaceState({}, '', `/?token=${encodeURIComponent(token)}`);
+      if (commentsUI) {
+        commentsUI.refreshComments().catch(() => {
+          return;
+        });
+      }
     }
 
     async function refreshSectionStatusesInPlace() {
@@ -1033,35 +1074,14 @@
       const wasFrozen = branchFrozen;
       const branchChanged = Boolean(data.branch && data.branch !== activeBranch);
       if (branchChanged) {
-        pendingUpdate = null;
-        activeSnapshotId = String(data.snapshot_id);
-        activeHeadSha = data.head_sha || '';
-        base = data.base;
-        shell.dataset.branch = data.branch;
-        shell.dataset.snapshotId = activeSnapshotId;
-        shell.dataset.headSha = activeHeadSha;
-        shell.dataset.base = base;
-        renderEmptyState();
-        window.history.replaceState({}, '', `/?token=${encodeURIComponent(token)}`);
+        resetContextToSnapshot(data, true);
       }
       if (data.branch_frozen === true) {
-        branchFrozen = true;
-        pendingBranch = data.pending_branch || null;
-        shell.dataset.branchFrozen = 'true';
-        if (pendingBranch) {
-          shell.dataset.pendingBranch = pendingBranch;
-        } else {
-          delete shell.dataset.pendingBranch;
-        }
-        syncControlStates();
+        syncBranchFreezeState(true, data.pending_branch);
         activeBranch = data.branch;
         renderBanners();
       } else {
-        branchFrozen = false;
-        pendingBranch = null;
-        shell.dataset.branchFrozen = 'false';
-        delete shell.dataset.pendingBranch;
-        syncControlStates();
+        syncBranchFreezeState(false, '');
         activeBranch = data.branch;
         if (branchChanged || wasFrozen) {
           renderBanners();
@@ -1129,13 +1149,7 @@
             return;
           }
           if (wasFrozen && !data.branch_frozen && String(data.snapshot_id) !== activeSnapshotId) {
-            activeSnapshotId = String(data.snapshot_id);
-            activeHeadSha = data.head_sha || '';
-            shell.dataset.snapshotId = activeSnapshotId;
-            shell.dataset.headSha = activeHeadSha;
-            pendingUpdate = null;
-            renderEmptyState();
-            window.history.replaceState({}, '', `/?token=${encodeURIComponent(token)}`);
+            resetContextToSnapshot(data, true);
             applySidebarData(data);
             return;
           }
@@ -1154,30 +1168,14 @@
               updated_section_count: existingSame ? pendingUpdate.updated_section_count : 0,
             };
             if (freezeChanged) {
-              branchFrozen = data.branch_frozen === true;
-              pendingBranch = branchFrozen ? data.pending_branch || null : null;
-              shell.dataset.branchFrozen = branchFrozen ? 'true' : 'false';
-              if (pendingBranch) {
-                shell.dataset.pendingBranch = pendingBranch;
-              } else {
-                delete shell.dataset.pendingBranch;
-              }
-              syncControlStates();
+              syncBranchFreezeState(data.branch_frozen === true, data.pending_branch);
             }
             renderBanners();
             const pinnedRes = await fetchFiles(activeSnapshotId);
             if (pinnedRes.ok) {
               applySidebarData(await pinnedRes.json());
             } else if (pinnedRes.status === 409) {
-              activeSnapshotId = String(data.snapshot_id);
-              activeHeadSha = data.head_sha || '';
-              shell.dataset.snapshotId = activeSnapshotId;
-              shell.dataset.headSha = activeHeadSha;
-              pendingUpdate = null;
-              if (shell.dataset.activePath) {
-                renderEmptyState();
-                window.history.replaceState({}, '', `/?token=${encodeURIComponent(token)}`);
-              }
+              resetContextToSnapshot(data, Boolean(shell.dataset.activePath));
               renderBanners();
               applySidebarData(data);
               return;
@@ -1282,12 +1280,8 @@
       source.addEventListener('branch_changed', (event) => {
         try {
           const payload = JSON.parse(event.data);
-          branchFrozen = true;
           activeBranch = payload.old_branch || activeBranch;
-          pendingBranch = payload.new_branch || pendingBranch;
-          shell.dataset.branchFrozen = 'true';
-          shell.dataset.pendingBranch = pendingBranch;
-          syncControlStates();
+          syncBranchFreezeState(true, payload.new_branch || pendingBranch);
           renderBanners();
         } catch (_err) {
           return;
@@ -1301,6 +1295,11 @@
         refreshSectionStatusesInPlace().catch(() => {
           return;
         });
+        if (commentsUI) {
+          commentsUI.refreshComments().catch(() => {
+            return;
+          });
+        }
       });
 
       source.addEventListener('resync', () => {
@@ -1362,10 +1361,28 @@
       }
     });
 
+    if (commentsUI) {
+      commentsUI.attach({
+        token,
+        getActivePath: () => shell.dataset.activePath || '',
+        getActiveKind: () => shell.dataset.activeKind || '',
+        getActiveSnapshotId: () => activeSnapshotId,
+        getBranchFrozen: () => branchFrozen,
+        authHeaders,
+        showTransientError,
+        loadSidebar,
+        encodeReviewPath,
+      });
+    }
     bindHeaderActions();
     renderBanners();
     if (docRoot) {
       enhanceDocument(docRoot, undefined, false);
+    }
+    if (commentsUI) {
+      commentsUI.refreshComments().catch(() => {
+        return;
+      });
     }
     reconcileFromHead();
     connectEvents();

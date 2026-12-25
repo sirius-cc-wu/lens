@@ -441,3 +441,192 @@ fn cli_fixture_socket_path_then_fits_within_unix_sun_path_limit() {
         socket_path.display()
     );
 }
+
+fn init_git_worktree(dir: &Path) {
+    std::fs::create_dir_all(dir).expect("git worktree dir should be creatable");
+    let run = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .expect("git command should run");
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run(&["init", "-b", "main"]);
+    run(&["config", "user.name", "Lens Test"]);
+    run(&["config", "user.email", "lens-test@example.com"]);
+    run(&["config", "commit.gpgsign", "false"]);
+    std::fs::write(dir.join("README.md"), "# Review Test\n").expect("readme should be writable");
+    run(&["add", "-A"]);
+    run(&["commit", "-m", "initial"]);
+}
+
+#[test]
+fn review_export_empty_worktree_then_exits_zero_without_creating_state_or_repo_files() {
+    let base = unique_path("review-export-empty");
+    let _ = std::fs::remove_dir_all(&base);
+    let repo = base.join("repo");
+    let state_dir = base.join("state");
+    init_git_worktree(&repo);
+
+    let md_out = lens_command()
+        .args(["review", "export"])
+        .arg(&repo)
+        .env("LENS_STATE_DIR", &state_dir)
+        .output()
+        .expect("review export should run");
+    assert!(
+        md_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&md_out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(md_out.stdout).unwrap(),
+        "No published review comments.\n"
+    );
+    assert!(md_out.stderr.is_empty());
+
+    let json_out = lens_command()
+        .args(["review", "export", "--json"])
+        .arg(&repo)
+        .env("LENS_STATE_DIR", &state_dir)
+        .output()
+        .expect("review export --json should run");
+    assert!(json_out.status.success());
+    let parsed: serde_json::Value =
+        serde_json::from_slice(&json_out.stdout).expect("export output should be JSON");
+    assert_eq!(parsed["schema_version"], 1);
+    assert_eq!(parsed["comments"].as_array().unwrap().len(), 0);
+    assert!(!state_dir.exists());
+
+    let md_flag_out = lens_command()
+        .args(["review", "export", "--markdown"])
+        .arg(&repo)
+        .env("LENS_STATE_DIR", &state_dir)
+        .output()
+        .expect("review export --markdown should run");
+    assert!(md_flag_out.status.success());
+    assert_eq!(
+        String::from_utf8(md_flag_out.stdout).unwrap(),
+        "No published review comments.\n"
+    );
+
+    let status_out = Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["status", "--porcelain"])
+        .output()
+        .expect("git status should run");
+    assert!(status_out.stdout.is_empty());
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn review_export_invalid_flags_and_paths_then_fail_on_stderr_with_empty_stdout() {
+    let base = unique_path("review-export-errors");
+    let _ = std::fs::remove_dir_all(&base);
+    let plain = base.join("plain");
+    let repo = base.join("repo");
+    let state_dir = base.join("state");
+    std::fs::create_dir_all(&plain).unwrap();
+    init_git_worktree(&repo);
+
+    for args in [
+        vec!["review", "export", "--json", "--markdown"],
+        vec!["review", "export", "--yaml"],
+        vec!["review", "--base", "main", "export"],
+        vec!["review", "somepath", "export"],
+        vec!["--scope", "target", "review", "export"],
+    ] {
+        let out = lens_command()
+            .args(&args)
+            .env("LENS_STATE_DIR", &state_dir)
+            .output()
+            .expect("command should run");
+        assert!(!out.status.success(), "expected failure for {args:?}");
+        assert!(out.stdout.is_empty(), "expected empty stdout for {args:?}");
+        assert!(!out.stderr.is_empty(), "expected stderr for {args:?}");
+    }
+
+    let plain_out = lens_command()
+        .args(["review", "export"])
+        .arg(&plain)
+        .env("LENS_STATE_DIR", &state_dir)
+        .output()
+        .expect("command should run");
+    assert!(!plain_out.status.success());
+    assert!(plain_out.stdout.is_empty());
+    assert!(!plain_out.stderr.is_empty());
+
+    let missing_out = lens_command()
+        .args(["review", "export"])
+        .arg(base.join("missing"))
+        .env("LENS_STATE_DIR", &state_dir)
+        .output()
+        .expect("command should run");
+    assert!(!missing_out.status.success());
+    assert!(missing_out.stdout.is_empty());
+    assert!(!missing_out.stderr.is_empty());
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn review_export_with_corrupt_state_file_then_fails_on_stderr_with_empty_stdout() {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::ffi::OsStrExt;
+
+    let base = unique_path("review-export-corrupt");
+    let _ = std::fs::remove_dir_all(&base);
+    let repo = base.join("repo");
+    let state_dir = base.join("state");
+    init_git_worktree(&repo);
+    std::fs::create_dir_all(&state_dir).unwrap();
+    let canonical = std::fs::canonicalize(&repo).unwrap();
+    let mut hasher = Sha256::new();
+    hasher.update(canonical.as_os_str().as_bytes());
+    hasher.update([0u8]);
+    hasher.update(b"refs/heads/main");
+    let key = format!("{:x}", hasher.finalize());
+    std::fs::write(state_dir.join(format!("{key}.json")), "{bad json").unwrap();
+
+    let out = lens_command()
+        .args(["review", "export", "--json"])
+        .arg(&repo)
+        .env("LENS_STATE_DIR", &state_dir)
+        .output()
+        .expect("command should run");
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    assert!(!out.stderr.is_empty());
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn review_dot_slash_export_then_targets_literal_export_path_instead_of_export_subcommand() {
+    let base = unique_path("review-literal-export");
+    let _ = std::fs::remove_dir_all(&base);
+    let repo = base.join("repo");
+    init_git_worktree(&repo);
+
+    let service = BackgroundService::start("review-literal-export");
+    let out = service
+        .command()
+        .current_dir(&repo)
+        .args(["review", "./export"])
+        .env("LENS_STATE_DIR", base.join("state"))
+        .output()
+        .expect("lens review ./export should run");
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("./export"),
+        "expected literal path error naming ./export, got: {stderr}"
+    );
+    let _ = std::fs::remove_dir_all(&base);
+}
