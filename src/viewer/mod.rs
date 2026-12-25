@@ -59,7 +59,7 @@ impl ViewerSession {
     }
 }
 
-fn generate_session_token() -> Result<String> {
+pub(crate) fn generate_session_token() -> Result<String> {
     use std::fmt::Write;
 
     let mut bytes = [0u8; 16];

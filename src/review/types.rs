@@ -1,0 +1,589 @@
+use std::{
+    collections::BTreeMap,
+    fmt, fs,
+    num::NonZeroUsize,
+    path::{Path, PathBuf},
+};
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use thiserror::Error;
+
+pub(crate) const REVIEW_SCHEMA_VERSION: u32 = 1;
+#[allow(dead_code)] // Scaffolding: consumed in Slice 2
+pub(crate) const MAX_SNIPPET_CHARS: usize = 240;
+const DETACHED_HEAD_KEY: &str = "HEAD@detached";
+const HEADS_REF_PREFIX: &str = "refs/heads/";
+
+#[derive(Debug, Error, Eq, PartialEq)]
+pub(crate) enum TypeError {
+    #[error("worktree path must be an existing canonical absolute directory: {0}")]
+    InvalidWorktreeRoot(String),
+    #[error("branch key must be HEAD@detached or a full refs/heads/<branch> ref: {0}")]
+    InvalidBranchKey(String),
+    #[error("commit SHA must be 40 or 64 lowercase hex characters: {0}")]
+    InvalidCommitSha(String),
+    #[error("comment id must be non-empty lowercase hex: {0}")]
+    InvalidCommentId(String),
+    #[error("could not generate comment identifier: {0}")]
+    CommentIdGeneration(String),
+    #[error("comment body must not be empty or whitespace only")]
+    EmptyCommentBody,
+    #[error("line range {start}..={end} is invalid")]
+    InvalidLineRange { start: usize, end: usize },
+    #[error("line range {start}..={end} exceeds file line count {line_count}")]
+    LineRangeOutOfBounds {
+        start: usize,
+        end: usize,
+        line_count: usize,
+    },
+    #[error("published comment must carry a non-null snapshot_sha")]
+    MissingPublishedSnapshotSha,
+    #[error("draft comment must not carry a snapshot_sha")]
+    UnexpectedDraftSnapshotSha,
+}
+
+fn is_lowercase_hex(value: &str) -> bool {
+    value
+        .bytes()
+        .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(crate) struct WorktreeRoot(PathBuf);
+
+impl WorktreeRoot {
+    pub(crate) fn new(path: PathBuf) -> Result<Self, TypeError> {
+        let canonical = fs::canonicalize(&path)
+            .map_err(|_| TypeError::InvalidWorktreeRoot(path.display().to_string()))?;
+        if !canonical.is_absolute() || !canonical.is_dir() {
+            return Err(TypeError::InvalidWorktreeRoot(
+                canonical.display().to_string(),
+            ));
+        }
+        Ok(Self(canonical))
+    }
+
+    pub(crate) fn as_path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl fmt::Display for WorktreeRoot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0.display())
+    }
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(crate) enum BranchKey {
+    Named(String),
+    Detached,
+}
+
+impl BranchKey {
+    pub(crate) fn named(full_ref: impl Into<String>) -> Result<Self, TypeError> {
+        let full_ref = full_ref.into();
+        match full_ref.strip_prefix(HEADS_REF_PREFIX) {
+            Some(branch) if !branch.is_empty() => Ok(Self::Named(full_ref)),
+            _ => Err(TypeError::InvalidBranchKey(full_ref)),
+        }
+    }
+
+    pub(crate) fn detached() -> Self {
+        Self::Detached
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        match self {
+            Self::Named(full_ref) => full_ref.as_str(),
+            Self::Detached => DETACHED_HEAD_KEY,
+        }
+    }
+}
+
+impl fmt::Display for BranchKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl Serialize for BranchKey {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for BranchKey {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(d)?;
+        if raw == DETACHED_HEAD_KEY {
+            Ok(Self::Detached)
+        } else {
+            Self::named(raw).map_err(serde::de::Error::custom)
+        }
+    }
+}
+
+#[allow(dead_code)] // Scaffolding: consumed in Slice 2
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+pub(crate) struct SnapshotId(u64);
+
+#[allow(dead_code)] // Scaffolding: consumed in Slice 2
+impl SnapshotId {
+    pub(crate) fn new(value: u64) -> Self {
+        Self(value)
+    }
+
+    pub(crate) fn get(self) -> u64 {
+        self.0
+    }
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize)]
+pub(crate) struct CommitSha(String);
+
+impl CommitSha {
+    pub(crate) fn new(value: impl Into<String>) -> Result<Self, TypeError> {
+        let value = value.into();
+        if !matches!(value.len(), 40 | 64) || !is_lowercase_hex(&value) {
+            return Err(TypeError::InvalidCommitSha(value));
+        }
+        Ok(Self(value))
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    #[allow(dead_code)] // Scaffolding: consumed in Slice 2
+    pub(crate) fn short(&self) -> &str {
+        &self.0[..7]
+    }
+}
+
+impl<'de> Deserialize<'de> for CommitSha {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Self::new(String::deserialize(d)?).map_err(serde::de::Error::custom)
+    }
+}
+
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+pub(crate) struct CommentId(String);
+
+impl CommentId {
+    #[allow(dead_code)] // Scaffolding: consumed in Slice 3
+    pub(crate) fn generate() -> Result<Self, TypeError> {
+        use std::fmt::Write;
+        let mut bytes = [0u8; 16];
+        getrandom::getrandom(&mut bytes)
+            .map_err(|e| TypeError::CommentIdGeneration(e.to_string()))?;
+        let mut id = String::with_capacity(32);
+        for byte in bytes {
+            let _ = write!(id, "{byte:02x}");
+        }
+        Ok(Self(id))
+    }
+
+    pub(crate) fn new(value: impl Into<String>) -> Result<Self, TypeError> {
+        let value = value.into();
+        if value.is_empty() || !is_lowercase_hex(&value) {
+            return Err(TypeError::InvalidCommentId(value));
+        }
+        Ok(Self(value))
+    }
+
+    #[allow(dead_code)] // Scaffolding: consumed in Slice 3
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for CommentId {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Self::new(String::deserialize(d)?).map_err(serde::de::Error::custom)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub(crate) struct CommentBody(String);
+
+impl CommentBody {
+    pub(crate) fn new(raw: &str) -> Result<Self, TypeError> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err(TypeError::EmptyCommentBody);
+        }
+        Ok(Self(trimmed.to_owned()))
+    }
+
+    #[allow(dead_code)] // Scaffolding: consumed in Slice 3
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for CommentBody {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Self::new(&String::deserialize(d)?).map_err(serde::de::Error::custom)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+pub(crate) struct SectionKey {
+    pub(crate) heading_path: Vec<String>,
+    pub(crate) occurrence: usize,
+}
+
+impl SectionKey {
+    #[allow(dead_code)] // Scaffolding: consumed in Slice 2
+    pub(crate) fn preamble() -> Self {
+        Self {
+            heading_path: Vec::new(),
+            occurrence: 0,
+        }
+    }
+
+    #[allow(dead_code)] // Scaffolding: consumed in Slice 2
+    pub(crate) fn section_key_id(&self) -> String {
+        serde_json::to_string(&(&self.heading_path, self.occurrence))
+            .expect("section key tuple serialization cannot fail")
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub(crate) struct LineRange {
+    start_line: NonZeroUsize,
+    end_line: NonZeroUsize,
+}
+
+impl LineRange {
+    pub(crate) fn new(start: usize, end: usize) -> Result<Self, TypeError> {
+        let (Some(start_line), Some(end_line)) = (NonZeroUsize::new(start), NonZeroUsize::new(end))
+        else {
+            return Err(TypeError::InvalidLineRange { start, end });
+        };
+        if start_line > end_line {
+            return Err(TypeError::InvalidLineRange { start, end });
+        }
+        Ok(Self {
+            start_line,
+            end_line,
+        })
+    }
+
+    #[allow(dead_code)] // Scaffolding: consumed in Slice 3
+    pub(crate) fn check_bounds(&self, line_count: usize) -> Result<(), TypeError> {
+        if self.end_line.get() > line_count {
+            return Err(TypeError::LineRangeOutOfBounds {
+                start: self.start_line.get(),
+                end: self.end_line.get(),
+                line_count,
+            });
+        }
+        Ok(())
+    }
+
+    #[allow(dead_code)] // Scaffolding: consumed in Slice 3
+    pub(crate) fn start_line(&self) -> NonZeroUsize {
+        self.start_line
+    }
+
+    #[allow(dead_code)] // Scaffolding: consumed in Slice 3
+    pub(crate) fn end_line(&self) -> NonZeroUsize {
+        self.end_line
+    }
+}
+
+impl<'de> Deserialize<'de> for LineRange {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Raw {
+            start_line: usize,
+            end_line: usize,
+        }
+        let raw = Raw::deserialize(d)?;
+        Self::new(raw.start_line, raw.end_line).map_err(serde::de::Error::custom)
+    }
+}
+
+#[allow(dead_code)] // Scaffolding: consumed in Slice 3
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum Anchor {
+    Section {
+        path: String,
+        heading_path: Vec<String>,
+        occurrence: usize,
+    },
+    Lines {
+        path: String,
+        #[serde(flatten)]
+        range: LineRange,
+    },
+    File {
+        path: String,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum CommentState {
+    Draft,
+    Published { snapshot_sha: CommitSha },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+pub(crate) enum Severity {
+    Blocker,
+    Question,
+    Nit,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ReviewComment {
+    pub(crate) id: CommentId,
+    pub(crate) created_at: String,
+    pub(crate) severity: Severity,
+    pub(crate) state: CommentState,
+    pub(crate) body: CommentBody,
+    pub(crate) anchor: Anchor,
+    pub(crate) anchor_hash: Option<String>,
+    pub(crate) snippet: Option<String>,
+    pub(crate) orphaned: bool,
+}
+
+impl ReviewComment {
+    #[allow(dead_code)] // Scaffolding: consumed in Slice 3
+    pub(crate) fn snapshot_sha(&self) -> Option<&CommitSha> {
+        match &self.state {
+            CommentState::Draft => None,
+            CommentState::Published { snapshot_sha } => Some(snapshot_sha),
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct CommentWire {
+    id: CommentId,
+    created_at: String,
+    severity: Severity,
+    state: String,
+    body: CommentBody,
+    anchor: Anchor,
+    anchor_hash: Option<String>,
+    snippet: Option<String>,
+    snapshot_sha: Option<CommitSha>,
+    orphaned: bool,
+}
+
+impl Serialize for ReviewComment {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let (state, snapshot_sha) = match &self.state {
+            CommentState::Draft => ("draft", None),
+            CommentState::Published { snapshot_sha } => ("published", Some(snapshot_sha.clone())),
+        };
+        CommentWire {
+            id: self.id.clone(),
+            created_at: self.created_at.clone(),
+            severity: self.severity,
+            state: state.to_owned(),
+            body: self.body.clone(),
+            anchor: self.anchor.clone(),
+            anchor_hash: self.anchor_hash.clone(),
+            snippet: self.snippet.clone(),
+            snapshot_sha,
+            orphaned: self.orphaned,
+        }
+        .serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for ReviewComment {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let w = CommentWire::deserialize(d)?;
+        let state = match (w.state.as_str(), w.snapshot_sha) {
+            ("draft", None) => CommentState::Draft,
+            ("draft", Some(_)) => {
+                return Err(serde::de::Error::custom(
+                    TypeError::UnexpectedDraftSnapshotSha,
+                ))
+            }
+            ("published", Some(snapshot_sha)) => CommentState::Published { snapshot_sha },
+            ("published", None) => {
+                return Err(serde::de::Error::custom(
+                    TypeError::MissingPublishedSnapshotSha,
+                ))
+            }
+            (other, _) => {
+                return Err(serde::de::Error::custom(format!(
+                    "unknown comment state: {other}"
+                )))
+            }
+        };
+        Ok(Self {
+            id: w.id,
+            created_at: w.created_at,
+            severity: w.severity,
+            state,
+            body: w.body,
+            anchor: w.anchor,
+            anchor_hash: w.anchor_hash,
+            snippet: w.snippet,
+            orphaned: w.orphaned,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct ReviewRecord {
+    pub(crate) schema_version: u32,
+    pub(crate) worktree: String,
+    pub(crate) branch: BranchKey,
+    pub(crate) sections: BTreeMap<String, BTreeMap<String, String>>,
+    pub(crate) section_orders: BTreeMap<String, Vec<SectionKey>>,
+    pub(crate) comments: Vec<ReviewComment>,
+}
+
+impl ReviewRecord {
+    pub(crate) fn new(worktree: &WorktreeRoot, branch: BranchKey) -> Self {
+        Self {
+            schema_version: REVIEW_SCHEMA_VERSION,
+            worktree: worktree.to_string(),
+            branch,
+            sections: BTreeMap::new(),
+            section_orders: BTreeMap::new(),
+            comments: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum FileStatus {
+    Added,
+    Modified,
+    Deleted,
+    Renamed { old_path: String },
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct ChangedFile {
+    pub(crate) path: String,
+    pub(crate) status: FileStatus,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detached_head_and_branch_named_head_at_detached_then_stay_distinct() {
+        let detached = BranchKey::detached();
+        let named = BranchKey::named("refs/heads/HEAD@detached").unwrap();
+
+        assert_eq!(detached.as_str(), "HEAD@detached");
+        assert_eq!(named.as_str(), "refs/heads/HEAD@detached");
+        assert_ne!(detached, named);
+        assert_eq!(
+            serde_json::to_string(&detached).unwrap(),
+            "\"HEAD@detached\""
+        );
+        assert_eq!(
+            serde_json::to_string(&named).unwrap(),
+            "\"refs/heads/HEAD@detached\""
+        );
+        assert_eq!(
+            serde_json::from_str::<BranchKey>("\"HEAD@detached\"").unwrap(),
+            BranchKey::Detached
+        );
+        assert_eq!(
+            serde_json::from_str::<BranchKey>("\"refs/heads/HEAD@detached\"").unwrap(),
+            named
+        );
+        assert!(matches!(
+            BranchKey::named("main"),
+            Err(TypeError::InvalidBranchKey(_))
+        ));
+        assert!(matches!(
+            BranchKey::named("refs/heads/"),
+            Err(TypeError::InvalidBranchKey(_))
+        ));
+    }
+
+    #[test]
+    fn commit_sha_and_comment_invariants_then_validate_values() {
+        let sha1 = CommitSha::new("a".repeat(40)).unwrap();
+        assert_eq!(sha1.short(), "aaaaaaa");
+        assert!(CommitSha::new("f".repeat(64)).is_ok());
+        assert!(CommitSha::new("A".repeat(40)).is_err());
+        assert!(CommitSha::new("a".repeat(39)).is_err());
+        assert!(CommentBody::new("   \n\t ").is_err());
+        assert_eq!(CommentBody::new("  clarify  ").unwrap().as_str(), "clarify");
+        assert_eq!(CommentId::generate().unwrap().as_str().len(), 32);
+        assert!(CommentId::new("UPPER").is_err());
+    }
+
+    #[test]
+    fn section_key_and_line_range_then_enforce_canonical_and_bound_rules() {
+        let preamble = SectionKey::preamble();
+        let a = SectionKey {
+            heading_path: vec!["a/b".into(), "c".into()],
+            occurrence: 0,
+        };
+        let b = SectionKey {
+            heading_path: vec!["a".into(), "b/c".into()],
+            occurrence: 0,
+        };
+        assert_eq!(preamble.section_key_id(), "[[],0]");
+        assert_ne!(a.section_key_id(), b.section_key_id());
+        assert_eq!(MAX_SNIPPET_CHARS, 240);
+
+        assert!(LineRange::new(0, 1).is_err());
+        assert!(LineRange::new(5, 4).is_err());
+        let range = LineRange::new(2, 4).unwrap();
+        assert_eq!((range.start_line().get(), range.end_line().get()), (2, 4));
+        assert!(range.check_bounds(4).is_ok());
+        assert!(range.check_bounds(3).is_err());
+        assert!(range.check_bounds(0).is_err());
+    }
+
+    #[test]
+    fn review_comment_serialization_then_enforces_state_and_snapshot_sha_pairing() {
+        let sha = CommitSha::new("0".repeat(40)).unwrap();
+        let published = ReviewComment {
+            id: CommentId::new("deadbeef").unwrap(),
+            created_at: "2026-12-26T00:00:00Z".into(),
+            severity: Severity::Blocker,
+            state: CommentState::Published {
+                snapshot_sha: sha.clone(),
+            },
+            body: CommentBody::new("fix this").unwrap(),
+            anchor: Anchor::Lines {
+                path: "src/lib.rs".into(),
+                range: LineRange::new(1, 3).unwrap(),
+            },
+            anchor_hash: Some("abc".into()),
+            snippet: Some("fn x()".into()),
+            orphaned: false,
+        };
+        let json = serde_json::to_value(&published).unwrap();
+        assert_eq!(json["state"], "published");
+        assert_eq!(json["snapshot_sha"], sha.as_str());
+        assert_eq!(json["severity"], "Blocker");
+        let back: ReviewComment = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(back, published);
+        assert_eq!(back.snapshot_sha(), Some(&sha));
+
+        let mut broken = json;
+        broken["snapshot_sha"] = serde_json::Value::Null;
+        assert!(serde_json::from_value::<ReviewComment>(broken).is_err());
+    }
+
+    #[test]
+    fn worktree_root_and_snapshot_id_then_validate_and_order() {
+        let root = WorktreeRoot::new(std::env::temp_dir()).unwrap();
+        assert!(root.as_path().is_absolute());
+        assert!(WorktreeRoot::new(root.as_path().join("definitely-missing-lens-dir")).is_err());
+        assert!(SnapshotId::new(1) < SnapshotId::new(2));
+        assert_eq!(SnapshotId::new(7).get(), 7);
+    }
+}

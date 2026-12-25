@@ -181,13 +181,13 @@ pub(crate) fn encode_route_path(relative_path: &str) -> String {
         .join("/")
 }
 
-enum BoundedRead {
+pub(crate) enum BoundedRead {
     Ok { bytes: Vec<u8>, revision: String },
     TooLarge { byte_size: u64, revision: String },
     Unreadable,
 }
 
-fn read_bounded_bytes_from_file(file: File, max_bytes: u64) -> BoundedRead {
+pub(crate) fn read_bounded_bytes_from_file(file: File, max_bytes: u64) -> BoundedRead {
     let Ok(metadata) = file.metadata() else {
         return BoundedRead::Unreadable;
     };
