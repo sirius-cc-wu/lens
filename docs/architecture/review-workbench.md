@@ -3,7 +3,8 @@ type: "Architecture"
 title: "Live Spec and PR Review Workbench Architecture"
 description: "Living technical architecture for lens review: isolated module layout, ports and adapters, additive IPC, AST section tracking, bounded snapshot cache, SSE live updates, owner-private JSON persistence, standalone HTTP router, and graceful SSE shutdown."
 id: "ARCH-REVIEW-WORKBENCH"
-status: "proposed"
+status: "accepted"
+verified: { by: "human:sirius", at: "2026-12-26" }
 tags: [architecture, review-workbench, ipc, sse, persistence, security]
 generated: { by: "agent/thinker", at: "2026-12-26T00:25:00+08:00" }
 ---
