@@ -32,9 +32,27 @@ enum Command {
 
         #[arg(long, value_name = "REF")]
         base: Option<String>,
+
+        #[command(subcommand)]
+        command: Option<ReviewCommand>,
     },
     /// Stop the background Lens service for the current user
     Stop,
+}
+
+#[derive(Debug, PartialEq, Eq, Subcommand)]
+enum ReviewCommand {
+    /// Export published review comments for coding agents
+    Export {
+        #[arg(value_name = "PATH")]
+        path: Option<PathBuf>,
+
+        #[arg(long, conflicts_with = "markdown")]
+        json: bool,
+
+        #[arg(long, conflicts_with = "json")]
+        markdown: bool,
+    },
 }
 
 fn try_parse_arguments<I, T>(args: I) -> Result<Arguments, clap::Error>
@@ -64,6 +82,25 @@ where
                 "the argument '--lens-background-service' cannot be used with a subcommand",
             ));
         }
+        if let Some(Command::Review {
+            path,
+            base,
+            command: Some(ReviewCommand::Export { .. }),
+        }) = &arguments.command
+        {
+            if base.is_some() {
+                return Err(Arguments::command().error(
+                    ErrorKind::ArgumentConflict,
+                    "the argument '--base <REF>' cannot be used with 'review export'",
+                ));
+            }
+            if path.is_some() {
+                return Err(Arguments::command().error(
+                    ErrorKind::ArgumentConflict,
+                    "a path before 'export' cannot be used with 'review export'",
+                ));
+            }
+        }
     }
     Ok(arguments)
 }
@@ -75,7 +112,22 @@ async fn main() -> anyhow::Result<()> {
         lens::run_background_service().await
     } else if let Some(command) = arguments.command {
         match command {
-            Command::Review { path, base } => lens::review(path, base).await,
+            Command::Review {
+                command: Some(ReviewCommand::Export { path, json, .. }),
+                ..
+            } => {
+                let format = if json {
+                    lens::ReviewExportFormat::Json
+                } else {
+                    lens::ReviewExportFormat::Markdown
+                };
+                lens::review_export(path, format).await
+            }
+            Command::Review {
+                path,
+                base,
+                command: None,
+            } => lens::review(path, base).await,
             Command::Stop => lens::stop().await,
         }
     } else {
@@ -87,7 +139,7 @@ async fn main() -> anyhow::Result<()> {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{try_parse_arguments, Command};
+    use super::{try_parse_arguments, Command, ReviewCommand};
 
     #[test]
     fn stop_argument_then_parses_as_stop_command() {
@@ -106,6 +158,7 @@ mod tests {
             Some(Command::Review {
                 path: None,
                 base: None,
+                command: None,
             })
         );
         assert_eq!(parsed.target, None);
@@ -121,8 +174,93 @@ mod tests {
             Some(Command::Review {
                 path: Some(PathBuf::from("docs/spec")),
                 base: Some("main".to_owned()),
+                command: None,
             })
         );
+    }
+
+    #[test]
+    fn review_dot_slash_export_then_parses_as_literal_review_path() {
+        let parsed =
+            try_parse_arguments(["lens", "review", "./export"]).expect("arguments should parse");
+
+        assert_eq!(
+            parsed.command,
+            Some(Command::Review {
+                path: Some(PathBuf::from("./export")),
+                base: None,
+                command: None,
+            })
+        );
+    }
+
+    #[test]
+    fn review_export_variants_then_parse_expected_subcommand_and_flags() {
+        assert_eq!(
+            try_parse_arguments(["lens", "review", "export"])
+                .unwrap()
+                .command,
+            Some(Command::Review {
+                path: None,
+                base: None,
+                command: Some(ReviewCommand::Export {
+                    path: None,
+                    json: false,
+                    markdown: false,
+                }),
+            })
+        );
+        assert_eq!(
+            try_parse_arguments(["lens", "review", "export", "--json"])
+                .unwrap()
+                .command,
+            Some(Command::Review {
+                path: None,
+                base: None,
+                command: Some(ReviewCommand::Export {
+                    path: None,
+                    json: true,
+                    markdown: false,
+                }),
+            })
+        );
+        assert_eq!(
+            try_parse_arguments(["lens", "review", "export", "--markdown"])
+                .unwrap()
+                .command,
+            Some(Command::Review {
+                path: None,
+                base: None,
+                command: Some(ReviewCommand::Export {
+                    path: None,
+                    json: false,
+                    markdown: true,
+                }),
+            })
+        );
+        assert_eq!(
+            try_parse_arguments(["lens", "review", "export", "/repo", "--json"])
+                .unwrap()
+                .command,
+            Some(Command::Review {
+                path: None,
+                base: None,
+                command: Some(ReviewCommand::Export {
+                    path: Some(PathBuf::from("/repo")),
+                    json: true,
+                    markdown: false,
+                }),
+            })
+        );
+    }
+
+    #[test]
+    fn review_export_invalid_combinations_then_reject() {
+        assert!(try_parse_arguments(["lens", "review", "--base", "main", "export"]).is_err());
+        assert!(try_parse_arguments(["lens", "review", "somepath", "export"]).is_err());
+        assert!(try_parse_arguments(["lens", "--scope", "target", "review", "export"]).is_err());
+        assert!(try_parse_arguments(["lens", "review", "export", "--json", "--markdown"]).is_err());
+        assert!(try_parse_arguments(["lens", "review", "export", "--yaml"]).is_err());
     }
 
     #[test]

@@ -4,7 +4,7 @@ use pulldown_cmark::{Event, HeadingLevel, Parser, Tag, TagEnd};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::types::SectionKey;
+use super::types::{SectionKey, MAX_SNIPPET_CHARS};
 use crate::markdown::{
     is_section_container_end, is_section_container_start, split_frontmatter_body, LENS_OPTIONS,
 };
@@ -16,6 +16,7 @@ pub(crate) struct MarkdownSection {
     pub(crate) title: String,
     pub(crate) level: u8,
     pub(crate) hash: String,
+    pub(crate) snippet: String,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -86,6 +87,15 @@ pub(crate) fn hash_normalized_section(text: &str) -> String {
     format!("{:x}", hasher.finalize())
 }
 
+pub(crate) fn truncate_chars(text: &str, max_chars: usize) -> String {
+    text.chars().take(max_chars).collect()
+}
+
+pub(crate) fn build_section_snippet(raw_text: &str) -> String {
+    let normalized = normalize_section_text(raw_text);
+    truncate_chars(normalized.trim(), MAX_SNIPPET_CHARS)
+}
+
 pub(crate) fn partition_markdown_sections(markdown: &str) -> Vec<MarkdownSection> {
     let (frontmatter_raw, body) = split_frontmatter_body(markdown);
     let parser = Parser::new_ext(body, LENS_OPTIONS).into_offset_iter();
@@ -141,13 +151,19 @@ pub(crate) fn partition_markdown_sections(markdown: &str) -> Vec<MarkdownSection
 
     if !frontmatter_raw.trim().is_empty() || !leading_body.trim().is_empty() {
         let key = SectionKey::preamble();
-        let hash = if frontmatter_raw.is_empty() {
-            hash_normalized_section(leading_body)
+        let (hash, snippet) = if frontmatter_raw.is_empty() {
+            (
+                hash_normalized_section(leading_body),
+                build_section_snippet(leading_body),
+            )
         } else {
             let mut combined = String::with_capacity(frontmatter_raw.len() + leading_body.len());
             combined.push_str(frontmatter_raw);
             combined.push_str(leading_body);
-            hash_normalized_section(&combined)
+            (
+                hash_normalized_section(&combined),
+                build_section_snippet(&combined),
+            )
         };
         sections.push(MarkdownSection {
             key_id: key.section_key_id(),
@@ -155,6 +171,7 @@ pub(crate) fn partition_markdown_sections(markdown: &str) -> Vec<MarkdownSection
             title: "Preamble".to_owned(),
             level: 0,
             hash,
+            snippet,
         });
     }
 
@@ -184,6 +201,7 @@ pub(crate) fn partition_markdown_sections(markdown: &str) -> Vec<MarkdownSection
             title: title.clone(),
             level: *level,
             hash: hash_normalized_section(&body[*start..end]),
+            snippet: build_section_snippet(&body[*start..end]),
         });
     }
 

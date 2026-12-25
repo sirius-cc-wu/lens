@@ -9,6 +9,7 @@ use std::{
 use tokio::sync::watch;
 
 use super::{
+    comments,
     snapshot::{build_review_snapshot, CachedFileEntry, ReviewSnapshot},
     state::{ReviewAppState, ReviewEvent},
     types::{BranchKey, CommitSha, FileStatus, ReviewRecord},
@@ -359,7 +360,24 @@ async fn commit_coalesced_snapshot(
             .read()
             .expect("record lock should not poison")
             .clone();
-        if sync_section_orders(&mut next_record, &new_snapshot)
+        let uncached_paths = comments::collect_uncached_comment_paths(&next_record, &new_snapshot);
+        let extra_entries = if uncached_paths.is_empty() {
+            HashMap::new()
+        } else {
+            let snap_for_load = new_snapshot.clone();
+            tokio::task::spawn_blocking(move || {
+                comments::load_uncached_comment_entries(&snap_for_load, &uncached_paths)
+            })
+            .await
+            .unwrap_or_default()
+        };
+        let orders_changed = sync_section_orders(&mut next_record, &new_snapshot);
+        let orphans_changed = comments::recompute_orphaned_comments_with_extra(
+            &mut next_record,
+            &new_snapshot,
+            &extra_entries,
+        );
+        if (orders_changed || orphans_changed)
             && state
                 .store
                 .save(&state.worktree, &next_record)
@@ -555,7 +573,7 @@ mod tests {
                 BranchKey, ChangedFile, CommitSha, FileStatus, ReviewRecord, SnapshotId,
                 WorktreeRoot,
             },
-            GitPort, ReviewStorePort, WatchConfig, WorktreeSnapshot,
+            GitPort, ReviewStorePort, SystemClock, WatchConfig, WorktreeIdentity, WorktreeSnapshot,
         },
         viewer::renderer_client,
     };
@@ -598,6 +616,26 @@ mod tests {
             _explicit_base: Option<&'a str>,
         ) -> Pin<Box<dyn Future<Output = Result<WorktreeSnapshot, GitError>> + Send + 'a>> {
             let result = self.state.lock().unwrap().clone();
+            Box::pin(async move { result.map_err(GitError::UnresolvableBase) })
+        }
+
+        fn inspect_worktree_identity<'a>(
+            &'a self,
+            _invocation_directory: &'a Path,
+            _target: Option<&'a Path>,
+        ) -> Pin<Box<dyn Future<Output = Result<WorktreeIdentity, GitError>> + Send + 'a>> {
+            let result = self
+                .state
+                .lock()
+                .unwrap()
+                .clone()
+                .map(|ws| WorktreeIdentity {
+                    worktree: ws.worktree,
+                    git_common_dir: ws.git_common_dir,
+                    branch: ws.branch,
+                    tracked_paths: ws.tracked_paths,
+                    visible_untracked_paths: ws.visible_untracked_paths,
+                });
             Box::pin(async move { result.map_err(GitError::UnresolvableBase) })
         }
 
@@ -710,6 +748,7 @@ mod tests {
         let state = Arc::new(ReviewAppState::new(
             git.clone(),
             store,
+            Arc::new(SystemClock),
             None,
             initial,
             record,

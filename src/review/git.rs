@@ -15,7 +15,7 @@ use tokio::process::Command;
 use super::{
     containment::is_visible_untracked_regular_file,
     types::{BranchKey, ChangedFile, CommitSha, FileStatus, WorktreeRoot},
-    GitPort, WorktreeSnapshot,
+    GitPort, WorktreeIdentity, WorktreeSnapshot,
 };
 
 const SYMLINK_MODE: &str = "120000";
@@ -65,6 +65,14 @@ impl GitPort for GitCliAdapter {
         ))
     }
 
+    fn inspect_worktree_identity<'a>(
+        &'a self,
+        invocation_directory: &'a Path,
+        target: Option<&'a Path>,
+    ) -> Pin<Box<dyn Future<Output = Result<WorktreeIdentity, GitError>> + Send + 'a>> {
+        Box::pin(inspect_worktree_identity_impl(invocation_directory, target))
+    }
+
     fn current_branch<'a>(
         &'a self,
         worktree: &'a Path,
@@ -73,11 +81,16 @@ impl GitPort for GitCliAdapter {
     }
 }
 
-async fn inspect_worktree_impl(
+struct WorktreeHeader {
+    worktree: WorktreeRoot,
+    git_common_dir: PathBuf,
+    branch: BranchKey,
+}
+
+async fn resolve_worktree_header(
     invocation_directory: &Path,
     target: Option<&Path>,
-    explicit_base: Option<&str>,
-) -> Result<WorktreeSnapshot, GitError> {
+) -> Result<WorktreeHeader, GitError> {
     let inv_dir = invocation_directory.to_path_buf();
     let target_owned = target.map(Path::to_path_buf);
     let dir = tokio::task::spawn_blocking(move || {
@@ -121,24 +134,56 @@ async fn inspect_worktree_impl(
     .await
     .map_err(|e| GitError::CommandFailed(e.to_string()))?;
 
+    let branch = resolve_branch_key(root).await?;
+    Ok(WorktreeHeader {
+        worktree,
+        git_common_dir,
+        branch,
+    })
+}
+
+async fn inspect_worktree_identity_impl(
+    invocation_directory: &Path,
+    target: Option<&Path>,
+) -> Result<WorktreeIdentity, GitError> {
+    let header = resolve_worktree_header(invocation_directory, target).await?;
+    let root = header.worktree.as_path();
+    let tracked_paths = list_tracked_paths(root).await?;
+    let visible_untracked_paths = list_visible_untracked_paths(&header.worktree).await?;
+    Ok(WorktreeIdentity {
+        worktree: header.worktree,
+        git_common_dir: header.git_common_dir,
+        branch: header.branch,
+        tracked_paths,
+        visible_untracked_paths,
+    })
+}
+
+async fn inspect_worktree_impl(
+    invocation_directory: &Path,
+    target: Option<&Path>,
+    explicit_base: Option<&str>,
+) -> Result<WorktreeSnapshot, GitError> {
+    let header = resolve_worktree_header(invocation_directory, target).await?;
+    let root = header.worktree.as_path();
+
     let head_out = git_in(root, &["rev-parse", "--verify", "HEAD"]).await?;
     if !head_out.status.success() {
-        return Err(GitError::UnbornHead(worktree.to_string()));
+        return Err(GitError::UnbornHead(header.worktree.to_string()));
     }
     let head_raw =
         String::from_utf8(head_out.stdout).map_err(|e| GitError::InvalidOutput(e.to_string()))?;
     let head_sha = parse_sha(&head_raw)?;
-    let branch = resolve_branch_key(root).await?;
     let (base, base_sha) = resolve_base(root, explicit_base).await?;
     let merge_base = resolve_merge_base(root, &base, &base_sha, &head_sha).await?;
     let tracked_paths = list_tracked_paths(root).await?;
     let (changed_files, visible_untracked_paths) =
-        collect_changed_files(&worktree, &merge_base).await?;
+        collect_changed_files(&header.worktree, &merge_base).await?;
 
     Ok(WorktreeSnapshot {
-        worktree,
-        git_common_dir,
-        branch,
+        worktree: header.worktree,
+        git_common_dir: header.git_common_dir,
+        branch: header.branch,
         base,
         head_sha,
         tracked_paths,
@@ -297,6 +342,31 @@ async fn list_tracked_paths(root: &Path) -> Result<HashSet<String>, GitError> {
     Ok(tracked)
 }
 
+async fn list_visible_untracked_paths(
+    worktree: &WorktreeRoot,
+) -> Result<HashSet<String>, GitError> {
+    let untracked = git_bytes(
+        worktree.as_path(),
+        &["ls-files", "-z", "--others", "--exclude-standard"],
+    )
+    .await?;
+    let candidates: Vec<String> = untracked
+        .split(|b| *b == 0)
+        .filter(|e| !e.is_empty())
+        .filter_map(|b| std::str::from_utf8(b).ok())
+        .map(str::to_owned)
+        .collect();
+    let worktree_owned = worktree.clone();
+    tokio::task::spawn_blocking(move || {
+        candidates
+            .into_iter()
+            .filter(|path| is_visible_untracked_regular_file(&worktree_owned, path))
+            .collect()
+    })
+    .await
+    .map_err(|e| GitError::CommandFailed(e.to_string()))
+}
+
 async fn collect_changed_files(
     worktree: &WorktreeRoot,
     merge_base: &CommitSha,
@@ -309,23 +379,7 @@ async fn collect_changed_files(
     .await?;
     let mut files = parse_raw_diff_z(&diff_bytes);
     let mut seen: HashSet<String> = files.iter().map(|f| f.path.clone()).collect();
-
-    let untracked = git_bytes(root, &["ls-files", "-z", "--others", "--exclude-standard"]).await?;
-    let candidates: Vec<String> = untracked
-        .split(|b| *b == 0)
-        .filter(|e| !e.is_empty())
-        .filter_map(|b| std::str::from_utf8(b).ok())
-        .map(str::to_owned)
-        .collect();
-    let worktree_owned = worktree.clone();
-    let visible_untracked_paths: HashSet<String> = tokio::task::spawn_blocking(move || {
-        candidates
-            .into_iter()
-            .filter(|path| is_visible_untracked_regular_file(&worktree_owned, path))
-            .collect()
-    })
-    .await
-    .map_err(|e| GitError::CommandFailed(e.to_string()))?;
+    let visible_untracked_paths = list_visible_untracked_paths(worktree).await?;
 
     for path in &visible_untracked_paths {
         if seen.insert(path.clone()) {

@@ -14,7 +14,9 @@ use tokio::{
     task::JoinHandle,
 };
 
+pub(crate) mod comments;
 pub(crate) mod containment;
+pub(crate) mod export;
 pub(crate) mod git;
 mod page;
 pub(crate) mod routes;
@@ -62,6 +64,15 @@ pub(crate) struct WorktreeSnapshot {
     pub(crate) changed_files: Vec<ChangedFile>,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct WorktreeIdentity {
+    pub(crate) worktree: WorktreeRoot,
+    pub(crate) git_common_dir: PathBuf,
+    pub(crate) branch: BranchKey,
+    pub(crate) tracked_paths: HashSet<String>,
+    pub(crate) visible_untracked_paths: HashSet<String>,
+}
+
 pub(crate) trait GitPort: Send + Sync {
     fn inspect_worktree<'a>(
         &'a self,
@@ -69,6 +80,12 @@ pub(crate) trait GitPort: Send + Sync {
         target: Option<&'a Path>,
         explicit_base: Option<&'a str>,
     ) -> Pin<Box<dyn Future<Output = Result<WorktreeSnapshot, GitError>> + Send + 'a>>;
+
+    fn inspect_worktree_identity<'a>(
+        &'a self,
+        invocation_directory: &'a Path,
+        target: Option<&'a Path>,
+    ) -> Pin<Box<dyn Future<Output = Result<WorktreeIdentity, GitError>> + Send + 'a>>;
 
     fn current_branch<'a>(
         &'a self,
@@ -90,12 +107,10 @@ pub(crate) trait ReviewStorePort: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>>;
 }
 
-#[allow(dead_code)] // Scaffolding: consumed in Slice 4 (PR #26)
 pub(crate) trait ClockPort: Send + Sync {
     fn now_rfc3339(&self) -> String;
 }
 
-#[allow(dead_code)] // Scaffolding: consumed in Slice 4 (PR #26)
 pub(crate) struct SystemClock;
 
 impl ClockPort for SystemClock {
@@ -107,7 +122,6 @@ impl ClockPort for SystemClock {
     }
 }
 
-#[allow(dead_code)] // Scaffolding: consumed in Slice 4 (PR #26)
 pub(crate) fn format_rfc3339_utc(unix_seconds: u64) -> String {
     let days = (unix_seconds / 86_400) as i64;
     let seconds_of_day = unix_seconds % 86_400;
@@ -118,7 +132,6 @@ pub(crate) fn format_rfc3339_utc(unix_seconds: u64) -> String {
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
 }
 
-#[allow(dead_code)] // Scaffolding: consumed in Slice 4 (PR #26)
 fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
@@ -206,11 +219,18 @@ pub(crate) async fn start_review_session(request: ReviewLaunchRequest) -> Result
     .await
 }
 
+pub(crate) async fn export_review(
+    path: Option<PathBuf>,
+    format: export::ReviewExportFormat,
+) -> Result<String> {
+    export::export_review(path, format).await
+}
+
 pub(crate) async fn start_review_session_with<G, S, F, Fut, C>(
     request: ReviewLaunchRequest,
     git: Arc<G>,
     build_store: F,
-    _clock: C,
+    clock: C,
     watch_config: WatchConfig,
 ) -> Result<ReviewSession>
 where
@@ -218,7 +238,7 @@ where
     S: ReviewStorePort + 'static,
     F: FnOnce(&WorktreeRoot, &Path) -> Fut,
     Fut: Future<Output = Result<S, StoreError>>,
-    C: ClockPort,
+    C: ClockPort + 'static,
 {
     let worktree_snapshot = git
         .inspect_worktree(
@@ -234,25 +254,32 @@ where
         )
         .await?,
     );
-    let mut record = store
+    let record = store
         .load(&worktree_snapshot.worktree, &worktree_snapshot.branch)
         .await?;
-    let initial_snapshot = tokio::task::spawn_blocking(move || {
-        snapshot::build_review_snapshot(SnapshotId::new(1), worktree_snapshot)
+    let (initial_snapshot, record, record_changed) = tokio::task::spawn_blocking(move || {
+        let initial = snapshot::build_review_snapshot(SnapshotId::new(1), worktree_snapshot);
+        let mut updated_record = record;
+        let orders_changed = watch::sync_section_orders(&mut updated_record, &initial);
+        let orphans_changed =
+            comments::recompute_orphaned_comments_for_snapshot(&mut updated_record, &initial);
+        (initial, updated_record, orders_changed || orphans_changed)
     })
     .await
     .context("Failed to build initial review snapshot")?;
-    if watch::sync_section_orders(&mut record, &initial_snapshot) {
-        let _ = store.save(&initial_snapshot.worktree, &record).await;
+    if record_changed {
+        store.save(&initial_snapshot.worktree, &record).await?;
     }
 
     let session_token = crate::viewer::generate_session_token()?;
     let client = crate::viewer::renderer_client()?;
     let (shutdown_watch, shutdown_watch_rx) = tokio_watch::channel(false);
     let git_port: Arc<dyn GitPort> = git;
+    let clock_port: Arc<dyn ClockPort> = Arc::new(clock);
     let state = Arc::new(ReviewAppState::new(
         git_port,
         store,
+        clock_port,
         request.base,
         initial_snapshot,
         record,
@@ -313,8 +340,8 @@ mod tests {
         routes::constant_time_eq,
         start_review_session_with,
         types::{BranchKey, ChangedFile, CommitSha, FileStatus, ReviewRecord, WorktreeRoot},
-        ClockPort, GitPort, ReviewLaunchRequest, ReviewStorePort, WatchConfig, WorktreeSnapshot,
-        SHUTDOWN_DRAIN_TIMEOUT,
+        ClockPort, GitPort, ReviewLaunchRequest, ReviewStorePort, WatchConfig, WorktreeIdentity,
+        WorktreeSnapshot, SHUTDOWN_DRAIN_TIMEOUT,
     };
     use crate::review::{format_rfc3339_utc, git::GitError, store::StoreError};
 
@@ -331,6 +358,21 @@ mod tests {
         ) -> Pin<Box<dyn Future<Output = Result<WorktreeSnapshot, GitError>> + Send + 'a>> {
             let snapshot = self.snapshot.clone();
             Box::pin(async move { Ok(snapshot) })
+        }
+
+        fn inspect_worktree_identity<'a>(
+            &'a self,
+            _invocation_directory: &'a Path,
+            _target: Option<&'a Path>,
+        ) -> Pin<Box<dyn Future<Output = Result<WorktreeIdentity, GitError>> + Send + 'a>> {
+            let identity = WorktreeIdentity {
+                worktree: self.snapshot.worktree.clone(),
+                git_common_dir: self.snapshot.git_common_dir.clone(),
+                branch: self.snapshot.branch.clone(),
+                tracked_paths: self.snapshot.tracked_paths.clone(),
+                visible_untracked_paths: self.snapshot.visible_untracked_paths.clone(),
+            };
+            Box::pin(async move { Ok(identity) })
         }
 
         fn current_branch<'a>(

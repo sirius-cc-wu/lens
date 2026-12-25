@@ -53,6 +53,7 @@ impl CachedFileEntry {
                             sec.key_id.len()
                                 + sec.title.len()
                                 + sec.hash.len()
+                                + sec.snippet.len()
                                 + sec.key.heading_path.iter().map(String::len).sum::<usize>()
                                 + 64
                         })
@@ -149,7 +150,8 @@ pub(crate) fn load_cached_file_entry(
         ContainedFileResolution::Binary { revision, .. } => {
             Some(CachedFileEntry::Binary { revision })
         }
-        ContainedFileResolution::NotFoundOrUnauthorized => None,
+        ContainedFileResolution::NotFoundOrUnauthorized
+        | ContainedFileResolution::UnreadableExisting => None,
     }
 }
 

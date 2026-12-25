@@ -9,7 +9,7 @@ use super::{
     page::ShellContext,
     snapshot::{ReviewSnapshot, SnapshotCache},
     types::{BranchKey, ReviewRecord, SnapshotId, WorktreeRoot},
-    GitPort, ReviewStorePort,
+    ClockPort, GitPort, ReviewStorePort,
 };
 use crate::markdown::Diagram;
 
@@ -100,6 +100,7 @@ pub(crate) struct ReviewAppState {
     pub(super) session_token: String,
     pub(crate) git: Arc<dyn GitPort>,
     pub(crate) store: Arc<dyn ReviewStorePort>,
+    pub(crate) clock: Arc<dyn ClockPort>,
     pub(crate) worktree: WorktreeRoot,
     pub(crate) explicit_base: Option<String>,
     pub(crate) snapshots: RwLock<SnapshotCache>,
@@ -117,6 +118,7 @@ impl ReviewAppState {
     pub(crate) fn new(
         git: Arc<dyn GitPort>,
         store: Arc<dyn ReviewStorePort>,
+        clock: Arc<dyn ClockPort>,
         explicit_base: Option<String>,
         initial_snapshot: ReviewSnapshot,
         record: ReviewRecord,
@@ -131,6 +133,7 @@ impl ReviewAppState {
             session_token,
             git,
             store,
+            clock,
             worktree,
             explicit_base,
             snapshots: RwLock::new(SnapshotCache::new(initial_snapshot)),

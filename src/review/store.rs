@@ -90,6 +90,38 @@ impl AtomicJsonReviewStore {
             .join(format!("{}.json", record_key_hex(worktree, branch)))
     }
 
+    pub(crate) async fn load_readonly(
+        state_dir: PathBuf,
+        worktree: &WorktreeRoot,
+        git_common_dir: &Path,
+        branch: &BranchKey,
+    ) -> Result<ReviewRecord, StoreError> {
+        let worktree = worktree.clone();
+        let git_common_dir = git_common_dir.to_path_buf();
+        let branch = branch.clone();
+        let task_state_dir = state_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            let leaf_path = ensure_outside_repository(&task_state_dir, &worktree, &git_common_dir)?;
+            let meta = match fs::symlink_metadata(&leaf_path) {
+                Ok(meta) => meta,
+                Err(e) if e.kind() == ErrorKind::NotFound => {
+                    return Ok(ReviewRecord::new(&worktree, branch));
+                }
+                Err(e) => return Err(io_err(&leaf_path, e)),
+            };
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(StoreError::UnsafeStatePath(leaf_path.display().to_string()));
+            }
+            let canonical_dir = fs::canonicalize(&leaf_path).map_err(|e| io_err(&leaf_path, e))?;
+            ensure_outside_repository(&canonical_dir, &worktree, &git_common_dir)?;
+            let record_path =
+                canonical_dir.join(format!("{}.json", record_key_hex(&worktree, &branch)));
+            load_record_file(&record_path, &worktree, &branch)
+        })
+        .await
+        .map_err(|e| io_err(&state_dir, e))?
+    }
+
     fn key_lock(&self, path: &Path) -> Arc<AsyncMutex<()>> {
         self.locks
             .lock()
