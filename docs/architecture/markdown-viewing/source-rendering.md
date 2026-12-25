@@ -14,7 +14,7 @@ Extend [Lens](../../../README.md) to render qualifying repository source files n
 
 ## Tech Stack
 
-- **Language / Runtime:** Rust 1.93+ (2021 edition)
+- **Language / Runtime:** Rust
 - **HTTP / Loopback Server:** `axum` (v0.6.20)
 - **HTML Escaping & Markdown AST:** `pulldown-cmark` (v0.13.4)
 - **Styling:** Semantic HTML5 table with CSS `:target` / `.source-line-targeted` highlighting and line gutters
