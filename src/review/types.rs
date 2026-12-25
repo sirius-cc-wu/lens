@@ -9,7 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
 
 pub(crate) const REVIEW_SCHEMA_VERSION: u32 = 1;
-#[allow(dead_code)] // Scaffolding: consumed in Slice 3 (PR #26)
+#[allow(dead_code)] // Scaffolding: consumed in Slice 4 (PR #26)
 pub(crate) const MAX_SNIPPET_CHARS: usize = 240;
 const DETACHED_HEAD_KEY: &str = "HEAD@detached";
 const HEADS_REF_PREFIX: &str = "refs/heads/";
@@ -170,7 +170,7 @@ impl<'de> Deserialize<'de> for CommitSha {
 pub(crate) struct CommentId(String);
 
 impl CommentId {
-    #[allow(dead_code)] // Scaffolding: consumed in Slice 3 (PR #26)
+    #[allow(dead_code)] // Scaffolding: consumed in Slice 4 (PR #26)
     pub(crate) fn generate() -> Result<Self, TypeError> {
         use std::fmt::Write;
         let mut bytes = [0u8; 16];
@@ -191,7 +191,7 @@ impl CommentId {
         Ok(Self(value))
     }
 
-    #[allow(dead_code)] // Scaffolding: consumed in Slice 3 (PR #26)
+    #[allow(dead_code)] // Scaffolding: consumed in Slice 4 (PR #26)
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
@@ -215,7 +215,7 @@ impl CommentBody {
         Ok(Self(trimmed.to_owned()))
     }
 
-    #[allow(dead_code)] // Scaffolding: consumed in Slice 3 (PR #26)
+    #[allow(dead_code)] // Scaffolding: consumed in Slice 4 (PR #26)
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
@@ -234,7 +234,6 @@ pub(crate) struct SectionKey {
 }
 
 impl SectionKey {
-    #[allow(dead_code)] // Scaffolding: consumed in Slice 3 (PR #26)
     pub(crate) fn preamble() -> Self {
         Self {
             heading_path: Vec::new(),
@@ -242,7 +241,6 @@ impl SectionKey {
         }
     }
 
-    #[allow(dead_code)] // Scaffolding: consumed in Slice 3 (PR #26)
     pub(crate) fn section_key_id(&self) -> String {
         serde_json::to_string(&(&self.heading_path, self.occurrence))
             .expect("section key tuple serialization cannot fail")
@@ -270,7 +268,7 @@ impl LineRange {
         })
     }
 
-    #[allow(dead_code)] // Scaffolding: consumed in Slice 3 (PR #26)
+    #[allow(dead_code)] // Scaffolding: consumed in Slice 4 (PR #26)
     pub(crate) fn check_bounds(&self, line_count: usize) -> Result<(), TypeError> {
         if self.end_line.get() > line_count {
             return Err(TypeError::LineRangeOutOfBounds {
@@ -282,12 +280,12 @@ impl LineRange {
         Ok(())
     }
 
-    #[allow(dead_code)] // Scaffolding: consumed in Slice 3 (PR #26)
+    #[allow(dead_code)] // Scaffolding: consumed in Slice 4 (PR #26)
     pub(crate) fn start_line(&self) -> NonZeroUsize {
         self.start_line
     }
 
-    #[allow(dead_code)] // Scaffolding: consumed in Slice 3 (PR #26)
+    #[allow(dead_code)] // Scaffolding: consumed in Slice 4 (PR #26)
     pub(crate) fn end_line(&self) -> NonZeroUsize {
         self.end_line
     }
@@ -305,7 +303,6 @@ impl<'de> Deserialize<'de> for LineRange {
     }
 }
 
-#[allow(dead_code)] // Scaffolding: consumed in Slice 3 (PR #26)
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum Anchor {
@@ -322,6 +319,14 @@ pub(crate) enum Anchor {
     File {
         path: String,
     },
+}
+
+impl Anchor {
+    pub(crate) fn path(&self) -> &str {
+        match self {
+            Self::Section { path, .. } | Self::Lines { path, .. } | Self::File { path } => path,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -351,7 +356,7 @@ pub(crate) struct ReviewComment {
 }
 
 impl ReviewComment {
-    #[allow(dead_code)] // Scaffolding: consumed in Slice 3 (PR #26)
+    #[allow(dead_code)] // Scaffolding: consumed in Slice 4 (PR #26)
     pub(crate) fn snapshot_sha(&self) -> Option<&CommitSha> {
         match &self.state {
             CommentState::Draft => None,

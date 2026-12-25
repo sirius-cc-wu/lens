@@ -38,6 +38,13 @@ pub(crate) const LENS_OPTIONS: Options = Options::ENABLE_TABLES
     .union(Options::ENABLE_HEADING_ATTRIBUTES)
     .union(Options::ENABLE_MATH);
 
+#[derive(Clone, Debug)]
+pub(crate) struct SectionWrapper<'a> {
+    pub(crate) key_id: &'a str,
+    pub(crate) state: &'a str,
+    pub(crate) level: u8,
+}
+
 pub fn render(
     markdown: &str,
     document_id: usize,
@@ -60,16 +67,21 @@ pub fn render(
                 source_links,
             )
         },
+        None,
+        &[],
     )
 }
 
-pub(crate) fn render_review_markdown(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_review_markdown_with_sections(
     markdown: &str,
     current_path: &str,
     snapshot_id: u64,
     diagram_url_prefix: &str,
     diagram_key_for: impl Fn(usize) -> String,
     is_authorized_link: impl Fn(&str) -> bool,
+    preamble: Option<SectionWrapper<'_>>,
+    headings: &[SectionWrapper<'_>],
 ) -> RenderedDocument {
     render_markdown_with_hooks(
         markdown,
@@ -78,6 +90,31 @@ pub(crate) fn render_review_markdown(
         |destination| {
             resolve_review_link(destination, current_path, snapshot_id, &is_authorized_link)
         },
+        preamble,
+        headings,
+    )
+}
+
+pub(crate) fn is_section_container_start(tag: &Tag<'_>) -> bool {
+    matches!(
+        tag,
+        Tag::BlockQuote(_) | Tag::List(_) | Tag::Item | Tag::FootnoteDefinition(_)
+    )
+}
+
+pub(crate) fn is_section_container_end(tag: &TagEnd) -> bool {
+    matches!(
+        tag,
+        TagEnd::BlockQuote(_) | TagEnd::List(_) | TagEnd::Item | TagEnd::FootnoteDefinition
+    )
+}
+
+fn section_open_html(wrapper: &SectionWrapper<'_>) -> String {
+    format!(
+        r#"<section class="review-section" data-section-key="{}" data-section-state="{}" data-heading-level="{}">"#,
+        escape_html(wrapper.key_id),
+        escape_html(wrapper.state),
+        wrapper.level,
     )
 }
 
@@ -86,15 +123,20 @@ fn render_markdown_with_hooks(
     diagram_key_for: impl Fn(usize) -> String,
     diagram_url_prefix: &str,
     resolve_destination: impl Fn(&str) -> String,
+    preamble: Option<SectionWrapper<'_>>,
+    headings: &[SectionWrapper<'_>],
 ) -> RenderedDocument {
     let frontmatter = frontmatter(markdown);
-    let parser = Parser::new_ext(frontmatter.body, LENS_OPTIONS);
+    let parser = Parser::new_ext(frontmatter.body, LENS_OPTIONS).into_offset_iter();
     let mut events = Vec::new();
     let mut diagrams = Vec::new();
     let mut intercepted_block: Option<InterceptedBlock> = None;
     let mut image_depth: usize = 0;
+    let mut container_depth: usize = 0;
+    let mut heading_index: usize = 0;
+    let mut section_open = preamble.is_some();
 
-    for event in parser {
+    for (event, _range) in parser {
         if let Some(block) = intercepted_block.as_mut() {
             match event {
                 Event::End(TagEnd::CodeBlock) => match intercepted_block.take().unwrap() {
@@ -137,6 +179,14 @@ fn render_markdown_with_hooks(
                         language,
                     ))));
                 }
+            }
+            Event::Start(ref tag) if is_section_container_start(tag) => {
+                container_depth += 1;
+                events.push(event);
+            }
+            Event::End(ref tag_end) if is_section_container_end(tag_end) => {
+                container_depth = container_depth.saturating_sub(1);
+                events.push(event);
             }
             Event::Start(Tag::Image { .. }) => {
                 image_depth += 1;
@@ -207,6 +257,16 @@ fn render_markdown_with_hooks(
                 classes,
                 attrs: _,
             }) => {
+                if container_depth == 0 {
+                    if let Some(wrapper) = headings.get(heading_index) {
+                        if section_open {
+                            events.push(Event::Html("</section>".into()));
+                        }
+                        events.push(Event::Html(section_open_html(wrapper).into()));
+                        section_open = true;
+                        heading_index += 1;
+                    }
+                }
                 events.push(Event::Start(Tag::Heading {
                     level,
                     id,
@@ -219,7 +279,18 @@ fn render_markdown_with_hooks(
         }
     }
 
-    let mut html = frontmatter.html;
+    if section_open {
+        events.push(Event::Html("</section>".into()));
+    }
+
+    let mut html = match preamble {
+        Some(wrapper) => {
+            let mut buffer = section_open_html(&wrapper);
+            buffer.push_str(&frontmatter.html);
+            buffer
+        }
+        None => frontmatter.html,
+    };
     html::push_html(&mut html, events.into_iter());
     RenderedDocument { html, diagrams }
 }
@@ -229,33 +300,61 @@ struct Frontmatter<'a> {
     html: String,
 }
 
-fn frontmatter(markdown: &str) -> Frontmatter<'_> {
+enum FrontmatterBounds {
+    None,
+    Closed {
+        source_start: usize,
+        source_end: usize,
+        body_start: usize,
+    },
+    Unclosed,
+}
+
+fn frontmatter_bounds(markdown: &str) -> FrontmatterBounds {
     let Some((opening_line, opening_end)) = next_line(markdown, 0) else {
-        return Frontmatter {
-            body: markdown,
-            html: String::new(),
-        };
+        return FrontmatterBounds::None;
     };
     if opening_line != "---" {
-        return Frontmatter {
-            body: markdown,
-            html: String::new(),
-        };
+        return FrontmatterBounds::None;
     }
 
     let mut position = opening_end;
     while let Some((line, line_end)) = next_line(markdown, position) {
         if matches!(line, "---" | "...") {
-            let source = &markdown[opening_end..position];
-            let body = &markdown[line_end..];
-            return parsed_frontmatter(source, body);
+            return FrontmatterBounds::Closed {
+                source_start: opening_end,
+                source_end: position,
+                body_start: line_end,
+            };
         }
         position = line_end;
     }
 
-    Frontmatter {
-        body: markdown,
-        html: frontmatter_error("A closing `---` or `...` delimiter is required."),
+    FrontmatterBounds::Unclosed
+}
+
+pub(crate) fn split_frontmatter_body(markdown: &str) -> (&str, &str) {
+    match frontmatter_bounds(markdown) {
+        FrontmatterBounds::Closed { body_start, .. } => markdown.split_at(body_start),
+        FrontmatterBounds::None | FrontmatterBounds::Unclosed => ("", markdown),
+    }
+}
+
+fn frontmatter(markdown: &str) -> Frontmatter<'_> {
+    match frontmatter_bounds(markdown) {
+        FrontmatterBounds::None => Frontmatter {
+            body: markdown,
+            html: String::new(),
+        },
+        FrontmatterBounds::Closed {
+            source_start,
+            source_end,
+            body_start,
+        } => parsed_frontmatter(&markdown[source_start..source_end], &markdown[body_start..]),
+        FrontmatterBounds::Unclosed => Frontmatter {
+            body: markdown,
+            html: frontmatter_error("A closing `---` or `...` delimiter is required."),
+        },
     }
 }
 
@@ -572,10 +671,30 @@ mod tests {
     use std::{collections::BTreeSet, fs, path::PathBuf};
 
     use super::{
-        render, render_review_markdown, render_review_standalone_plantuml,
+        render, render_review_markdown_with_sections, render_review_standalone_plantuml,
         render_standalone_plantuml, RenderedDocument,
     };
     use crate::source_link::SourceLinkResolver;
+
+    fn render_review_markdown(
+        markdown: &str,
+        current_path: &str,
+        snapshot_id: u64,
+        diagram_url_prefix: &str,
+        diagram_key_for: impl Fn(usize) -> String,
+        is_authorized_link: impl Fn(&str) -> bool,
+    ) -> RenderedDocument {
+        render_review_markdown_with_sections(
+            markdown,
+            current_path,
+            snapshot_id,
+            diagram_url_prefix,
+            diagram_key_for,
+            is_authorized_link,
+            None,
+            &[],
+        )
+    }
 
     fn render_test(
         markdown: &str,
@@ -2094,6 +2213,131 @@ mod tests {
         assert!(document
             .html
             .contains(r#"src="/review/diagrams/12/abc123""#));
+    }
+
+    #[test]
+    fn split_frontmatter_body_then_aligns_closed_missing_and_unclosed_boundaries() {
+        let closed = "---\ntitle: Spec\n---\n# Heading\n";
+        let (fm, body) = super::split_frontmatter_body(closed);
+        assert_eq!(fm, "---\ntitle: Spec\n---\n");
+        assert_eq!(body, "# Heading\n");
+
+        let plain = "# Heading\nBody\n";
+        let (fm_plain, body_plain) = super::split_frontmatter_body(plain);
+        assert_eq!(fm_plain, "");
+        assert_eq!(body_plain, plain);
+
+        let unclosed = "---\ntitle: Broken\n# Heading\n";
+        let (fm_unclosed, body_unclosed) = super::split_frontmatter_body(unclosed);
+        assert_eq!(fm_unclosed, "");
+        assert_eq!(body_unclosed, unclosed);
+    }
+
+    #[test]
+    fn review_markdown_with_sections_then_preserves_cross_section_references_and_footnotes() {
+        let markdown = concat!(
+            "---\ntitle: Spec\n---\n\nIntro\n\n",
+            "# First\n\nSee [Guide][guide] and note[^1].\n\n",
+            "> ## Quoted\n\n",
+            "```bash\n# comment\n```\n\n",
+            "Second\n------\n\n[guide]: other.md\n\n[^1]: Cross-section note.\n"
+        );
+        let headings = [
+            super::SectionWrapper {
+                key_id: r#"[["First"],0]"#,
+                state: "reviewed",
+                level: 1,
+            },
+            super::SectionWrapper {
+                key_id: r#"[["First","Second"],0]"#,
+                state: "updated",
+                level: 2,
+            },
+        ];
+        let document = super::render_review_markdown_with_sections(
+            markdown,
+            "docs/spec.md",
+            5,
+            "/review/diagrams/5",
+            |idx| format!("d-{idx}"),
+            |path| path == "docs/other.md",
+            Some(super::SectionWrapper {
+                key_id: "[[],0]",
+                state: "unreviewed",
+                level: 0,
+            }),
+            &headings,
+        );
+        assert!(document.html.contains(
+            r#"<section class="review-section" data-section-key="[[],0]" data-section-state="unreviewed" data-heading-level="0">"#
+        ));
+        assert!(document.html.contains(
+            r#"<section class="review-section" data-section-key="[[&quot;First&quot;],0]" data-section-state="reviewed" data-heading-level="1">"#
+        ));
+        assert!(document.html.contains(
+            r#"<section class="review-section" data-section-key="[[&quot;First&quot;,&quot;Second&quot;],0]" data-section-state="updated" data-heading-level="2">"#
+        ));
+        assert!(document
+            .html
+            .contains(r#"href="/review/view/docs/other.md?snapshot_id=5""#));
+        assert!(document.html.contains("Cross-section note."));
+        assert_eq!(
+            document
+                .html
+                .matches(r#"<section class="review-section""#)
+                .count(),
+            3
+        );
+        assert_eq!(document.html.matches("</section>").count(), 4);
+    }
+
+    #[test]
+    fn review_markdown_with_sections_then_does_not_split_heading_inside_footnote_definition() {
+        let markdown = concat!(
+            "# Top\n\n",
+            "Body with footnote[^1].\n\n",
+            "[^1]:\n\n    ## Note\n\n    Footnote body.\n\n",
+            "## Next\n\nDone.\n"
+        );
+        let headings = [
+            super::SectionWrapper {
+                key_id: r#"[["Top"],0]"#,
+                state: "unreviewed",
+                level: 1,
+            },
+            super::SectionWrapper {
+                key_id: r#"[["Top","Next"],0]"#,
+                state: "reviewed",
+                level: 2,
+            },
+        ];
+        let document = super::render_review_markdown_with_sections(
+            markdown,
+            "docs/spec.md",
+            1,
+            "/review/diagrams/1",
+            |idx| format!("d-{idx}"),
+            |_| false,
+            None,
+            &headings,
+        );
+        assert_eq!(
+            document
+                .html
+                .matches(r#"<section class="review-section""#)
+                .count(),
+            2
+        );
+        assert!(document.html.contains(
+            r#"<section class="review-section" data-section-key="[[&quot;Top&quot;,&quot;Next&quot;],0]" data-section-state="reviewed" data-heading-level="2">"#
+        ));
+        assert!(document.html.contains("<h2>Note</h2>"));
+        let note_pos = document.html.find("<h2>Note</h2>").unwrap();
+        let next_section_pos = document
+            .html
+            .find(r#"data-section-key="[[&quot;Top&quot;,&quot;Next&quot;],0]""#)
+            .unwrap();
+        assert!(note_pos < next_section_pos);
     }
 
     fn temporary_source_link_root(name: &str) -> PathBuf {

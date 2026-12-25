@@ -18,6 +18,26 @@
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   }
 
+  function sectionStatusLabel(status) {
+    if (status === 'reviewed') return 'Reviewed';
+    if (status === 'updated') return 'Updated';
+    return 'Unreviewed';
+  }
+
+  function parseSectionKey(sectionEl) {
+    const raw = sectionEl.dataset.sectionKey;
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length === 2 && Array.isArray(parsed[0])) {
+        return { heading_path: parsed[0], occurrence: Number(parsed[1]) || 0 };
+      }
+    } catch (_error) {
+      return null;
+    }
+    return null;
+  }
+
   function bindPlantUmlDiagrams(root) {
     for (const image of root.querySelectorAll('[data-diagram]')) {
       if (image.dataset.diagramBound) continue;
@@ -186,6 +206,7 @@
         if (renderPromise && typeof renderPromise.then === 'function') {
           renderPromise
             .then(({ svg }) => {
+              if (!target.isConnected) return;
               target.innerHTML = svg;
               if (openLink) {
                 try {
@@ -205,6 +226,7 @@
               }
             })
             .catch(() => {
+              if (!target.isConnected) return;
               target.hidden = true;
               if (openLink) openLink.hidden = true;
               if (errorMsg) errorMsg.hidden = false;
@@ -260,7 +282,7 @@
     const match = hash.match(/^#L(\d+)(?:-L(\d+))?$/);
     if (!match) return false;
     const rows = root.querySelectorAll('.source-table tbody tr');
-    if (rows.length === 0) return true;
+    if (rows.length === 0) return false;
 
     const pumlView = root.querySelector('[data-puml-view]');
     if (pumlView) {
@@ -272,12 +294,19 @@
       ? Math.min(Number.parseInt(match[2], 10), rows.length)
       : Math.min(start, rows.length);
     if (!Number.isFinite(start) || !Number.isFinite(end) || start < 1 || start > end) {
-      return true;
+      return false;
     }
 
+    let matchedAny = false;
     for (let line = start; line <= end; line += 1) {
       const row = root.querySelector(`#L${line}`);
-      if (row) row.classList.add('source-line-targeted');
+      if (row) {
+        row.classList.add('source-line-targeted');
+        matchedAny = true;
+      }
+    }
+    if (!matchedAny) {
+      return false;
     }
     const firstRow = root.querySelector(`#L${start}`);
     if (firstRow && typeof firstRow.scrollIntoView === 'function') {
@@ -286,7 +315,7 @@
     return true;
   }
 
-  function scrollToFragment(root, hash) {
+  function scrollToFragment(root, hash, resetOnMissing) {
     if (!hash) {
       highlightSourceTarget(root, '');
       window.scrollTo(0, 0);
@@ -299,21 +328,19 @@
     try {
       id = decodeURIComponent(hash.slice(1));
     } catch (_error) {
+      if (resetOnMissing) window.scrollTo(0, 0);
       return;
     }
-    if (!id) return;
+    if (!id) {
+      if (resetOnMissing) window.scrollTo(0, 0);
+      return;
+    }
     const target = document.getElementById(id);
     if (target && typeof target.scrollIntoView === 'function') {
       target.scrollIntoView({ block: 'start' });
+    } else if (resetOnMissing) {
+      window.scrollTo(0, 0);
     }
-  }
-
-  function enhanceDocument(root, hash) {
-    bindPlantUmlDiagrams(root);
-    bindPlantUmlToggles(root);
-    renderMath(root);
-    renderMermaid(root);
-    scrollToFragment(root, hash === undefined ? window.location.hash : hash);
   }
 
   function buildStatusBadge(status) {
@@ -335,16 +362,34 @@
     if (!shell) return;
 
     const token = shell.dataset.sessionToken || '';
-    const snapshotId = shell.dataset.snapshotId || '1';
-    const base = shell.dataset.base || '';
+    let activeSnapshotId = shell.dataset.snapshotId || '1';
+    let activeHeadSha = shell.dataset.headSha || '';
+    let base = shell.dataset.base || '';
+    let branchFrozen = shell.dataset.branchFrozen === 'true';
+    let pendingBranch = shell.dataset.pendingBranch || '';
+    let activeBranch = shell.dataset.branch || '';
+    let pendingUpdate = null;
+
     const sidebarList = document.getElementById('review-sidebar-list');
     const docRoot = document.getElementById('review-document');
     const headerEl = document.getElementById('review-file-header');
+    const bannersEl = document.getElementById('review-banners');
     const branchEl = document.getElementById('review-branch');
     const baseEl = document.getElementById('review-base');
     const headEl = document.getElementById('review-head');
     let navigationId = 0;
     let activeNavigationController = null;
+    let eventSource = null;
+    let reconnectDelayMs = 500;
+    let reconnectTimer = null;
+    let hasConnectedOnce = false;
+    let disconnected = false;
+
+    function authHeaders(extra) {
+      const headers = Object.assign({}, extra || {});
+      if (token) headers['X-Lens-Token'] = token;
+      return headers;
+    }
 
     function cancelActiveNavigation() {
       if (activeNavigationController) {
@@ -358,6 +403,493 @@
       if (!sidebarList) return;
       for (const link of sidebarList.querySelectorAll('.review-file-link')) {
         link.classList.toggle('is-active', link.dataset.filePath === activePath);
+      }
+    }
+
+    function syncControlStates() {
+      for (const btn of document.querySelectorAll('[data-mark-file-reviewed]')) {
+        btn.disabled = branchFrozen;
+      }
+      for (const btn of document.querySelectorAll('[data-mark-section]')) {
+        const sectionEl = btn.closest('section.review-section');
+        const state = sectionEl ? sectionEl.dataset.sectionState : '';
+        btn.disabled = branchFrozen || state === 'reviewed';
+      }
+    }
+
+    function decorateSections(root) {
+      for (const sectionEl of root.querySelectorAll('section.review-section')) {
+        if (sectionEl.dataset.sectionBarBound) continue;
+        sectionEl.dataset.sectionBarBound = '1';
+        const state = sectionEl.dataset.sectionState || 'unreviewed';
+        const level = Number.parseInt(sectionEl.dataset.headingLevel || '0', 10);
+        const key = parseSectionKey(sectionEl);
+        if (!key) continue;
+
+        const bar = document.createElement('div');
+        bar.className = 'review-section-bar';
+
+        if (level === 0) {
+          const label = document.createElement('span');
+          label.className = 'review-section-label';
+          label.textContent = 'Preamble';
+          bar.appendChild(label);
+        }
+
+        const pill = document.createElement('span');
+        pill.className = `review-section-status review-section-status-${state}`;
+        pill.dataset.sectionStatusPill = '1';
+        pill.textContent = sectionStatusLabel(state);
+        bar.appendChild(pill);
+
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'review-mark-btn';
+        button.dataset.markSection = '1';
+        button.textContent = state === 'reviewed' ? 'Reviewed' : 'Mark Reviewed';
+        button.disabled = state === 'reviewed' || branchFrozen;
+        button.addEventListener('click', () => {
+          markReviewed({ kind: 'section', heading_path: key.heading_path, occurrence: key.occurrence });
+        });
+        bar.appendChild(button);
+
+        sectionEl.insertBefore(bar, sectionEl.firstChild);
+      }
+    }
+
+    function applySectionStatuses(root, sections) {
+      if (!root || !Array.isArray(sections)) return;
+      const byKey = new Map();
+      for (const sec of sections) {
+        byKey.set(sec.key_id, sec.status);
+      }
+      for (const sectionEl of root.querySelectorAll('section.review-section')) {
+        const keyId = sectionEl.dataset.sectionKey;
+        const status = byKey.get(keyId);
+        if (!status) continue;
+        sectionEl.dataset.sectionState = status;
+        const pill = sectionEl.querySelector('[data-section-status-pill]');
+        if (pill) {
+          pill.className = `review-section-status review-section-status-${status}`;
+          pill.textContent = sectionStatusLabel(status);
+        }
+        const button = sectionEl.querySelector('[data-mark-section]');
+        if (button) {
+          button.textContent = status === 'reviewed' ? 'Reviewed' : 'Mark Reviewed';
+          button.disabled = status === 'reviewed' || branchFrozen;
+        }
+      }
+    }
+
+    function enhanceDocument(root, hash, preserveScroll) {
+      decorateSections(root);
+      bindPlantUmlDiagrams(root);
+      bindPlantUmlToggles(root);
+      renderMath(root);
+      renderMermaid(root);
+      if (!preserveScroll) {
+        scrollToFragment(root, hash === undefined ? window.location.hash : hash, true);
+      }
+    }
+
+    function bindHeaderActions() {
+      const btn = document.querySelector('[data-mark-file-reviewed]');
+      if (!btn || btn.dataset.bound) return;
+      btn.dataset.bound = '1';
+      btn.disabled = branchFrozen;
+      btn.addEventListener('click', () => {
+        markReviewed({ kind: 'file' });
+      });
+    }
+
+    async function markReviewed(scope) {
+      const path = shell.dataset.activePath || '';
+      if (!path || branchFrozen) return;
+      const response = await fetch('/review/sections/reviewed', {
+        method: 'POST',
+        cache: 'no-store',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          path,
+          scope,
+          snapshot_id: Number.parseInt(activeSnapshotId, 10),
+        }),
+      });
+      if (!response.ok) {
+        let message = 'Could not update reviewed state.';
+        try {
+          const err = await response.json();
+          if (err && err.message) message = err.message;
+        } catch (_err) {
+          message = 'Could not update reviewed state.';
+        }
+        showTransientError(message);
+        return;
+      }
+      const data = await response.json();
+      applySectionStatuses(docRoot, data.sections);
+      loadSidebar().catch(() => {
+        return;
+      });
+    }
+
+    function showTransientError(message) {
+      if (!bannersEl) return;
+      const existing = bannersEl.querySelector('[data-banner-kind="error"]');
+      if (existing) existing.remove();
+      const banner = document.createElement('div');
+      banner.className = 'review-banner review-banner-error';
+      banner.dataset.bannerKind = 'error';
+      const text = document.createElement('span');
+      text.textContent = message;
+      banner.appendChild(text);
+      const dismiss = document.createElement('button');
+      dismiss.type = 'button';
+      dismiss.className = 'review-banner-btn';
+      dismiss.textContent = 'Dismiss';
+      dismiss.addEventListener('click', () => banner.remove());
+      banner.appendChild(dismiss);
+      bannersEl.appendChild(banner);
+    }
+
+    function renderBanners(branchError) {
+      if (!bannersEl) return;
+      bannersEl.replaceChildren();
+
+      if (branchFrozen && pendingBranch) {
+        const banner = document.createElement('div');
+        banner.className = 'review-banner review-banner-branch';
+        banner.dataset.bannerKind = 'branch';
+        const copy = document.createElement('span');
+        copy.textContent = `Branch changed from ${activeBranch} to ${pendingBranch} — reload to switch context`;
+        banner.appendChild(copy);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'review-banner-btn review-banner-btn-primary';
+        btn.textContent = 'Switch Review Context';
+        btn.addEventListener('click', () => {
+          reloadContext().catch(() => {
+            renderBanners('Could not switch review context.');
+          });
+        });
+        banner.appendChild(btn);
+        if (branchError) {
+          const err = document.createElement('p');
+          err.className = 'review-banner-inline-error';
+          err.textContent = branchError;
+          banner.appendChild(err);
+        }
+        bannersEl.appendChild(banner);
+      }
+
+      if (pendingUpdate) {
+        const banner = document.createElement('div');
+        banner.className = 'review-banner review-banner-update';
+        banner.dataset.bannerKind = 'update';
+        const filesCount = pendingUpdate.changed_file_count;
+        const secCount = pendingUpdate.updated_section_count;
+        const filesLabel = `${filesCount} ${filesCount === 1 ? 'file' : 'files'}`;
+        const secLabel = `${secCount} ${secCount === 1 ? 'section' : 'sections'}`;
+        const copy = document.createElement('span');
+        if (pendingUpdate.head_changed) {
+          copy.textContent = `New commit ${pendingUpdate.short_head} (${filesLabel}, ${secLabel} updated)`;
+        } else {
+          copy.textContent = `Worktree updated (${filesLabel}, ${secLabel} updated)`;
+        }
+        banner.appendChild(copy);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'review-banner-btn review-banner-btn-primary';
+        btn.textContent = 'Apply & Stay Here';
+        btn.addEventListener('click', () => {
+          applyLatestUpdate().catch(() => {
+            showTransientError('Could not apply latest update.');
+          });
+        });
+        banner.appendChild(btn);
+        bannersEl.appendChild(banner);
+      }
+    }
+
+    function capturePreservationState() {
+      const openDetails = [];
+      const draftValues = new Map();
+      let anchor = null;
+
+      if (docRoot) {
+        const detailsList = docRoot.querySelectorAll('details');
+        detailsList.forEach((details, index) => {
+          if (!details.open) return;
+          const summary = details.querySelector('summary');
+          const section = details.closest('section.review-section');
+          openDetails.push({
+            key: details.dataset.detailsKey || '',
+            sectionKey: section ? section.dataset.sectionKey || '' : '',
+            summaryText: summary ? summary.textContent.trim() : '',
+            index,
+          });
+        });
+
+        for (const field of docRoot.querySelectorAll('[data-draft-key]')) {
+          const draftKey = field.dataset.draftKey;
+          if (!draftKey) continue;
+          draftValues.set(draftKey, {
+            value: field.value,
+            focused: document.activeElement === field,
+            selectionStart: typeof field.selectionStart === 'number' ? field.selectionStart : null,
+            selectionEnd: typeof field.selectionEnd === 'number' ? field.selectionEnd : null,
+          });
+        }
+
+        if (/^#L\d+(?:-L\d+)?$/.test(window.location.hash)) {
+          anchor = { kind: 'line', hash: window.location.hash };
+        } else {
+          const sections = Array.from(docRoot.querySelectorAll('section.review-section'));
+          let best = null;
+          for (const sec of sections) {
+            const rect = sec.getBoundingClientRect();
+            if (rect.top <= 140) best = sec;
+          }
+          if (!best && sections.length > 0 && window.scrollY > 40) {
+            best = sections[0];
+          }
+          if (best) {
+            const parsed = parseSectionKey(best);
+            if (parsed) {
+              anchor = {
+                kind: 'section',
+                heading_path: parsed.heading_path,
+                occurrence: parsed.occurrence,
+                offsetTop: best.getBoundingClientRect().top,
+              };
+            }
+          }
+        }
+      }
+
+      return {
+        scrollX: window.scrollX,
+        scrollY: window.scrollY,
+        openDetails,
+        draftValues,
+        anchor,
+      };
+    }
+
+    function restorePreservationState(saved) {
+      if (!docRoot || !saved) return;
+
+      const detailsList = Array.from(docRoot.querySelectorAll('details'));
+      for (const item of saved.openDetails) {
+        let match = null;
+        if (item.key) {
+          match = detailsList.find((d) => d.dataset.detailsKey === item.key);
+        }
+        if (!match && item.summaryText) {
+          match = detailsList.find((d) => {
+            const section = d.closest('section.review-section');
+            const summary = d.querySelector('summary');
+            return (
+              (!item.sectionKey || (section && section.dataset.sectionKey === item.sectionKey)) &&
+              summary &&
+              summary.textContent.trim() === item.summaryText
+            );
+          });
+        }
+        if (!match && item.index < detailsList.length) {
+          match = detailsList[item.index];
+        }
+        if (match) match.open = true;
+      }
+
+      for (const field of docRoot.querySelectorAll('[data-draft-key]')) {
+        const stored = saved.draftValues.get(field.dataset.draftKey);
+        if (!stored) continue;
+        field.value = stored.value;
+        if (stored.focused && typeof field.focus === 'function') {
+          field.focus({ preventScroll: true });
+          if (
+            stored.selectionStart !== null &&
+            stored.selectionEnd !== null &&
+            typeof field.setSelectionRange === 'function'
+          ) {
+            field.setSelectionRange(stored.selectionStart, stored.selectionEnd);
+          }
+        }
+      }
+
+      if (saved.anchor && saved.anchor.kind === 'line') {
+        if (!highlightSourceTarget(docRoot, saved.anchor.hash)) {
+          window.scrollTo(0, 0);
+        }
+        return;
+      }
+
+      if (saved.anchor && saved.anchor.kind === 'section') {
+        const sections = Array.from(docRoot.querySelectorAll('section.review-section'));
+        const exactKey = JSON.stringify([saved.anchor.heading_path, saved.anchor.occurrence]);
+        const exact = sections.find((s) => s.dataset.sectionKey === exactKey);
+        if (exact) {
+          const offsetTop = typeof saved.anchor.offsetTop === 'number' ? saved.anchor.offsetTop : null;
+          if (offsetTop !== null) {
+            window.scrollTo(
+              saved.scrollX,
+              Math.max(0, window.scrollY + exact.getBoundingClientRect().top - offsetTop)
+            );
+          } else {
+            window.scrollTo(saved.scrollX, saved.scrollY);
+          }
+          return;
+        }
+        let path = saved.anchor.heading_path.slice();
+        while (path.length > 0) {
+          path.pop();
+          const parentKey = JSON.stringify([path, 0]);
+          const parentEl = sections.find((s) => {
+            if (s.dataset.sectionKey === parentKey) return true;
+            const parsed = parseSectionKey(s);
+            return (
+              parsed &&
+              parsed.heading_path.length === path.length &&
+              parsed.heading_path.every((seg, idx) => seg === path[idx])
+            );
+          });
+          if (parentEl && typeof parentEl.scrollIntoView === 'function') {
+            parentEl.scrollIntoView({ block: 'start' });
+            return;
+          }
+        }
+        window.scrollTo(0, 0);
+        return;
+      }
+
+      window.scrollTo(saved.scrollX, saved.scrollY);
+    }
+
+    async function applyLatestUpdate() {
+      const filesRes = await fetch(`/review/files?token=${encodeURIComponent(token)}`, {
+        cache: 'no-store',
+        headers: authHeaders(),
+      });
+      if (!filesRes.ok) {
+        showTransientError('Could not fetch latest snapshot metadata.');
+        return;
+      }
+      const filesData = await filesRes.json();
+      const latestId = String(filesData.snapshot_id);
+      const activePath = shell.dataset.activePath || '';
+
+      if (!activePath) {
+        activeSnapshotId = latestId;
+        activeHeadSha = filesData.head_sha || activeHeadSha;
+        shell.dataset.snapshotId = activeSnapshotId;
+        shell.dataset.headSha = activeHeadSha;
+        pendingUpdate = null;
+        renderBanners();
+        applySidebarData(filesData);
+        return;
+      }
+
+      const saved = capturePreservationState();
+      const viewUrl = `/review/view/${encodeReviewPath(activePath)}?snapshot_id=${encodeURIComponent(latestId)}&format=json&token=${encodeURIComponent(token)}`;
+      const viewRes = await fetch(viewUrl, {
+        cache: 'no-store',
+        headers: authHeaders(),
+      });
+      if (viewRes.status === 404) {
+        activeSnapshotId = latestId;
+        activeHeadSha = filesData.head_sha || activeHeadSha;
+        shell.dataset.snapshotId = activeSnapshotId;
+        shell.dataset.headSha = activeHeadSha;
+        pendingUpdate = null;
+        renderBanners();
+        applySidebarData(filesData);
+        renderEmptyState();
+        window.history.replaceState({}, '', `/?token=${encodeURIComponent(token)}`);
+        return;
+      }
+      if (!viewRes.ok) {
+        showTransientError('Could not reload the active file for the latest snapshot.');
+        return;
+      }
+      const viewData = await viewRes.json();
+      activeSnapshotId = String(viewData.snapshot_id);
+      activeHeadSha = filesData.head_sha || viewData.head_sha || activeHeadSha;
+      shell.dataset.snapshotId = activeSnapshotId;
+      shell.dataset.headSha = activeHeadSha;
+      shell.dataset.activeKind = viewData.kind;
+      pendingUpdate = null;
+      renderBanners();
+      updateHeader(viewData);
+      revokeMermaidBlobUrls(docRoot);
+      docRoot.innerHTML = viewData.html;
+      enhanceDocument(docRoot, window.location.hash, viewData.kind !== 'deleted');
+      if (viewData.kind === 'deleted') {
+        window.scrollTo(0, 0);
+      } else {
+        restorePreservationState(saved);
+      }
+      applySidebarData(filesData);
+
+      const nextUrl = new URL(window.location.href);
+      nextUrl.searchParams.set('snapshot_id', activeSnapshotId);
+      if (token && !nextUrl.searchParams.has('token')) {
+        nextUrl.searchParams.set('token', token);
+      }
+      window.history.replaceState({ reviewPath: activePath }, '', nextUrl.toString());
+    }
+
+    async function reloadContext() {
+      const response = await fetch('/review/context/reload', {
+        method: 'POST',
+        cache: 'no-store',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: '{}',
+      });
+      if (!response.ok) {
+        let message = 'Base branch is incompatible with the new branch.';
+        try {
+          const err = await response.json();
+          if (err && err.message) message = err.message;
+        } catch (_err) {
+          message = 'Base branch is incompatible with the new branch.';
+        }
+        renderBanners(message);
+        return;
+      }
+      const filesData = await response.json();
+      branchFrozen = false;
+      pendingBranch = '';
+      pendingUpdate = null;
+      activeBranch = filesData.branch;
+      activeSnapshotId = String(filesData.snapshot_id);
+      activeHeadSha = filesData.head_sha || '';
+      base = filesData.base;
+      shell.dataset.branch = activeBranch;
+      shell.dataset.branchFrozen = 'false';
+      delete shell.dataset.pendingBranch;
+      shell.dataset.snapshotId = activeSnapshotId;
+      shell.dataset.headSha = activeHeadSha;
+      shell.dataset.base = base;
+      renderBanners();
+      applySidebarData(filesData);
+      syncControlStates();
+      renderEmptyState();
+      window.history.replaceState({}, '', `/?token=${encodeURIComponent(token)}`);
+    }
+
+    async function refreshSectionStatusesInPlace() {
+      const activePath = shell.dataset.activePath || '';
+      if (!activePath || shell.dataset.activeKind !== 'markdown' || !docRoot) return;
+      const viewUrl = `/review/view/${encodeReviewPath(activePath)}?snapshot_id=${encodeURIComponent(activeSnapshotId)}&format=json&token=${encodeURIComponent(token)}`;
+      const response = await fetch(viewUrl, {
+        cache: 'no-store',
+        headers: authHeaders(),
+      });
+      if (!response.ok) return;
+      const data = await response.json();
+      if (data.sections) {
+        applySectionStatuses(docRoot, data.sections);
       }
     }
 
@@ -375,6 +907,7 @@
         title.textContent = 'Select a file to review';
         heading.appendChild(title);
         const metaWrap = document.createElement('div');
+        metaWrap.className = 'review-file-actions';
         metaWrap.id = 'review-file-meta-wrap';
         headerEl.replaceChildren(heading, metaWrap);
       }
@@ -410,6 +943,7 @@
         }
       }
       const metaWrap = document.createElement('div');
+      metaWrap.className = 'review-file-actions';
       metaWrap.id = 'review-file-meta-wrap';
       if (data.line_count !== null && data.line_count !== undefined && data.byte_size !== null && data.byte_size !== undefined) {
         const meta = document.createElement('span');
@@ -417,7 +951,17 @@
         meta.textContent = `${data.line_count} lines • ${formatByteSize(data.byte_size)}`;
         metaWrap.appendChild(meta);
       }
+      if (data.kind === 'markdown') {
+        const markBtn = document.createElement('button');
+        markBtn.type = 'button';
+        markBtn.className = 'review-mark-file-btn';
+        markBtn.dataset.markFileReviewed = '1';
+        markBtn.textContent = 'Mark File Reviewed';
+        markBtn.disabled = branchFrozen;
+        metaWrap.appendChild(markBtn);
+      }
       headerEl.replaceChildren(heading, metaWrap);
+      bindHeaderActions();
     }
 
     function renderGroup(titleText, entries, activePath) {
@@ -437,7 +981,7 @@
         link.className = 'review-file-link';
         if (entry.path === activePath) link.classList.add('is-active');
         link.dataset.filePath = entry.path;
-        link.href = `/review/view/${encodeReviewPath(entry.path)}?snapshot_id=${encodeURIComponent(snapshotId)}&token=${encodeURIComponent(token)}`;
+        link.href = `/review/view/${encodeReviewPath(entry.path)}?snapshot_id=${encodeURIComponent(activeSnapshotId)}&token=${encodeURIComponent(token)}`;
 
         const row = document.createElement('div');
         row.className = 'review-file-row';
@@ -452,11 +996,202 @@
           link.appendChild(buildRenamedFrom(entry.old_path));
         }
 
+        const badges = document.createElement('div');
+        badges.className = 'review-file-subbadges';
+        if (entry.section_counts && entry.section_counts.total > 0) {
+          const counts = entry.section_counts;
+          const rev = document.createElement('span');
+          rev.className = 'review-count-badge';
+          rev.textContent = `${counts.reviewed}/${counts.total} rev`;
+          badges.appendChild(rev);
+          if (counts.updated > 0) {
+            const upd = document.createElement('span');
+            upd.className = 'review-count-badge review-count-updated';
+            upd.textContent = `${counts.updated} upd`;
+            badges.appendChild(upd);
+          }
+        }
+        if (entry.orphaned_count && entry.orphaned_count > 0) {
+          const orph = document.createElement('span');
+          orph.className = 'review-count-badge review-count-orphaned';
+          orph.textContent = `${entry.orphaned_count} orphaned`;
+          badges.appendChild(orph);
+        }
+        if (badges.childNodes.length > 0) {
+          link.appendChild(badges);
+        }
+
         item.appendChild(link);
         list.appendChild(item);
       }
       section.appendChild(list);
       return section;
+    }
+
+    function applySidebarData(data) {
+      if (!sidebarList) return;
+      const wasFrozen = branchFrozen;
+      const branchChanged = Boolean(data.branch && data.branch !== activeBranch);
+      if (branchChanged) {
+        pendingUpdate = null;
+        activeSnapshotId = String(data.snapshot_id);
+        activeHeadSha = data.head_sha || '';
+        base = data.base;
+        shell.dataset.branch = data.branch;
+        shell.dataset.snapshotId = activeSnapshotId;
+        shell.dataset.headSha = activeHeadSha;
+        shell.dataset.base = base;
+        renderEmptyState();
+        window.history.replaceState({}, '', `/?token=${encodeURIComponent(token)}`);
+      }
+      if (data.branch_frozen === true) {
+        branchFrozen = true;
+        pendingBranch = data.pending_branch || null;
+        shell.dataset.branchFrozen = 'true';
+        if (pendingBranch) {
+          shell.dataset.pendingBranch = pendingBranch;
+        } else {
+          delete shell.dataset.pendingBranch;
+        }
+        syncControlStates();
+        activeBranch = data.branch;
+        renderBanners();
+      } else {
+        branchFrozen = false;
+        pendingBranch = null;
+        shell.dataset.branchFrozen = 'false';
+        delete shell.dataset.pendingBranch;
+        syncControlStates();
+        activeBranch = data.branch;
+        if (branchChanged || wasFrozen) {
+          renderBanners();
+        }
+      }
+      base = data.base;
+      if (String(data.snapshot_id) === activeSnapshotId) {
+        activeHeadSha = data.head_sha || activeHeadSha;
+        shell.dataset.headSha = activeHeadSha;
+      }
+      if (branchEl) branchEl.textContent = data.branch;
+      if (baseEl) baseEl.textContent = data.base;
+      if (headEl) headEl.textContent = data.short_head;
+      const activePath = shell.dataset.activePath || '';
+      const specs = renderGroup('Specs & Docs', data.specs_and_docs, activePath);
+      const code = renderGroup('Code & Tests', data.code_and_tests, activePath);
+      sidebarList.replaceChildren();
+      if (!specs && !code) {
+        const empty = document.createElement('p');
+        empty.className = 'review-sidebar-empty';
+        empty.textContent = `No changed files relative to ${data.base}`;
+        sidebarList.appendChild(empty);
+        return;
+      }
+      if (specs) sidebarList.appendChild(specs);
+      if (code) sidebarList.appendChild(code);
+    }
+
+    async function fetchFiles(snapshotId) {
+      const params = new URLSearchParams();
+      if (snapshotId) params.set('snapshot_id', snapshotId);
+      params.set('token', token);
+      return fetch(`/review/files?${params.toString()}`, {
+        cache: 'no-store',
+        headers: authHeaders(),
+      });
+    }
+
+    async function loadSidebar() {
+      if (!sidebarList) return null;
+      if (branchFrozen) {
+        reconcileFromHead();
+        return null;
+      }
+      const response = await fetchFiles(activeSnapshotId);
+      if (response.status === 409) {
+        reconcileFromHead();
+        return null;
+      }
+      if (!response.ok) return null;
+      const data = await response.json();
+      applySidebarData(data);
+      return data;
+    }
+
+    function reconcileFromHead() {
+      fetchFiles(null)
+        .then(async (response) => {
+          if (!response.ok) return;
+          const data = await response.json();
+          const wasFrozen = branchFrozen;
+          const branchChanged = Boolean(data.branch && data.branch !== activeBranch);
+          if (branchChanged) {
+            applySidebarData(data);
+            return;
+          }
+          if (wasFrozen && !data.branch_frozen && String(data.snapshot_id) !== activeSnapshotId) {
+            activeSnapshotId = String(data.snapshot_id);
+            activeHeadSha = data.head_sha || '';
+            shell.dataset.snapshotId = activeSnapshotId;
+            shell.dataset.headSha = activeHeadSha;
+            pendingUpdate = null;
+            renderEmptyState();
+            window.history.replaceState({}, '', `/?token=${encodeURIComponent(token)}`);
+            applySidebarData(data);
+            return;
+          }
+          const freezeChanged = Boolean(data.branch_frozen) !== wasFrozen;
+          if (String(data.snapshot_id) !== activeSnapshotId) {
+            const existingSame =
+              pendingUpdate && String(pendingUpdate.snapshot_id) === String(data.snapshot_id);
+            pendingUpdate = {
+              snapshot_id: data.snapshot_id,
+              head_sha: data.head_sha,
+              short_head: data.short_head,
+              head_changed: Boolean(data.head_sha && data.head_sha !== activeHeadSha),
+              changed_file_count:
+                (data.specs_and_docs ? data.specs_and_docs.length : 0) +
+                (data.code_and_tests ? data.code_and_tests.length : 0),
+              updated_section_count: existingSame ? pendingUpdate.updated_section_count : 0,
+            };
+            if (freezeChanged) {
+              branchFrozen = data.branch_frozen === true;
+              pendingBranch = branchFrozen ? data.pending_branch || null : null;
+              shell.dataset.branchFrozen = branchFrozen ? 'true' : 'false';
+              if (pendingBranch) {
+                shell.dataset.pendingBranch = pendingBranch;
+              } else {
+                delete shell.dataset.pendingBranch;
+              }
+              syncControlStates();
+            }
+            renderBanners();
+            const pinnedRes = await fetchFiles(activeSnapshotId);
+            if (pinnedRes.ok) {
+              applySidebarData(await pinnedRes.json());
+            } else if (pinnedRes.status === 409) {
+              activeSnapshotId = String(data.snapshot_id);
+              activeHeadSha = data.head_sha || '';
+              shell.dataset.snapshotId = activeSnapshotId;
+              shell.dataset.headSha = activeHeadSha;
+              pendingUpdate = null;
+              if (shell.dataset.activePath) {
+                renderEmptyState();
+                window.history.replaceState({}, '', `/?token=${encodeURIComponent(token)}`);
+              }
+              renderBanners();
+              applySidebarData(data);
+              return;
+            }
+          } else {
+            applySidebarData(data);
+          }
+          refreshSectionStatusesInPlace().catch(() => {
+            return;
+          });
+        })
+        .catch(() => {
+          return;
+        });
     }
 
     async function navigateToUrl(targetUrl, pushState) {
@@ -476,7 +1211,7 @@
         const response = await fetch(fetchUrl.toString(), {
           cache: 'no-store',
           signal: controller.signal,
-          headers: token ? { 'X-Lens-Token': token } : {},
+          headers: authHeaders(),
         });
         if (requestId !== navigationId) return;
         if (!response.ok) {
@@ -485,6 +1220,12 @@
         }
         const data = await response.json();
         if (requestId !== navigationId) return;
+        activeSnapshotId = String(data.snapshot_id);
+        shell.dataset.snapshotId = activeSnapshotId;
+        if (data.head_sha) {
+          activeHeadSha = data.head_sha;
+          shell.dataset.headSha = activeHeadSha;
+        }
         shell.dataset.activePath = data.path;
         shell.dataset.activeKind = data.kind;
         delete shell.dataset.activeRevision;
@@ -496,7 +1237,7 @@
         if (pushState) {
           window.history.pushState({ reviewPath: data.path }, '', targetUrl.toString());
         }
-        enhanceDocument(docRoot, targetUrl.hash);
+        enhanceDocument(docRoot, targetUrl.hash, false);
       } catch (error) {
         if (error && error.name === 'AbortError') return;
         if (requestId !== navigationId) return;
@@ -508,31 +1249,76 @@
       }
     }
 
-    async function loadSidebar() {
-      if (!sidebarList) return;
-      const response = await fetch(`/review/files?token=${encodeURIComponent(token)}`, {
-        cache: 'no-store',
-        headers: token ? { 'X-Lens-Token': token } : {},
-      });
-      if (!response.ok) return;
-      const data = await response.json();
-      if (branchEl) branchEl.textContent = data.branch;
-      if (baseEl) baseEl.textContent = data.base;
-      if (headEl) headEl.textContent = data.short_head;
-
-      const activePath = shell.dataset.activePath || '';
-      const specs = renderGroup('Specs & Docs', data.specs_and_docs, activePath);
-      const code = renderGroup('Code & Tests', data.code_and_tests, activePath);
-      sidebarList.replaceChildren();
-      if (!specs && !code) {
-        const empty = document.createElement('p');
-        empty.className = 'review-sidebar-empty';
-        empty.textContent = `No changed files relative to ${data.base}`;
-        sidebarList.appendChild(empty);
-        return;
+    function connectEvents() {
+      if (typeof EventSource === 'undefined') return;
+      if (eventSource) {
+        eventSource.close();
+        eventSource = null;
       }
-      if (specs) sidebarList.appendChild(specs);
-      if (code) sidebarList.appendChild(code);
+      const source = new EventSource(`/review/events?token=${encodeURIComponent(token)}`);
+      eventSource = source;
+
+      source.addEventListener('open', () => {
+        reconnectDelayMs = 500;
+        if (hasConnectedOnce && disconnected) {
+          disconnected = false;
+          reconcileFromHead();
+        }
+        hasConnectedOnce = true;
+      });
+
+      source.addEventListener('worktree_updated', (event) => {
+        try {
+          const data = JSON.parse(event.data);
+          if (Number(data.snapshot_id) <= Number(activeSnapshotId)) return;
+          data.head_changed = Boolean(data.head_sha && data.head_sha !== activeHeadSha);
+          pendingUpdate = data;
+          renderBanners();
+        } catch (_err) {
+          return;
+        }
+      });
+
+      source.addEventListener('branch_changed', (event) => {
+        try {
+          const payload = JSON.parse(event.data);
+          branchFrozen = true;
+          activeBranch = payload.old_branch || activeBranch;
+          pendingBranch = payload.new_branch || pendingBranch;
+          shell.dataset.branchFrozen = 'true';
+          shell.dataset.pendingBranch = pendingBranch;
+          syncControlStates();
+          renderBanners();
+        } catch (_err) {
+          return;
+        }
+      });
+
+      source.addEventListener('state_synced', () => {
+        loadSidebar().catch(() => {
+          return;
+        });
+        refreshSectionStatusesInPlace().catch(() => {
+          return;
+        });
+      });
+
+      source.addEventListener('resync', () => {
+        reconcileFromHead();
+      });
+
+      source.addEventListener('error', () => {
+        disconnected = true;
+        source.close();
+        if (eventSource === source) eventSource = null;
+        if (reconnectTimer) return;
+        const delay = reconnectDelayMs;
+        reconnectDelayMs = Math.min(reconnectDelayMs * 2, 10000);
+        reconnectTimer = window.setTimeout(() => {
+          reconnectTimer = null;
+          connectEvents();
+        }, delay);
+      });
     }
 
     document.addEventListener('click', (event) => {
@@ -572,16 +1358,17 @@
 
     window.addEventListener('hashchange', () => {
       if (docRoot) {
-        scrollToFragment(docRoot, window.location.hash);
+        scrollToFragment(docRoot, window.location.hash, false);
       }
     });
 
+    bindHeaderActions();
+    renderBanners();
     if (docRoot) {
-      enhanceDocument(docRoot);
+      enhanceDocument(docRoot, undefined, false);
     }
-    loadSidebar().catch(() => {
-      return;
-    });
+    reconcileFromHead();
+    connectEvents();
   }
 
   if (document.readyState === 'loading') {
