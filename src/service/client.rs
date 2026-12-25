@@ -980,7 +980,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn review_request_round_trip_then_starts_service_and_serves_readiness_json() {
+    async fn review_request_round_trip_then_starts_service_and_serves_workbench() {
         let mut fixture = TestRuntime::new("review-round-trip");
         let repo = fixture.document_root("review-repo", "# Review Repo\n");
         let state_dir = fixture.directory.join("review-state");
@@ -1015,11 +1015,20 @@ mod tests {
         .await
         .expect("review request should succeed");
         let view_url = outcome_url(&outcome);
-        let body = response_text(&view_url).await;
-        let json: serde_json::Value = serde_json::from_str(&body).expect("body should be JSON");
+        let shell_html = response_text(&view_url).await;
+        assert!(shell_html.contains("<!doctype html>"));
+        assert!(shell_html.contains("/review.js?token="));
+
+        let (origin, query) = view_url
+            .split_once("/?")
+            .expect("review URL should contain query token");
+        let files_body = response_text(&format!("{origin}/review/files?{query}")).await;
+        let json: serde_json::Value =
+            serde_json::from_str(&files_body).expect("files body should be JSON");
         assert_eq!(json["branch"], "refs/heads/main");
         assert_eq!(json["base"], "main");
-        assert_eq!(json["changed_file_count"], 0);
+        assert_eq!(json["specs_and_docs"].as_array().unwrap().len(), 0);
+        assert_eq!(json["code_and_tests"].as_array().unwrap().len(), 0);
         fixture.shutdown().await;
     }
 

@@ -10,7 +10,7 @@ use crate::markdown::Diagram;
 const MAX_DIAGRAM_BYTES: usize = 2 * 1024 * 1024;
 const RENDER_TIMEOUT: Duration = Duration::from_secs(10);
 
-pub(super) async fn request_diagram(
+pub(crate) async fn request_diagram(
     client: &Client,
     server: &str,
     diagram: &Diagram,
@@ -53,7 +53,7 @@ pub(super) async fn request_diagram(
     Ok(bytes)
 }
 
-pub(super) fn renderer_client() -> Result<Client> {
+pub(crate) fn renderer_client() -> Result<Client> {
     renderer_client_with_timeout(RENDER_TIMEOUT)
 }
 

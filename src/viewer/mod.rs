@@ -10,9 +10,12 @@ mod rendering;
 mod routes;
 mod state;
 
-pub(crate) use page::content_security_policy;
-
-use rendering::renderer_client;
+pub(crate) use capability::inject_capability;
+pub(crate) use page::{
+    content_security_policy, format_oversized_notice_message, katex_script, katex_stylesheet,
+    mermaid_script,
+};
+pub(crate) use rendering::{renderer_client, request_diagram};
 use routes::router;
 use state::{viewer_state, watch_documents};
 

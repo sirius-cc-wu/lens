@@ -23,15 +23,15 @@ pub(super) fn app_stylesheet() -> &'static str {
     embedded_asset(APP_STYLESHEET)
 }
 
-pub(super) fn mermaid_script() -> &'static str {
+pub(crate) fn mermaid_script() -> &'static str {
     embedded_asset(MERMAID_SCRIPT)
 }
 
-pub(super) fn katex_script() -> &'static str {
+pub(crate) fn katex_script() -> &'static str {
     embedded_asset(KATEX_SCRIPT)
 }
 
-pub(super) fn katex_stylesheet() -> &'static str {
+pub(crate) fn katex_stylesheet() -> &'static str {
     embedded_asset(KATEX_STYLESHEET)
 }
 
@@ -160,7 +160,7 @@ pub(super) fn source_notice_page(notice: SourceNotice<'_>, session_token: &str) 
     )
 }
 
-pub(super) fn format_oversized_notice_message(byte_size: u64, max_allowed: u64) -> String {
+pub(crate) fn format_oversized_notice_message(byte_size: u64, max_allowed: u64) -> String {
     let formatted_size = format_byte_size(byte_size);
     let formatted_limit = format_byte_size(max_allowed);
     if byte_size > max_allowed && formatted_size == formatted_limit {

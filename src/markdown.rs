@@ -30,7 +30,7 @@ impl InterceptedBlock {
     }
 }
 
-const LENS_OPTIONS: Options = Options::ENABLE_TABLES
+pub(crate) const LENS_OPTIONS: Options = Options::ENABLE_TABLES
     .union(Options::ENABLE_FOOTNOTES)
     .union(Options::ENABLE_STRIKETHROUGH)
     .union(Options::ENABLE_TASKLISTS)
@@ -46,6 +46,47 @@ pub fn render(
     known_documents: &BTreeSet<String>,
     source_links: &SourceLinkResolver,
 ) -> RenderedDocument {
+    let diagram_url_prefix = format!("/diagrams/{document_id}");
+    render_markdown_with_hooks(
+        markdown,
+        |diagram_id| diagram_id.to_string(),
+        &diagram_url_prefix,
+        |destination| {
+            resolve_link(
+                destination,
+                current_document,
+                current_document_path,
+                known_documents,
+                source_links,
+            )
+        },
+    )
+}
+
+pub(crate) fn render_review_markdown(
+    markdown: &str,
+    current_path: &str,
+    snapshot_id: u64,
+    diagram_url_prefix: &str,
+    diagram_key_for: impl Fn(usize) -> String,
+    is_authorized_link: impl Fn(&str) -> bool,
+) -> RenderedDocument {
+    render_markdown_with_hooks(
+        markdown,
+        diagram_key_for,
+        diagram_url_prefix,
+        |destination| {
+            resolve_review_link(destination, current_path, snapshot_id, &is_authorized_link)
+        },
+    )
+}
+
+fn render_markdown_with_hooks(
+    markdown: &str,
+    diagram_key_for: impl Fn(usize) -> String,
+    diagram_url_prefix: &str,
+    resolve_destination: impl Fn(&str) -> String,
+) -> RenderedDocument {
     let frontmatter = frontmatter(markdown);
     let parser = Parser::new_ext(frontmatter.body, LENS_OPTIONS);
     let mut events = Vec::new();
@@ -59,11 +100,13 @@ pub fn render(
                 Event::End(TagEnd::CodeBlock) => match intercepted_block.take().unwrap() {
                     InterceptedBlock::PlantUml(source) => {
                         let diagram_id = diagrams.len();
+                        let diagram_key = diagram_key_for(diagram_id);
+                        let url = join_diagram_url(diagram_url_prefix, &diagram_key);
                         diagrams.push(Diagram {
                             source: source.clone(),
                         });
                         events.push(Event::Html(
-                            diagram_placeholder(document_id, diagram_id, &source).into(),
+                            diagram_placeholder_with_url(&url, &source).into(),
                         ));
                     }
                     InterceptedBlock::Mermaid(source) => {
@@ -134,13 +177,7 @@ pub fn render(
                 let resolved_destination = if link_type == LinkType::Email {
                     dest_url.to_string()
                 } else {
-                    resolve_link(
-                        &dest_url,
-                        current_document,
-                        current_document_path,
-                        known_documents,
-                        source_links,
-                    )
+                    resolve_destination(&dest_url)
                 };
                 events.push(Event::Start(Tag::Link {
                     link_type,
@@ -352,10 +389,11 @@ fn frontmatter_error(problem: &str) -> String {
 }
 
 pub fn render_standalone_plantuml(document_id: usize, source: &str) -> RenderedDocument {
+    let url = format!("/diagrams/{document_id}/0");
     RenderedDocument {
         html: format!(
             r#"<p class="standalone-plantuml">Standalone PlantUML file.</p>{}"#,
-            diagram_placeholder(document_id, 0, source)
+            diagram_placeholder_with_url(&url, source)
         ),
         diagrams: vec![Diagram {
             source: source.to_owned(),
@@ -363,9 +401,28 @@ pub fn render_standalone_plantuml(document_id: usize, source: &str) -> RenderedD
     }
 }
 
-fn diagram_placeholder(document_id: usize, diagram_id: usize, source: &str) -> String {
+pub(crate) fn render_review_standalone_plantuml(
+    diagram_url_prefix: &str,
+    diagram_key: &str,
+    source: &str,
+) -> RenderedDocument {
+    let url = join_diagram_url(diagram_url_prefix, diagram_key);
+    RenderedDocument {
+        html: diagram_placeholder_with_url(&url, source),
+        diagrams: vec![Diagram {
+            source: source.to_owned(),
+        }],
+    }
+}
+
+fn join_diagram_url(prefix: &str, key: &str) -> String {
+    format!("{}/{key}", prefix.trim_end_matches('/'))
+}
+
+fn diagram_placeholder_with_url(url: &str, source: &str) -> String {
     format!(
-        r#"<figure class="diagram" data-diagram-container><img src="/diagrams/{document_id}/{diagram_id}" alt="Rendered PlantUML diagram" data-diagram><p class="diagram-error" hidden>PlantUML rendering failed. The source is shown below.</p><button type="button" data-diagram-retry hidden>Retry diagram rendering</button><details class="diagram-source"><summary>PlantUML source</summary><pre><code>{}</code></pre></details></figure>"#,
+        r#"<figure class="diagram" data-diagram-container><img src="{}" alt="Rendered PlantUML diagram" data-diagram><p class="diagram-error" hidden>PlantUML rendering failed. The source is shown below.</p><button type="button" data-diagram-retry hidden>Retry diagram rendering</button><details class="diagram-source"><summary>PlantUML source</summary><pre><code>{}</code></pre></details></figure>"#,
+        escape_html(url),
         escape_html(source),
     )
 }
@@ -417,6 +474,62 @@ fn resolve_link(
     }
 
     destination.to_owned()
+}
+
+fn resolve_review_link(
+    destination: &str,
+    current_path: &str,
+    snapshot_id: u64,
+    is_authorized_link: impl Fn(&str) -> bool,
+) -> String {
+    let (path, suffix) = split_link_suffix(destination);
+    if path.is_empty() {
+        return destination.to_owned();
+    }
+
+    let Some(candidate) = normalize_relative_link(current_path, path) else {
+        return destination.to_owned();
+    };
+    if !is_authorized_link(&candidate) {
+        return destination.to_owned();
+    }
+
+    let encoded = encode_route_path(&candidate);
+    if is_review_document_path(&candidate) || is_valid_source_suffix(suffix) {
+        return format!(
+            "/review/view/{encoded}{}",
+            with_snapshot_query(suffix, snapshot_id)
+        );
+    }
+
+    destination.to_owned()
+}
+
+fn is_review_document_path(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("md")
+                || ext.eq_ignore_ascii_case("markdown")
+                || ext.eq_ignore_ascii_case("puml")
+        })
+}
+
+fn with_snapshot_query(suffix: &str, snapshot_id: u64) -> String {
+    let (query, fragment) = match suffix.find('#') {
+        Some(pos) => suffix.split_at(pos),
+        None => (suffix, ""),
+    };
+    if let Some(rest) = query.strip_prefix('?') {
+        if rest.is_empty() {
+            format!("?snapshot_id={snapshot_id}{fragment}")
+        } else {
+            format!("?snapshot_id={snapshot_id}&{rest}{fragment}")
+        }
+    } else {
+        format!("?snapshot_id={snapshot_id}{fragment}")
+    }
 }
 
 fn is_valid_source_suffix(suffix: &str) -> bool {

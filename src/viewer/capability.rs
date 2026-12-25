@@ -20,9 +20,19 @@ const CAPABILITY_ATTRIBUTES: &[CapabilityAttribute] = &[
         attr: "src",
         url_prefix: "/diagrams/",
     },
+    CapabilityAttribute {
+        tag: "img",
+        attr: "src",
+        url_prefix: "/review/diagrams/",
+    },
+    CapabilityAttribute {
+        tag: "a",
+        attr: "href",
+        url_prefix: "/review/view/",
+    },
 ];
 
-pub(super) fn inject_capability(html: &str, token: &str) -> String {
+pub(crate) fn inject_capability(html: &str, token: &str) -> String {
     scan(html, token)
 }
 
@@ -521,6 +531,30 @@ mod tests {
         assert_eq!(
             injected,
             r#"<p><a href="/source/src/lib.rs?token=test-token#L10-L20">Source</a></p>"#
+        );
+    }
+
+    #[test]
+    fn review_view_link_with_query_and_fragment_then_appends_token_before_fragment() {
+        let html = r#"<a href="/review/view/docs/a.md?snapshot_id=3#sec-1">Spec</a>"#;
+
+        let injected = inject_capability(html, TEST_TOKEN);
+
+        assert_eq!(
+            injected,
+            r#"<a href="/review/view/docs/a.md?snapshot_id=3&token=test-token#sec-1">Spec</a>"#
+        );
+    }
+
+    #[test]
+    fn review_diagram_image_then_appends_token_query_parameter() {
+        let html = r#"<img src="/review/diagrams/3/0" alt="Diagram">"#;
+
+        let injected = inject_capability(html, TEST_TOKEN);
+
+        assert_eq!(
+            injected,
+            r#"<img src="/review/diagrams/3/0?token=test-token" alt="Diagram">"#
         );
     }
 }

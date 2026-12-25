@@ -9,15 +9,6 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use axum::{
-    extract::State,
-    http::{header, HeaderValue, Request, StatusCode},
-    middleware::{self, Next},
-    response::{IntoResponse, Response},
-    routing::get,
-    Json, Router,
-};
-use serde::Serialize;
 use tokio::{
     sync::{oneshot, watch},
     task::JoinHandle,
@@ -25,15 +16,16 @@ use tokio::{
 
 pub(crate) mod containment;
 pub(crate) mod git;
+pub(crate) mod routes;
 pub(crate) mod store;
 pub(crate) mod types;
 
 use git::{GitCliAdapter, GitError};
+use routes::ReviewAppState;
 use store::{resolve_state_dir, AtomicJsonReviewStore, StoreError};
-use types::{BranchKey, ChangedFile, CommitSha, ReviewRecord, WorktreeRoot};
+use types::{BranchKey, ChangedFile, CommitSha, ReviewRecord, SnapshotId, WorktreeRoot};
 
 pub(crate) const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_millis(1000);
-const TOKEN_HEADER: &str = "x-lens-token";
 
 #[derive(Clone, Debug)]
 pub(crate) struct WorktreeSnapshot {
@@ -42,9 +34,7 @@ pub(crate) struct WorktreeSnapshot {
     pub(crate) branch: BranchKey,
     pub(crate) base: String,
     pub(crate) head_sha: CommitSha,
-    #[allow(dead_code)] // Scaffolding: consumed in Slice 2 (PR #26)
     pub(crate) tracked_paths: HashSet<String>,
-    #[allow(dead_code)] // Scaffolding: consumed in Slice 2 (PR #26)
     pub(crate) visible_untracked_paths: HashSet<String>,
     pub(crate) changed_files: Vec<ChangedFile>,
 }
@@ -65,7 +55,7 @@ pub(crate) trait ReviewStorePort: Send + Sync {
         branch: &'a BranchKey,
     ) -> Pin<Box<dyn Future<Output = Result<ReviewRecord, StoreError>> + Send + 'a>>;
 
-    #[allow(dead_code)] // Scaffolding: consumed in Slice 2 (PR #26)
+    #[allow(dead_code)] // Scaffolding: consumed in Slice 3 (PR #26)
     fn save<'a>(
         &'a self,
         worktree: &'a WorktreeRoot,
@@ -121,7 +111,6 @@ pub(crate) struct ReviewLaunchRequest {
     pub(crate) invocation_directory: PathBuf,
     pub(crate) path: Option<PathBuf>,
     pub(crate) base: Option<String>,
-    #[allow(dead_code)] // Scaffolding: consumed in Slice 2 (PR #26)
     pub(crate) plantuml_server: String,
     pub(crate) state_dir_override: Option<PathBuf>,
     pub(crate) xdg_state_home: Option<PathBuf>,
@@ -153,20 +142,6 @@ impl Drop for ReviewSession {
         self.shutdown_watch.send_replace(true);
         self.server_task.abort();
     }
-}
-
-#[derive(Clone, Serialize)]
-struct ReadinessStatus {
-    worktree: String,
-    branch: String,
-    base: String,
-    head_sha: String,
-    changed_file_count: usize,
-}
-
-struct ReviewAuthState {
-    session_token: String,
-    status: ReadinessStatus,
 }
 
 pub(crate) async fn start_review_session(request: ReviewLaunchRequest) -> Result<ReviewSession> {
@@ -223,16 +198,15 @@ where
     let store = build_store(&snapshot.worktree, &snapshot.git_common_dir).await?;
     let _ = store.load(&snapshot.worktree, &snapshot.branch).await?;
     let session_token = crate::viewer::generate_session_token()?;
-    let state = Arc::new(ReviewAuthState {
-        session_token: session_token.clone(),
-        status: ReadinessStatus {
-            worktree: snapshot.worktree.to_string(),
-            branch: snapshot.branch.to_string(),
-            base: snapshot.base,
-            head_sha: snapshot.head_sha.as_str().to_owned(),
-            changed_file_count: snapshot.changed_files.len(),
-        },
-    });
+    let client = crate::viewer::renderer_client()?;
+    let plantuml_server = crate::plantuml::server_from_value(Some(&request.plantuml_server));
+    let state = Arc::new(ReviewAppState::new(
+        snapshot,
+        SnapshotId::new(1),
+        session_token.clone(),
+        client,
+        plantuml_server,
+    ));
     let (shutdown_watch, _shutdown_watch_rx) = watch::channel(false);
     let listener = TcpListener::bind("127.0.0.1:0")
         .context("Could not start the loopback review workbench")?;
@@ -241,7 +215,7 @@ where
         .context("Could not determine the loopback review workbench address")?;
     let server = axum::Server::from_tcp(listener)
         .context("Could not serve the loopback review workbench")?
-        .serve(readiness_router(state).into_make_service());
+        .serve(routes::router(state).into_make_service());
     let (shutdown_sender, shutdown_receiver) = oneshot::channel();
     let server_task = tokio::spawn(async move {
         server
@@ -260,83 +234,11 @@ where
     })
 }
 
-fn readiness_router(state: Arc<ReviewAuthState>) -> Router {
-    Router::new()
-        .route("/", get(readiness_status))
-        .layer(middleware::from_fn_with_state(
-            state.clone(),
-            review_auth_middleware,
-        ))
-        .with_state(state)
-}
-
-async fn review_auth_middleware<B>(
-    State(state): State<Arc<ReviewAuthState>>,
-    request: Request<B>,
-    next: Next<B>,
-) -> Response {
-    let provided = request
-        .headers()
-        .get(TOKEN_HEADER)
-        .and_then(|value| value.to_str().ok())
-        .or_else(|| {
-            request.uri().query().and_then(|query| {
-                query.split('&').find_map(|param| {
-                    let mut parts = param.splitn(2, '=');
-                    match (parts.next(), parts.next()) {
-                        (Some("token"), Some(value)) => Some(value),
-                        _ => None,
-                    }
-                })
-            })
-        });
-
-    let authorized = provided
-        .map(|token| constant_time_eq(token.as_bytes(), state.session_token.as_bytes()))
-        .unwrap_or(false);
-    if !authorized {
-        let mut response = StatusCode::UNAUTHORIZED.into_response();
-        apply_security_headers(&mut response);
-        return response;
-    }
-
-    let mut response = next.run(request).await;
-    apply_security_headers(&mut response);
-    response
-}
-
-async fn readiness_status(State(state): State<Arc<ReviewAuthState>>) -> impl IntoResponse {
-    Json(state.status.clone())
-}
-
-fn apply_security_headers(response: &mut Response) {
-    let headers = response.headers_mut();
-    headers.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(crate::viewer::content_security_policy()),
-    );
-    headers.insert(
-        header::REFERRER_POLICY,
-        HeaderValue::from_static("no-referrer"),
-    );
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-}
-
-fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&a, &b) in left.iter().zip(right.iter()) {
-        diff |= a ^ b;
-    }
-    diff == 0
-}
-
 #[cfg(test)]
 mod tests {
     use std::{
         collections::HashSet,
+        fs,
         future::Future,
         path::{Path, PathBuf},
         pin::Pin,
@@ -345,7 +247,9 @@ mod tests {
     use reqwest::StatusCode;
 
     use super::{
-        constant_time_eq, format_rfc3339_utc, start_review_session_with,
+        format_rfc3339_utc,
+        routes::constant_time_eq,
+        start_review_session_with,
         types::{BranchKey, ChangedFile, CommitSha, FileStatus, ReviewRecord, WorktreeRoot},
         ClockPort, GitPort, ReviewLaunchRequest, ReviewStorePort, WorktreeSnapshot,
     };
@@ -427,15 +331,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn review_session_then_requires_token_sets_headers_and_returns_readiness_json() {
-        let worktree = WorktreeRoot::new(std::env::temp_dir()).expect("temp dir should resolve");
+    async fn review_session_then_requires_token_sets_headers_and_serves_workbench() {
+        let dir = std::env::temp_dir().join(format!("lens-review-session-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("docs")).expect("docs dir should be creatable");
+        fs::write(dir.join("docs/spec.md"), "# Review Spec\n")
+            .expect("spec fixture should be writable");
+        let worktree = WorktreeRoot::new(dir.clone()).expect("temp dir should resolve");
         let snapshot = WorktreeSnapshot {
             worktree: worktree.clone(),
             git_common_dir: PathBuf::from("/tmp/fake-git-common"),
             branch: BranchKey::named("refs/heads/main").expect("branch ref should be valid"),
             base: "origin/main".to_owned(),
             head_sha: CommitSha::new("a".repeat(40)).expect("sha should be valid"),
-            tracked_paths: HashSet::new(),
+            tracked_paths: HashSet::from(["docs/spec.md".to_owned()]),
             visible_untracked_paths: HashSet::new(),
             changed_files: vec![ChangedFile {
                 path: "docs/spec.md".to_owned(),
@@ -496,37 +405,59 @@ mod tests {
             .await
             .expect("invalid token request should complete");
         assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
-        assert_eq!(
-            wrong
-                .headers()
-                .get("content-security-policy")
-                .and_then(|v| v.to_str().ok()),
-            Some(crate::viewer::content_security_policy())
-        );
 
-        let by_header = reqwest::Client::new()
+        let client = reqwest::Client::new();
+        let shell = client
             .get(format!("{origin}/"))
             .header("X-Lens-Token", token)
             .send()
             .await
-            .expect("header-authenticated request should complete");
-        assert_eq!(by_header.status(), StatusCode::OK);
+            .expect("workbench shell request should complete");
+        assert_eq!(shell.status(), StatusCode::OK);
         assert_eq!(
-            by_header
+            shell
                 .headers()
                 .get("content-security-policy")
                 .and_then(|v| v.to_str().ok()),
             Some(crate::viewer::content_security_policy())
         );
-        let text = by_header.text().await.expect("body should be readable");
-        let body: serde_json::Value = serde_json::from_str(&text).expect("body should be JSON");
-        assert_eq!(body["branch"], "refs/heads/main");
-        assert_eq!(body["base"], "origin/main");
-        assert_eq!(body["head_sha"], "a".repeat(40));
-        assert_eq!(body["changed_file_count"], 1);
+        let shell_html = shell.text().await.expect("shell body should be readable");
+        assert!(shell_html.contains("<!doctype html>"));
+        assert!(shell_html.contains(&format!("/review.js?token={token}")));
+        assert!(shell_html.contains(&format!("/review.css?token={token}")));
+
+        let files = client
+            .get(format!("{origin}/review/files"))
+            .header("X-Lens-Token", token)
+            .send()
+            .await
+            .expect("files request should complete");
+        assert_eq!(files.status(), StatusCode::OK);
+        let files_text = files.text().await.expect("files body should be readable");
+        let files_json: serde_json::Value =
+            serde_json::from_str(&files_text).expect("files should be JSON");
+        assert_eq!(files_json["branch"], "refs/heads/main");
+        assert_eq!(files_json["base"], "origin/main");
+        assert_eq!(files_json["head_sha"], "a".repeat(40));
+        assert_eq!(files_json["snapshot_id"], 1);
+        assert_eq!(files_json["specs_and_docs"][0]["path"], "docs/spec.md");
+
+        let view = client
+            .get(format!("{origin}/review/view/docs/spec.md?format=json"))
+            .header("X-Lens-Token", token)
+            .send()
+            .await
+            .expect("view request should complete");
+        assert_eq!(view.status(), StatusCode::OK);
+        let view_text = view.text().await.expect("view body should be readable");
+        let view_json: serde_json::Value =
+            serde_json::from_str(&view_text).expect("view should be JSON");
+        assert_eq!(view_json["kind"], "markdown");
+        assert!(view_json["html"].as_str().unwrap().contains("Review Spec"));
 
         let watch_rx = session.shutdown_watch.subscribe();
         session.stop().await;
         assert!(*watch_rx.borrow());
+        let _ = fs::remove_dir_all(dir);
     }
 }

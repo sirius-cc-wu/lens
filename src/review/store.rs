@@ -353,7 +353,7 @@ fn load_record_file(
     })
 }
 
-#[allow(dead_code)] // Scaffolding: consumed in Slice 2 (PR #26)
+#[allow(dead_code)] // Scaffolding: consumed in Slice 3 (PR #26)
 fn save_record_file(
     state_dir: &Path,
     target_path: &Path,

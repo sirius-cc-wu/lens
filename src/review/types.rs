@@ -9,7 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
 
 pub(crate) const REVIEW_SCHEMA_VERSION: u32 = 1;
-#[allow(dead_code)] // Scaffolding: consumed in Slice 2 (PR #26)
+#[allow(dead_code)] // Scaffolding: consumed in Slice 3 (PR #26)
 pub(crate) const MAX_SNIPPET_CHARS: usize = 240;
 const DETACHED_HEAD_KEY: &str = "HEAD@detached";
 const HEADS_REF_PREFIX: &str = "refs/heads/";
@@ -126,11 +126,9 @@ impl<'de> Deserialize<'de> for BranchKey {
     }
 }
 
-#[allow(dead_code)] // Scaffolding: consumed in Slice 2 (PR #26)
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 pub(crate) struct SnapshotId(u64);
 
-#[allow(dead_code)] // Scaffolding: consumed in Slice 2 (PR #26)
 impl SnapshotId {
     pub(crate) fn new(value: u64) -> Self {
         Self(value)
@@ -157,7 +155,6 @@ impl CommitSha {
         &self.0
     }
 
-    #[allow(dead_code)] // Scaffolding: consumed in Slice 2 (PR #26)
     pub(crate) fn short(&self) -> &str {
         &self.0[..7]
     }
@@ -237,7 +234,7 @@ pub(crate) struct SectionKey {
 }
 
 impl SectionKey {
-    #[allow(dead_code)] // Scaffolding: consumed in Slice 2 (PR #26)
+    #[allow(dead_code)] // Scaffolding: consumed in Slice 3 (PR #26)
     pub(crate) fn preamble() -> Self {
         Self {
             heading_path: Vec::new(),
@@ -245,7 +242,7 @@ impl SectionKey {
         }
     }
 
-    #[allow(dead_code)] // Scaffolding: consumed in Slice 2 (PR #26)
+    #[allow(dead_code)] // Scaffolding: consumed in Slice 3 (PR #26)
     pub(crate) fn section_key_id(&self) -> String {
         serde_json::to_string(&(&self.heading_path, self.occurrence))
             .expect("section key tuple serialization cannot fail")
