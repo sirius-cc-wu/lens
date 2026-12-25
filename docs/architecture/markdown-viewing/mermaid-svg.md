@@ -18,7 +18,7 @@ This capability provides an accessible "Open SVG" link on every successfully ren
 
 ## Tech Stack
 
-- **Language / Runtime:** Rust 1.75+ (2021 edition)
+- **Language / Runtime:** Rust 1.93+ (2021 edition)
 - **Markdown Parsing:** `pulldown-cmark` (v0.9.3)
 - **HTTP / Loopback Server:** `axum` (v0.6.20)
 - **Diagram Engine:** Client-side [Mermaid](https://mermaid.js.org/) JavaScript library (vendored version 11.17.2 embedded via `include_str!`)

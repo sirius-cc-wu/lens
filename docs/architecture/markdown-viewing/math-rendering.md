@@ -19,7 +19,7 @@ Governing decisions:
 
 ## Tech Stack
 
-- Rust 1.75+ (2021 edition)
+- Rust 1.93+ (2021 edition)
 - `pulldown-cmark` `=0.13.4` (`default-features = false`, `features = ["html"]`) with `ENABLE_MATH`
 - `axum` 0.6.20
 - KaTeX **0.16.22**: `katex.min.js`, plus `katex.min.css` with inlined WOFF2 fonts, embedded with `include_str!`
