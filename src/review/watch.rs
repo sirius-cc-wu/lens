@@ -6,13 +6,11 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use axum::response::sse::Event;
-use serde::Serialize;
 use tokio::sync::watch;
 
 use super::{
     snapshot::{build_review_snapshot, CachedFileEntry, ReviewSnapshot},
-    state::ReviewAppState,
+    state::{ReviewAppState, ReviewEvent},
     types::{BranchKey, CommitSha, FileStatus, ReviewRecord},
     WorktreeSnapshot,
 };
@@ -20,82 +18,6 @@ use super::{
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(500);
 pub(crate) const COALESCE_WINDOW: Duration = Duration::from_millis(250);
 pub(crate) const MAX_COALESCE_DELAY: Duration = Duration::from_millis(1000);
-pub(crate) const BROADCAST_CAPACITY: usize = 64;
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum ReviewEvent {
-    WorktreeUpdated {
-        snapshot_id: u64,
-        head_sha: String,
-        short_head: String,
-        head_changed: bool,
-        changed_file_count: usize,
-        updated_section_count: usize,
-    },
-    BranchChanged {
-        old_branch: String,
-        new_branch: String,
-    },
-    StateSynced,
-}
-
-#[derive(Serialize)]
-struct WorktreeUpdatedWire<'a> {
-    snapshot_id: u64,
-    head_sha: &'a str,
-    short_head: &'a str,
-    head_changed: bool,
-    changed_file_count: usize,
-    updated_section_count: usize,
-}
-
-#[derive(Serialize)]
-struct BranchChangedWire<'a> {
-    old_branch: &'a str,
-    new_branch: &'a str,
-}
-
-impl ReviewEvent {
-    pub(crate) fn to_sse_event(&self) -> Event {
-        match self {
-            Self::WorktreeUpdated {
-                snapshot_id,
-                head_sha,
-                short_head,
-                head_changed,
-                changed_file_count,
-                updated_section_count,
-            } => {
-                let data = serde_json::to_string(&WorktreeUpdatedWire {
-                    snapshot_id: *snapshot_id,
-                    head_sha,
-                    short_head,
-                    head_changed: *head_changed,
-                    changed_file_count: *changed_file_count,
-                    updated_section_count: *updated_section_count,
-                })
-                .expect("worktree_updated payload serialization cannot fail");
-                Event::default().event("worktree_updated").data(data)
-            }
-            Self::BranchChanged {
-                old_branch,
-                new_branch,
-            } => {
-                let data = serde_json::to_string(&BranchChangedWire {
-                    old_branch,
-                    new_branch,
-                })
-                .expect("branch_changed payload serialization cannot fail");
-                Event::default().event("branch_changed").data(data)
-            }
-            Self::StateSynced => Event::default().event("state_synced").data("{}"),
-        }
-    }
-}
-
-pub(crate) fn resync_sse_event() -> Event {
-    Event::default().event("resync").data("{}")
-}
 
 type FileMeta = Option<(u64, Option<SystemTime>)>;
 
@@ -621,13 +543,13 @@ mod tests {
     use tokio::sync::watch as tokio_watch;
     use tower::ServiceExt;
 
-    use super::{run_watcher, ReviewEvent};
+    use super::run_watcher;
     use crate::{
         review::{
             git::GitError,
             routes::router,
             snapshot::build_review_snapshot,
-            state::ReviewAppState,
+            state::{ReviewAppState, ReviewEvent},
             store::StoreError,
             types::{
                 BranchKey, ChangedFile, CommitSha, FileStatus, ReviewRecord, SnapshotId,

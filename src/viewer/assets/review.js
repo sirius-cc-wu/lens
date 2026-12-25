@@ -1032,37 +1032,41 @@
       if (!sidebarList) return;
       const wasFrozen = branchFrozen;
       const branchChanged = Boolean(data.branch && data.branch !== activeBranch);
+      if (branchChanged) {
+        pendingUpdate = null;
+        activeSnapshotId = String(data.snapshot_id);
+        activeHeadSha = data.head_sha || '';
+        base = data.base;
+        shell.dataset.branch = data.branch;
+        shell.dataset.snapshotId = activeSnapshotId;
+        shell.dataset.headSha = activeHeadSha;
+        shell.dataset.base = base;
+        renderEmptyState();
+        window.history.replaceState({}, '', `/?token=${encodeURIComponent(token)}`);
+      }
       if (data.branch_frozen === true) {
         branchFrozen = true;
-        pendingBranch = data.pending_branch || pendingBranch;
+        pendingBranch = data.pending_branch || null;
         shell.dataset.branchFrozen = 'true';
-        if (pendingBranch) shell.dataset.pendingBranch = pendingBranch;
+        if (pendingBranch) {
+          shell.dataset.pendingBranch = pendingBranch;
+        } else {
+          delete shell.dataset.pendingBranch;
+        }
         syncControlStates();
+        activeBranch = data.branch;
         renderBanners();
-      } else if (data.branch_frozen === false) {
+      } else {
         branchFrozen = false;
-        pendingBranch = '';
+        pendingBranch = null;
         shell.dataset.branchFrozen = 'false';
         delete shell.dataset.pendingBranch;
         syncControlStates();
-        if (branchChanged) {
-          pendingUpdate = null;
-          activeBranch = data.branch;
-          activeSnapshotId = String(data.snapshot_id);
-          activeHeadSha = data.head_sha || '';
-          base = data.base;
-          shell.dataset.branch = activeBranch;
-          shell.dataset.snapshotId = activeSnapshotId;
-          shell.dataset.headSha = activeHeadSha;
-          shell.dataset.base = base;
-          renderBanners();
-          renderEmptyState();
-          window.history.replaceState({}, '', `/?token=${encodeURIComponent(token)}`);
-        } else if (wasFrozen) {
+        activeBranch = data.branch;
+        if (branchChanged || wasFrozen) {
           renderBanners();
         }
       }
-      activeBranch = data.branch;
       base = data.base;
       if (String(data.snapshot_id) === activeSnapshotId) {
         activeHeadSha = data.head_sha || activeHeadSha;
@@ -1096,12 +1100,16 @@
       });
     }
 
-    async function loadSidebar(inspectHead) {
+    async function loadSidebar() {
       if (!sidebarList) return null;
-      const usePinnedSnapshot = !inspectHead && !branchFrozen && pendingUpdate !== null;
-      let response = await fetchFiles(usePinnedSnapshot ? activeSnapshotId : null);
-      if (usePinnedSnapshot && response.status === 409) {
-        response = await fetchFiles(null);
+      if (branchFrozen) {
+        reconcileFromHead();
+        return null;
+      }
+      const response = await fetchFiles(activeSnapshotId);
+      if (response.status === 409) {
+        reconcileFromHead();
+        return null;
       }
       if (!response.ok) return null;
       const data = await response.json();
@@ -1114,14 +1122,24 @@
         .then(async (response) => {
           if (!response.ok) return;
           const data = await response.json();
+          const wasFrozen = branchFrozen;
           const branchChanged = Boolean(data.branch && data.branch !== activeBranch);
-          const freezeChanged = Boolean(data.branch_frozen) !== branchFrozen;
-          if (branchChanged || freezeChanged) {
+          if (branchChanged) {
             applySidebarData(data);
-          }
-          if (data.branch !== activeBranch) {
             return;
           }
+          if (wasFrozen && !data.branch_frozen && String(data.snapshot_id) !== activeSnapshotId) {
+            activeSnapshotId = String(data.snapshot_id);
+            activeHeadSha = data.head_sha || '';
+            shell.dataset.snapshotId = activeSnapshotId;
+            shell.dataset.headSha = activeHeadSha;
+            pendingUpdate = null;
+            renderEmptyState();
+            window.history.replaceState({}, '', `/?token=${encodeURIComponent(token)}`);
+            applySidebarData(data);
+            return;
+          }
+          const freezeChanged = Boolean(data.branch_frozen) !== wasFrozen;
           if (String(data.snapshot_id) !== activeSnapshotId) {
             const existingSame =
               pendingUpdate && String(pendingUpdate.snapshot_id) === String(data.snapshot_id);
@@ -1135,10 +1153,34 @@
                 (data.code_and_tests ? data.code_and_tests.length : 0),
               updated_section_count: existingSame ? pendingUpdate.updated_section_count : 0,
             };
+            if (freezeChanged) {
+              branchFrozen = data.branch_frozen === true;
+              pendingBranch = branchFrozen ? data.pending_branch || null : null;
+              shell.dataset.branchFrozen = branchFrozen ? 'true' : 'false';
+              if (pendingBranch) {
+                shell.dataset.pendingBranch = pendingBranch;
+              } else {
+                delete shell.dataset.pendingBranch;
+              }
+              syncControlStates();
+            }
             renderBanners();
             const pinnedRes = await fetchFiles(activeSnapshotId);
             if (pinnedRes.ok) {
               applySidebarData(await pinnedRes.json());
+            } else if (pinnedRes.status === 409) {
+              activeSnapshotId = String(data.snapshot_id);
+              activeHeadSha = data.head_sha || '';
+              shell.dataset.snapshotId = activeSnapshotId;
+              shell.dataset.headSha = activeHeadSha;
+              pendingUpdate = null;
+              if (shell.dataset.activePath) {
+                renderEmptyState();
+                window.history.replaceState({}, '', `/?token=${encodeURIComponent(token)}`);
+              }
+              renderBanners();
+              applySidebarData(data);
+              return;
             }
           } else {
             applySidebarData(data);
@@ -1228,6 +1270,7 @@
       source.addEventListener('worktree_updated', (event) => {
         try {
           const data = JSON.parse(event.data);
+          if (Number(data.snapshot_id) <= Number(activeSnapshotId)) return;
           data.head_changed = Boolean(data.head_sha && data.head_sha !== activeHeadSha);
           pendingUpdate = data;
           renderBanners();

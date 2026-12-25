@@ -1,16 +1,94 @@
 use std::sync::{Arc, RwLock};
 
+use axum::response::sse::Event;
 use reqwest::Client;
+use serde::Serialize;
 use tokio::sync::{broadcast, watch as tokio_watch, Mutex as AsyncMutex};
 
 use super::{
     page::ShellContext,
     snapshot::{ReviewSnapshot, SnapshotCache},
     types::{BranchKey, ReviewRecord, SnapshotId, WorktreeRoot},
-    watch::{ReviewEvent, BROADCAST_CAPACITY},
     GitPort, ReviewStorePort,
 };
 use crate::markdown::Diagram;
+
+pub(crate) const BROADCAST_CAPACITY: usize = 64;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum ReviewEvent {
+    WorktreeUpdated {
+        snapshot_id: u64,
+        head_sha: String,
+        short_head: String,
+        head_changed: bool,
+        changed_file_count: usize,
+        updated_section_count: usize,
+    },
+    BranchChanged {
+        old_branch: String,
+        new_branch: String,
+    },
+    StateSynced,
+}
+
+#[derive(Serialize)]
+struct WorktreeUpdatedWire<'a> {
+    snapshot_id: u64,
+    head_sha: &'a str,
+    short_head: &'a str,
+    head_changed: bool,
+    changed_file_count: usize,
+    updated_section_count: usize,
+}
+
+#[derive(Serialize)]
+struct BranchChangedWire<'a> {
+    old_branch: &'a str,
+    new_branch: &'a str,
+}
+
+impl ReviewEvent {
+    pub(crate) fn to_sse_event(&self) -> Event {
+        match self {
+            Self::WorktreeUpdated {
+                snapshot_id,
+                head_sha,
+                short_head,
+                head_changed,
+                changed_file_count,
+                updated_section_count,
+            } => {
+                let data = serde_json::to_string(&WorktreeUpdatedWire {
+                    snapshot_id: *snapshot_id,
+                    head_sha,
+                    short_head,
+                    head_changed: *head_changed,
+                    changed_file_count: *changed_file_count,
+                    updated_section_count: *updated_section_count,
+                })
+                .expect("worktree_updated payload serialization cannot fail");
+                Event::default().event("worktree_updated").data(data)
+            }
+            Self::BranchChanged {
+                old_branch,
+                new_branch,
+            } => {
+                let data = serde_json::to_string(&BranchChangedWire {
+                    old_branch,
+                    new_branch,
+                })
+                .expect("branch_changed payload serialization cannot fail");
+                Event::default().event("branch_changed").data(data)
+            }
+            Self::StateSynced => Event::default().event("state_synced").data("{}"),
+        }
+    }
+}
+
+pub(crate) fn resync_sse_event() -> Event {
+    Event::default().event("resync").data("{}")
+}
 
 pub(crate) struct SessionContextState {
     pub(crate) generation: u64,

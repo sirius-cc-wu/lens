@@ -21,13 +21,13 @@ use super::{
         compute_section_counts, evaluate_section_statuses, EvaluatedSection, SectionCounts,
     },
     snapshot::CachedFileEntry,
-    state::ReviewAppState,
+    state::{resync_sse_event, ReviewAppState, ReviewEvent},
     types::SnapshotId,
     views::{
         conflict_response, diagram, error_response, file_view, lookup_snapshot_for_view,
         query_param, resolve_entry_for_view, status_fields, ResolveEntryError, SnapshotLookup,
     },
-    watch::{resync_sse_event, sync_section_orders, ReviewEvent},
+    watch::sync_section_orders,
 };
 use crate::{
     target::{document_kind, DocumentKind},
@@ -617,13 +617,12 @@ mod tests {
             git::GitError,
             page::diagram_key,
             snapshot::build_review_snapshot,
-            state::ReviewAppState,
+            state::{ReviewAppState, ReviewEvent},
             store::StoreError,
             types::{
                 BranchKey, ChangedFile, CommitSha, FileStatus, ReviewRecord, SnapshotId,
                 WorktreeRoot,
             },
-            watch::ReviewEvent,
             GitPort, ReviewStorePort, WorktreeSnapshot,
         },
         viewer::{content_security_policy, renderer_client},
