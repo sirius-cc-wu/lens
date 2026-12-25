@@ -2,7 +2,7 @@
 name = "lens"
 version = "0.3.1"
 edition = "2021"
-rust-version = "1.75"
+rust-version = "1.93"
 description = "A cross-platform CLI for viewing repository Markdown, PlantUML, and Mermaid diagrams in a browser"
 license = "MIT"
 readme = "README.md"
@@ -17,8 +17,6 @@ clap = { version = "=4.4.18", features = ["derive"] }
 flate2 = "=1.0.28"
 futures-util = "=0.3.31"
 getrandom = "=0.2.17"
-# Keep transitive URL dependencies compatible with the repository's Cargo 1.75 toolchain.
-idna_adapter = "=1.0.0"
 indexmap = "=2.2.6"
 percent-encoding = "=2.3.2"
 pulldown-cmark = { version = "=0.13.4", default-features = false, features = ["html"] }

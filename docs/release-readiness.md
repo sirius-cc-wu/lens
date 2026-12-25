@@ -100,7 +100,7 @@ improvement 14.
 
 ## Installation Check
 
-On a clean Linux shell with Rust 1.75 or newer:
+On a clean Linux shell with Rust 1.93 or newer:
 
 ```bash
 cargo install --path . --locked
