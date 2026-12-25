@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::types::SectionKey;
-use crate::markdown::{split_frontmatter_body, LENS_OPTIONS};
+use crate::markdown::{
+    is_section_container_end, is_section_container_start, split_frontmatter_body, LENS_OPTIONS,
+};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct MarkdownSection {
@@ -94,14 +96,10 @@ pub(crate) fn partition_markdown_sections(markdown: &str) -> Vec<MarkdownSection
 
     for (event, range) in parser {
         match event {
-            Event::Start(Tag::BlockQuote(_))
-            | Event::Start(Tag::List(_))
-            | Event::Start(Tag::Item) => {
+            Event::Start(ref tag) if is_section_container_start(tag) => {
                 container_depth += 1;
             }
-            Event::End(TagEnd::BlockQuote(_))
-            | Event::End(TagEnd::List(_))
-            | Event::End(TagEnd::Item) => {
+            Event::End(ref tag_end) if is_section_container_end(tag_end) => {
                 container_depth = container_depth.saturating_sub(1);
             }
             Event::Start(Tag::Heading { level, .. }) if container_depth == 0 => {
@@ -317,6 +315,21 @@ mod tests {
         assert_eq!(sections.len(), 2);
         assert_eq!(sections[0].title, "Top");
         assert_eq!(sections[1].title, "Next Top");
+    }
+
+    #[test]
+    fn heading_nested_in_footnote_definition_then_does_not_split_sections() {
+        let markdown = concat!(
+            "# Top\n\n",
+            "Text[^1].\n\n",
+            "[^1]:\n\n    ## Note\n\n    Footnote text.\n\n",
+            "## Next Top\nEnd.\n"
+        );
+        let sections = partition_markdown_sections(markdown);
+        assert_eq!(sections.len(), 2);
+        assert_eq!(sections[0].title, "Top");
+        assert_eq!(sections[1].title, "Next Top");
+        assert_eq!(sections[1].key.heading_path, vec!["Top", "Next Top"]);
     }
 
     #[test]

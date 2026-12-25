@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::HashMap,
     fs,
     path::Path,
     sync::Arc,
@@ -11,8 +11,8 @@ use serde::Serialize;
 use tokio::sync::watch;
 
 use super::{
-    routes::ReviewAppState,
     snapshot::{build_review_snapshot, CachedFileEntry, ReviewSnapshot},
+    state::ReviewAppState,
     types::{BranchKey, CommitSha, FileStatus, ReviewRecord},
     WorktreeSnapshot,
 };
@@ -225,15 +225,16 @@ fn build_fingerprint_from_snapshot(snapshot: &ReviewSnapshot) -> WorktreeFingerp
 }
 
 fn count_changed_files_delta(prev: &ReviewSnapshot, next: &ReviewSnapshot) -> usize {
-    let mut all_paths: HashMap<&str, Option<&FileStatus>> = HashMap::new();
-    for file in &prev.changed_files {
-        all_paths.insert(file.path.as_str(), Some(&file.status));
-    }
+    let mut all_paths: HashMap<&str, &FileStatus> = prev
+        .changed_files
+        .iter()
+        .map(|file| (file.path.as_str(), &file.status))
+        .collect();
     let mut changed = 0usize;
     for file in &next.changed_files {
         match all_paths.remove(file.path.as_str()) {
             None => changed += 1,
-            Some(Some(prev_status)) if prev_status != &file.status => changed += 1,
+            Some(prev_status) if prev_status != &file.status => changed += 1,
             Some(_) => {
                 let prev_rev = prev
                     .file_entry(&file.path)
@@ -277,11 +278,7 @@ fn sections_differ(prev: &ReviewSnapshot, next: &ReviewSnapshot, path: &str) -> 
     }
 }
 
-fn count_updated_sections(
-    prev: &ReviewSnapshot,
-    next: &ReviewSnapshot,
-    reviewed: &BTreeMap<String, BTreeMap<String, String>>,
-) -> usize {
+fn count_updated_sections(prev: &ReviewSnapshot, next: &ReviewSnapshot) -> usize {
     let mut count = 0usize;
     for file in &next.changed_files {
         if matches!(file.status, FileStatus::Deleted) {
@@ -301,17 +298,11 @@ fn count_updated_sections(
             }) => Some(sections),
             _ => None,
         };
-        let file_reviewed = reviewed.get(&file.path);
         for sec in next_sections {
             let prev_hash = prev_sections
                 .and_then(|list| list.iter().find(|s| s.key_id == sec.key_id))
                 .map(|s| s.hash.as_str());
-            let hash_changed = prev_hash != Some(sec.hash.as_str());
-            let became_updated = file_reviewed
-                .and_then(|map| map.get(&sec.key_id))
-                .is_some_and(|saved| saved != &sec.hash)
-                && prev_hash.is_none_or(|h| h != sec.hash);
-            if hash_changed || became_updated {
+            if prev_hash != Some(sec.hash.as_str()) {
                 count += 1;
             }
         }
@@ -418,12 +409,6 @@ async fn commit_coalesced_snapshot(
             return None;
         }
         let event = {
-            let reviewed_clone = state
-                .record
-                .read()
-                .expect("record lock should not poison")
-                .sections
-                .clone();
             let mut cache = state
                 .snapshots
                 .write()
@@ -434,8 +419,7 @@ async fn commit_coalesced_snapshot(
             let prev = cache.head();
             let head_changed = prev.head_sha != new_snapshot.head_sha;
             let changed_file_count = count_changed_files_delta(prev, &new_snapshot);
-            let updated_section_count =
-                count_updated_sections(prev, &new_snapshot, &reviewed_clone);
+            let updated_section_count = count_updated_sections(prev, &new_snapshot);
             let ev = ReviewEvent::WorktreeUpdated {
                 snapshot_id: new_snapshot.id.get(),
                 head_sha: new_snapshot.head_sha.as_str().to_owned(),
@@ -615,5 +599,378 @@ pub(crate) async fn run_watcher(
         {
             last_fingerprint = committed_fp;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        collections::HashMap,
+        fs,
+        future::Future,
+        path::{Path, PathBuf},
+        pin::Pin,
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
+
+    use axum::{
+        body::{Body, HttpBody},
+        http::{header, Request, StatusCode},
+    };
+    use tokio::sync::watch as tokio_watch;
+    use tower::ServiceExt;
+
+    use super::{run_watcher, ReviewEvent};
+    use crate::{
+        review::{
+            git::GitError,
+            routes::router,
+            snapshot::build_review_snapshot,
+            state::ReviewAppState,
+            store::StoreError,
+            types::{
+                BranchKey, ChangedFile, CommitSha, FileStatus, ReviewRecord, SnapshotId,
+                WorktreeRoot,
+            },
+            GitPort, ReviewStorePort, WatchConfig, WorktreeSnapshot,
+        },
+        viewer::renderer_client,
+    };
+
+    const TEST_TOKEN: &str = "deadbeef01234567deadbeef01234567";
+
+    struct FakeGit {
+        state: Mutex<Result<WorktreeSnapshot, String>>,
+        current_branch: Mutex<BranchKey>,
+    }
+
+    impl FakeGit {
+        fn new(snapshot: WorktreeSnapshot) -> Self {
+            let branch = snapshot.branch.clone();
+            Self {
+                state: Mutex::new(Ok(snapshot)),
+                current_branch: Mutex::new(branch),
+            }
+        }
+
+        fn set_snapshot(&self, snapshot: WorktreeSnapshot) {
+            *self.current_branch.lock().unwrap() = snapshot.branch.clone();
+            *self.state.lock().unwrap() = Ok(snapshot);
+        }
+
+        fn set_branch_only(&self, branch: BranchKey) {
+            *self.current_branch.lock().unwrap() = branch;
+        }
+
+        fn set_inspect_error(&self, message: &str) {
+            *self.state.lock().unwrap() = Err(message.to_owned());
+        }
+    }
+
+    impl GitPort for FakeGit {
+        fn inspect_worktree<'a>(
+            &'a self,
+            _invocation_directory: &'a Path,
+            _target: Option<&'a Path>,
+            _explicit_base: Option<&'a str>,
+        ) -> Pin<Box<dyn Future<Output = Result<WorktreeSnapshot, GitError>> + Send + 'a>> {
+            let result = self.state.lock().unwrap().clone();
+            Box::pin(async move { result.map_err(GitError::UnresolvableBase) })
+        }
+
+        fn current_branch<'a>(
+            &'a self,
+            _worktree: &'a Path,
+        ) -> Pin<Box<dyn Future<Output = Result<BranchKey, GitError>> + Send + 'a>> {
+            let branch = self.current_branch.lock().unwrap().clone();
+            Box::pin(async move { Ok(branch) })
+        }
+    }
+
+    struct MemoryStore {
+        records: Mutex<HashMap<String, ReviewRecord>>,
+    }
+
+    impl MemoryStore {
+        fn new() -> Self {
+            Self {
+                records: Mutex::new(HashMap::new()),
+            }
+        }
+    }
+
+    impl ReviewStorePort for MemoryStore {
+        fn load<'a>(
+            &'a self,
+            worktree: &'a WorktreeRoot,
+            branch: &'a BranchKey,
+        ) -> Pin<Box<dyn Future<Output = Result<ReviewRecord, StoreError>> + Send + 'a>> {
+            let key = branch.to_string();
+            let record = self
+                .records
+                .lock()
+                .unwrap()
+                .get(&key)
+                .cloned()
+                .unwrap_or_else(|| ReviewRecord::new(worktree, branch.clone()));
+            Box::pin(async move { Ok(record) })
+        }
+
+        fn save<'a>(
+            &'a self,
+            _worktree: &'a WorktreeRoot,
+            record: &'a ReviewRecord,
+        ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+            self.records
+                .lock()
+                .unwrap()
+                .insert(record.branch.to_string(), record.clone());
+            Box::pin(async move { Ok(()) })
+        }
+    }
+
+    struct Fixture {
+        root: PathBuf,
+        worktree: WorktreeRoot,
+    }
+
+    impl Fixture {
+        fn new(name: &str) -> Self {
+            let root = std::env::temp_dir()
+                .join(format!("lens-review-watch-{}-{name}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(&root).unwrap();
+            let worktree = WorktreeRoot::new(root.clone()).unwrap();
+            Self { root, worktree }
+        }
+
+        fn write(&self, rel: &str, data: &[u8]) {
+            let path = self.worktree.as_path().join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, data).unwrap();
+        }
+
+        fn snapshot(
+            &self,
+            tracked: Vec<&str>,
+            changed: Vec<ChangedFile>,
+            base: &str,
+            branch: &str,
+        ) -> WorktreeSnapshot {
+            WorktreeSnapshot {
+                worktree: self.worktree.clone(),
+                git_common_dir: self.worktree.as_path().join(".git"),
+                branch: BranchKey::named(branch).unwrap(),
+                base: base.to_owned(),
+                head_sha: CommitSha::new("a".repeat(40)).unwrap(),
+                tracked_paths: tracked.into_iter().map(str::to_owned).collect(),
+                visible_untracked_paths: std::collections::HashSet::new(),
+                changed_files: changed,
+            }
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn build_state(
+        snapshot: WorktreeSnapshot,
+    ) -> (Arc<ReviewAppState>, Arc<FakeGit>, tokio_watch::Sender<bool>) {
+        let git = Arc::new(FakeGit::new(snapshot.clone()));
+        let store = Arc::new(MemoryStore::new());
+        let record = ReviewRecord::new(&snapshot.worktree, snapshot.branch.clone());
+        let initial = build_review_snapshot(SnapshotId::new(1), snapshot);
+        let (shutdown_tx, shutdown_rx) = tokio_watch::channel(false);
+        let state = Arc::new(ReviewAppState::new(
+            git.clone(),
+            store,
+            None,
+            initial,
+            record,
+            TEST_TOKEN.to_owned(),
+            renderer_client().unwrap(),
+            "http://127.0.0.1:1".to_owned(),
+            shutdown_rx,
+        ));
+        (state, git, shutdown_tx)
+    }
+
+    fn authed_get(uri: &str) -> Request<Body> {
+        Request::builder()
+            .uri(format!("{uri}?token={TEST_TOKEN}"))
+            .body(Body::empty())
+            .unwrap()
+    }
+
+    fn authed_post(uri: &str, body: serde_json::Value) -> Request<Body> {
+        Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header("X-Lens-Token", TEST_TOKEN)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    }
+
+    async fn body_string(response: axum::response::Response) -> String {
+        let mut body = response.into_body();
+        let mut bytes = Vec::new();
+        while let Some(chunk) = body.data().await {
+            bytes.extend_from_slice(&chunk.unwrap());
+        }
+        String::from_utf8(bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn watcher_coalescing_five_rapid_saves_then_emits_single_worktree_updated_event() {
+        let f = Fixture::new("watcher-coalesce");
+        f.write("docs/spec.md", b"# One\nSave 0\n# Two\nStatic\n");
+        let ws = f.snapshot(
+            vec!["docs/spec.md"],
+            vec![ChangedFile {
+                path: "docs/spec.md".to_owned(),
+                status: FileStatus::Modified,
+            }],
+            "origin/main",
+            "refs/heads/main",
+        );
+        let (state, _, shutdown_tx) = build_state(ws);
+        let mut rx = state.events_tx.subscribe();
+        let watcher = tokio::spawn(run_watcher(
+            state.clone(),
+            WatchConfig {
+                poll_interval: Duration::from_millis(25),
+                coalesce_window: Duration::from_millis(140),
+                max_coalesce_delay: Duration::from_millis(500),
+            },
+            shutdown_tx.subscribe(),
+        ));
+
+        for save in 1..=5 {
+            f.write(
+                "docs/spec.md",
+                format!("# One\nSave {save} {}\n# Two\nStatic\n", "x".repeat(save)).as_bytes(),
+            );
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+
+        let event = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("coalesced event should arrive")
+            .expect("broadcast channel should stay open");
+        assert!(matches!(
+            event,
+            ReviewEvent::WorktreeUpdated {
+                snapshot_id: 2,
+                changed_file_count: 1,
+                updated_section_count: 1,
+                head_changed: false,
+                ..
+            }
+        ));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(220), rx.recv())
+                .await
+                .is_err(),
+            "burst should produce only one coalesced event"
+        );
+        shutdown_tx.send_replace(true);
+        let _ = watcher.await;
+    }
+
+    #[tokio::test]
+    async fn branch_switch_then_freezes_and_context_reload_preserves_state_on_base_incompatible() {
+        let f = Fixture::new("branch-switch");
+        f.write("docs/a.md", b"# Alpha\nBody\n");
+        f.write("docs/b.md", b"# Beta\nBody\n");
+        let feat_a = f.snapshot(
+            vec!["docs/a.md"],
+            vec![ChangedFile {
+                path: "docs/a.md".to_owned(),
+                status: FileStatus::Modified,
+            }],
+            "origin/main",
+            "refs/heads/feat-a",
+        );
+        let (state, git, shutdown_tx) = build_state(feat_a);
+        let app = router(state.clone());
+        let mut rx = state.events_tx.subscribe();
+        let watcher = tokio::spawn(run_watcher(
+            state.clone(),
+            WatchConfig {
+                poll_interval: Duration::from_millis(20),
+                coalesce_window: Duration::from_millis(40),
+                max_coalesce_delay: Duration::from_millis(100),
+            },
+            shutdown_tx.subscribe(),
+        ));
+
+        git.set_branch_only(BranchKey::named("refs/heads/feat-b").unwrap());
+        let event = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("branch_changed event should arrive")
+            .expect("channel should stay open");
+        assert_eq!(
+            event,
+            ReviewEvent::BranchChanged {
+                old_branch: "refs/heads/feat-a".to_owned(),
+                new_branch: "refs/heads/feat-b".to_owned(),
+            }
+        );
+
+        let files_frozen = app
+            .clone()
+            .oneshot(authed_get("/review/files"))
+            .await
+            .unwrap();
+        let files_frozen_json: serde_json::Value =
+            serde_json::from_str(&body_string(files_frozen).await).unwrap();
+        assert_eq!(files_frozen_json["branch_frozen"], true);
+        assert_eq!(files_frozen_json["pending_branch"], "refs/heads/feat-b");
+
+        git.set_inspect_error("Base 'origin/main' shares no common ancestor with HEAD");
+        let incompatible = app
+            .clone()
+            .oneshot(authed_post("/review/context/reload", serde_json::json!({})))
+            .await
+            .unwrap();
+        assert_eq!(incompatible.status(), StatusCode::CONFLICT);
+        let incomp_json: serde_json::Value =
+            serde_json::from_str(&body_string(incompatible).await).unwrap();
+        assert_eq!(incomp_json["error"], "base_incompatible");
+        assert_eq!(
+            state.snapshots.read().unwrap().head().branch.as_str(),
+            "refs/heads/feat-a"
+        );
+        assert!(state.context.read().unwrap().branch_frozen);
+
+        git.set_snapshot(f.snapshot(
+            vec!["docs/b.md"],
+            vec![ChangedFile {
+                path: "docs/b.md".to_owned(),
+                status: FileStatus::Added,
+            }],
+            "origin/main",
+            "refs/heads/feat-b",
+        ));
+        let reloaded = app
+            .oneshot(authed_post("/review/context/reload", serde_json::json!({})))
+            .await
+            .unwrap();
+        assert_eq!(reloaded.status(), StatusCode::OK);
+        let reloaded_json: serde_json::Value =
+            serde_json::from_str(&body_string(reloaded).await).unwrap();
+        assert_eq!(reloaded_json["branch"], "refs/heads/feat-b");
+        assert_eq!(reloaded_json["branch_frozen"], false);
+        assert!(reloaded_json.get("pending_branch").is_none());
+        assert_eq!(reloaded_json["snapshot_id"], 2);
+        assert_eq!(reloaded_json["specs_and_docs"][0]["path"], "docs/b.md");
+
+        shutdown_tx.send_replace(true);
+        let _ = watcher.await;
     }
 }

@@ -1,13 +1,8 @@
-use std::{
-    convert::Infallible,
-    path::Path,
-    sync::{Arc, RwLock},
-    time::Duration,
-};
+use std::{convert::Infallible, path::Path, sync::Arc, time::Duration};
 
 use axum::{
-    extract::{OriginalUri, Path as AxumPath, State},
-    http::{header, HeaderValue, Request, StatusCode, Uri},
+    extract::{rejection::JsonRejection, OriginalUri, State},
+    http::{header, HeaderValue, Request, StatusCode},
     middleware::{self, Next},
     response::{
         sse::{Event, KeepAlive, Sse},
@@ -17,32 +12,27 @@ use axum::{
     Json, Router,
 };
 use futures_util::{stream, Stream};
-use percent_encoding::percent_decode_str;
-use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{
-    broadcast::{self, error::RecvError},
-    watch as tokio_watch, Mutex as AsyncMutex,
-};
+use tokio::sync::broadcast::error::RecvError;
 
 use super::{
-    containment,
-    page::{self, PreloadedView, RenderedFileView, ShellContext},
+    containment, page,
     sections::{
         compute_section_counts, evaluate_section_statuses, EvaluatedSection, SectionCounts,
     },
-    snapshot::{load_cached_file_entry, CachedFileEntry, ReviewSnapshot, SnapshotCache},
-    types::{BranchKey, FileStatus, ReviewRecord, SnapshotId, WorktreeRoot},
-    watch::{resync_sse_event, sync_section_orders, ReviewEvent, BROADCAST_CAPACITY},
-    GitPort, ReviewStorePort,
+    snapshot::CachedFileEntry,
+    state::ReviewAppState,
+    types::SnapshotId,
+    views::{
+        conflict_response, diagram, error_response, file_view, lookup_snapshot_for_view,
+        query_param, resolve_entry_for_view, status_fields, ResolveEntryError, SnapshotLookup,
+    },
+    watch::{resync_sse_event, sync_section_orders, ReviewEvent},
 };
 use crate::{
-    markdown::Diagram,
-    source_link::has_valid_percent_encoding,
     target::{document_kind, DocumentKind},
     viewer::{
         content_security_policy, embedded_asset, katex_script, katex_stylesheet, mermaid_script,
-        request_diagram,
     },
 };
 
@@ -50,136 +40,6 @@ const TOKEN_HEADER: &str = "x-lens-token";
 const SSE_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
 const REVIEW_SCRIPT: &str = include_str!("../viewer/assets/review.js");
 const REVIEW_STYLESHEET: &str = include_str!("../viewer/assets/review.css");
-
-pub(crate) struct SessionContextState {
-    pub(crate) generation: u64,
-    pub(crate) branch_frozen: bool,
-    pub(crate) pending_branch: Option<BranchKey>,
-}
-
-pub(crate) struct ReviewAppState {
-    pub(super) session_token: String,
-    pub(crate) git: Arc<dyn GitPort>,
-    pub(crate) store: Arc<dyn ReviewStorePort>,
-    pub(crate) worktree: WorktreeRoot,
-    pub(crate) explicit_base: Option<String>,
-    pub(crate) snapshots: RwLock<SnapshotCache>,
-    pub(crate) record: RwLock<ReviewRecord>,
-    pub(crate) context: RwLock<SessionContextState>,
-    pub(crate) events_tx: broadcast::Sender<ReviewEvent>,
-    pub(crate) shutdown_rx: tokio_watch::Receiver<bool>,
-    pub(crate) record_lock: AsyncMutex<()>,
-    client: Client,
-    plantuml_server: String,
-}
-
-impl ReviewAppState {
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new(
-        git: Arc<dyn GitPort>,
-        store: Arc<dyn ReviewStorePort>,
-        explicit_base: Option<String>,
-        initial_snapshot: ReviewSnapshot,
-        record: ReviewRecord,
-        session_token: String,
-        client: Client,
-        plantuml_server: String,
-        shutdown_rx: tokio_watch::Receiver<bool>,
-    ) -> Self {
-        let worktree = initial_snapshot.worktree.clone();
-        let (events_tx, _) = broadcast::channel(BROADCAST_CAPACITY);
-        Self {
-            session_token,
-            git,
-            store,
-            worktree,
-            explicit_base,
-            snapshots: RwLock::new(SnapshotCache::new(initial_snapshot)),
-            record: RwLock::new(record),
-            context: RwLock::new(SessionContextState {
-                generation: 0,
-                branch_frozen: false,
-                pending_branch: None,
-            }),
-            events_tx,
-            shutdown_rx,
-            record_lock: AsyncMutex::new(()),
-            client,
-            plantuml_server: crate::plantuml::server_from_value(Some(&plantuml_server)),
-        }
-    }
-
-    fn owned_shell_context(&self) -> OwnedShellContext {
-        let (branch_frozen, pending_branch) = {
-            let ctx = self
-                .context
-                .read()
-                .expect("context state lock should not poison");
-            (
-                ctx.branch_frozen,
-                ctx.pending_branch.as_ref().map(BranchKey::to_string),
-            )
-        };
-        let cache = self
-            .snapshots
-            .read()
-            .expect("snapshot cache lock should not poison");
-        let head = cache.head();
-        OwnedShellContext {
-            base: head.base.clone(),
-            branch: head.branch.to_string(),
-            head_sha: head.head_sha.as_str().to_owned(),
-            short_head: head.head_sha.short().to_owned(),
-            snapshot_id: head.id.get(),
-            branch_frozen,
-            pending_branch,
-        }
-    }
-
-    fn active_branch(&self) -> BranchKey {
-        self.snapshots
-            .read()
-            .expect("snapshot cache lock should not poison")
-            .head()
-            .branch
-            .clone()
-    }
-
-    fn diagram_for_branch(&self, id: SnapshotId, branch: &BranchKey, key: &str) -> Option<Diagram> {
-        self.snapshots
-            .read()
-            .expect("snapshot cache lock should not poison")
-            .get_for_branch(id, branch)?
-            .diagrams
-            .get(key)
-            .cloned()
-    }
-}
-
-struct OwnedShellContext {
-    base: String,
-    branch: String,
-    head_sha: String,
-    short_head: String,
-    snapshot_id: u64,
-    branch_frozen: bool,
-    pending_branch: Option<String>,
-}
-
-impl OwnedShellContext {
-    fn as_ref<'a>(&'a self, session_token: &'a str) -> ShellContext<'a> {
-        ShellContext {
-            session_token,
-            base: &self.base,
-            branch: &self.branch,
-            head_sha: &self.head_sha,
-            short_head: &self.short_head,
-            snapshot_id: self.snapshot_id,
-            branch_frozen: self.branch_frozen,
-            pending_branch: self.pending_branch.as_deref(),
-        }
-    }
-}
 
 #[derive(Clone, Debug, Serialize)]
 struct FileEntryWire {
@@ -206,22 +66,6 @@ struct FilesResponse {
     code_and_tests: Vec<FileEntryWire>,
 }
 
-#[derive(Clone, Debug, Serialize)]
-struct FileViewResponse {
-    path: String,
-    kind: &'static str,
-    status: Option<&'static str>,
-    old_path: Option<String>,
-    snapshot_id: u64,
-    line_count: Option<usize>,
-    byte_size: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    sections: Option<Vec<EvaluatedSection>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    section_counts: Option<SectionCounts>,
-    html: String,
-}
-
 #[derive(Debug, Deserialize)]
 struct MarkReviewedRequest {
     path: String,
@@ -245,12 +89,6 @@ struct MarkReviewedResponse {
     snapshot_id: u64,
     sections: Vec<EvaluatedSection>,
     section_counts: SectionCounts,
-}
-
-#[derive(Clone, Debug, Serialize)]
-struct ErrorResponse {
-    error: &'static str,
-    message: String,
 }
 
 pub(crate) fn router(state: Arc<ReviewAppState>) -> Router {
@@ -323,58 +161,6 @@ pub(crate) fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     diff == 0
 }
 
-fn query_param<'a>(uri: &'a Uri, name: &str) -> Option<&'a str> {
-    uri.query().and_then(|query| {
-        query.split('&').find_map(|param| {
-            let mut parts = param.splitn(2, '=');
-            match (parts.next(), parts.next()) {
-                (Some(key), Some(value)) if key == name => Some(value),
-                _ => None,
-            }
-        })
-    })
-}
-
-fn normalize_view_path(uri: &Uri) -> Option<String> {
-    let raw = uri.path().strip_prefix("/review/view/")?;
-    if !has_valid_percent_encoding(raw) {
-        return None;
-    }
-    let decoded = percent_decode_str(raw).decode_utf8().ok()?.into_owned();
-    containment::validate_relative_path(&decoded)?;
-    Some(decoded)
-}
-
-fn error_response(status: StatusCode, error: &'static str, message: String) -> Response {
-    (status, Json(ErrorResponse { error, message })).into_response()
-}
-
-fn conflict_response(error: &'static str, message: String) -> Response {
-    error_response(StatusCode::CONFLICT, error, message)
-}
-
-fn snapshot_conflict_response(
-    state: &ReviewAppState,
-    wants_json: bool,
-    message: String,
-) -> Response {
-    if wants_json {
-        conflict_response("snapshot_mismatch", message)
-    } else {
-        let shell = state.owned_shell_context();
-        page::conflict_html(&shell.as_ref(&state.session_token), &message)
-    }
-}
-
-fn status_fields(status: &FileStatus) -> (&'static str, Option<String>) {
-    match status {
-        FileStatus::Added => ("added", None),
-        FileStatus::Modified => ("modified", None),
-        FileStatus::Deleted => ("deleted", None),
-        FileStatus::Renamed { old_path } => ("renamed", Some(old_path.clone())),
-    }
-}
-
 fn docs_first_group(path: &str) -> Option<u8> {
     if path.starts_with("docs/requirements/") {
         Some(0)
@@ -391,17 +177,11 @@ fn docs_first_group(path: &str) -> Option<u8> {
     }
 }
 
-fn build_files_response(state: &ReviewAppState) -> FilesResponse {
-    let (branch_frozen, pending_branch) = {
-        let ctx = state
-            .context
-            .read()
-            .expect("context state lock should not poison");
-        (
-            ctx.branch_frozen,
-            ctx.pending_branch.as_ref().map(BranchKey::to_string),
-        )
-    };
+fn build_files_response(
+    state: &ReviewAppState,
+    raw_snapshot_id: Option<&str>,
+) -> Result<FilesResponse, String> {
+    let (branch_frozen, pending_branch) = state.branch_context();
     let (reviewed_sections, orphaned_counts) = {
         let record = state.record.read().expect("record lock should not poison");
         let mut orphaned = std::collections::HashMap::<String, usize>::new();
@@ -419,12 +199,33 @@ fn build_files_response(state: &ReviewAppState) -> FilesResponse {
         .read()
         .expect("snapshot cache lock should not poison");
     let head = cache.head();
+    let snapshot = match raw_snapshot_id {
+        Some(raw) => {
+            let Ok(parsed) = raw.parse::<u64>() else {
+                return Err(format!(
+                    "Requested snapshot_id '{raw}' does not match active snapshot {}.",
+                    head.id.get()
+                ));
+            };
+            let requested_id = SnapshotId::new(parsed);
+            cache
+                .get_for_branch(requested_id, &head.branch)
+                .ok_or_else(|| {
+                    format!(
+                        "Requested snapshot_id '{}' is unavailable for branch '{}'.",
+                        requested_id.get(),
+                        head.branch
+                    )
+                })?
+        }
+        None => head,
+    };
 
     let mut docs_entries = Vec::new();
     let mut code_entries = Vec::new();
-    for file in &head.changed_files {
+    for file in &snapshot.changed_files {
         let (status, old_path) = status_fields(&file.status);
-        let section_counts = match head.changed_contents.get(&file.path) {
+        let section_counts = match snapshot.changed_contents.get(&file.path) {
             Some(CachedFileEntry::Text {
                 sections: Some(sections),
                 ..
@@ -453,21 +254,27 @@ fn build_files_response(state: &ReviewAppState) -> FilesResponse {
         group_a.cmp(group_b).then_with(|| a.path.cmp(&b.path))
     });
     code_entries.sort_by(|a, b| a.path.cmp(&b.path));
-    FilesResponse {
-        base: head.base.clone(),
-        branch: head.branch.to_string(),
-        head_sha: head.head_sha.as_str().to_owned(),
-        short_head: head.head_sha.short().to_owned(),
-        snapshot_id: head.id.get(),
+    Ok(FilesResponse {
+        base: snapshot.base.clone(),
+        branch: snapshot.branch.to_string(),
+        head_sha: snapshot.head_sha.as_str().to_owned(),
+        short_head: snapshot.head_sha.short().to_owned(),
+        snapshot_id: snapshot.id.get(),
         branch_frozen,
         pending_branch,
         specs_and_docs: docs_entries.into_iter().map(|(_, entry)| entry).collect(),
         code_and_tests: code_entries,
-    }
+    })
 }
 
-async fn list_files(State(state): State<Arc<ReviewAppState>>) -> impl IntoResponse {
-    Json(build_files_response(&state))
+async fn list_files(
+    State(state): State<Arc<ReviewAppState>>,
+    OriginalUri(uri): OriginalUri,
+) -> Response {
+    match build_files_response(&state, query_param(&uri, "snapshot_id")) {
+        Ok(response) => Json(response).into_response(),
+        Err(message) => conflict_response("snapshot_mismatch", message),
+    }
 }
 
 async fn workbench_shell(State(state): State<Arc<ReviewAppState>>) -> Response {
@@ -479,336 +286,25 @@ async fn workbench_shell(State(state): State<Arc<ReviewAppState>>) -> Response {
     .into_response()
 }
 
-struct ViewSnapshotMeta {
-    id: SnapshotId,
-    is_head: bool,
-    branch: BranchKey,
-    worktree: WorktreeRoot,
-    tracked_paths: std::collections::HashSet<String>,
-    visible_untracked_paths: std::collections::HashSet<String>,
-    deleted_paths: std::collections::HashSet<String>,
-    deleted: bool,
-    file_status: Option<FileStatus>,
-    cached_entry: Option<CachedFileEntry>,
-}
-
-enum SnapshotLookup {
-    Found(Box<ViewSnapshotMeta>),
-    Missing(String),
-}
-
-fn lookup_snapshot_for_view(
-    state: &ReviewAppState,
-    raw_snapshot_id: Option<&str>,
-    relative_path: &str,
-) -> SnapshotLookup {
-    let cache = state
-        .snapshots
-        .read()
-        .expect("snapshot cache lock should not poison");
-    let head = cache.head();
-    let head_id = head.id;
-    let active_branch = head.branch.clone();
-    let requested_id = match raw_snapshot_id {
-        Some(raw) => match raw.parse::<u64>() {
-            Ok(value) => SnapshotId::new(value),
-            Err(_) => {
-                return SnapshotLookup::Missing(format!(
-                    "Requested snapshot_id '{raw}' does not match active snapshot {}.",
-                    head_id.get()
-                ))
-            }
-        },
-        None => head_id,
-    };
-    let Some(snapshot) = cache.get_for_branch(requested_id, &active_branch) else {
-        return SnapshotLookup::Missing(format!(
-            "Requested snapshot_id '{}' is unavailable for branch '{}'.",
-            requested_id.get(),
-            active_branch
-        ));
-    };
-    let is_head = requested_id == head_id;
-    let deleted = snapshot.deleted_paths.contains(relative_path);
-    let file_status = snapshot.changed_lookup.get(relative_path).cloned();
-    let cached_entry = snapshot.file_entry(relative_path).cloned();
-    SnapshotLookup::Found(Box::new(ViewSnapshotMeta {
-        id: requested_id,
-        is_head,
-        branch: active_branch,
-        worktree: snapshot.worktree.clone(),
-        tracked_paths: snapshot.tracked_paths.clone(),
-        visible_untracked_paths: snapshot.visible_untracked_paths.clone(),
-        deleted_paths: snapshot.deleted_paths.clone(),
-        deleted,
-        file_status,
-        cached_entry,
-    }))
-}
-
-async fn resolve_entry_for_view(
-    state: &ReviewAppState,
-    meta: &ViewSnapshotMeta,
-    relative_path: &str,
-) -> Result<CachedFileEntry, Response> {
-    if let Some(entry) = &meta.cached_entry {
-        return Ok(entry.clone());
-    }
-    if !containment::is_path_allowed(
-        relative_path,
-        &meta.tracked_paths,
-        &meta.visible_untracked_paths,
-    ) {
-        return Err(StatusCode::NOT_FOUND.into_response());
-    }
-    if !meta.is_head {
-        return Err(conflict_response(
-            "snapshot_mismatch",
-            format!(
-                "Unchanged file '{relative_path}' is not cached in snapshot {}.",
-                meta.id.get()
-            ),
-        ));
-    }
-    let worktree = meta.worktree.clone();
-    let path_owned = relative_path.to_owned();
-    let tracked = meta.tracked_paths.clone();
-    let untracked = meta.visible_untracked_paths.clone();
-    let loaded = tokio::task::spawn_blocking(move || {
-        load_cached_file_entry(&worktree, &path_owned, &tracked, &untracked)
-    })
-    .await
-    .ok()
-    .flatten();
-    let Some(entry) = loaded else {
-        return Err(StatusCode::NOT_FOUND.into_response());
-    };
-    let mut cache = state
-        .snapshots
-        .write()
-        .expect("snapshot cache lock should not poison");
-    if cache.head_id() == meta.id && cache.head().branch == meta.branch {
-        cache.cache_viewed_file_on_head(relative_path.to_owned(), entry.clone());
-    }
-    Ok(entry)
-}
-
-fn render_cached_entry(
-    state: &ReviewAppState,
-    meta: &ViewSnapshotMeta,
-    relative_path: &str,
-    entry: CachedFileEntry,
-) -> (
-    RenderedFileView,
-    Option<Vec<EvaluatedSection>>,
-    Option<SectionCounts>,
-) {
-    match entry {
-        CachedFileEntry::Deleted => (page::deleted_notice_view(), None, None),
-        CachedFileEntry::Oversized {
-            byte_size,
-            max_allowed,
-            revision,
-        } => (
-            page::oversized_notice_view(byte_size, max_allowed, revision),
-            None,
-            None,
-        ),
-        CachedFileEntry::Binary { revision } => (page::binary_notice_view(revision), None, None),
-        CachedFileEntry::Text {
-            content,
-            byte_size,
-            revision,
-            sections,
-        } => {
-            let (evaluated, section_counts) = match sections {
-                Some(ref list) => {
-                    let record = state.record.read().expect("record lock should not poison");
-                    let evaluated =
-                        evaluate_section_statuses(list, record.sections.get(relative_path));
-                    let counts = compute_section_counts(&evaluated);
-                    (Some(evaluated), Some(counts))
-                }
-                None => (None, None),
-            };
-            let (rendered, diagrams) = page::render_text_view(
-                &state.session_token,
-                meta.id.get(),
-                relative_path,
-                &content,
-                byte_size,
-                revision,
-                evaluated.as_deref().unwrap_or(&[]),
-                |candidate| {
-                    containment::is_path_allowed(
-                        candidate,
-                        &meta.tracked_paths,
-                        &meta.visible_untracked_paths,
-                    ) || meta.deleted_paths.contains(candidate)
-                },
-            );
-            if !diagrams.is_empty() {
-                let mut cache = state
-                    .snapshots
-                    .write()
-                    .expect("snapshot cache lock should not poison");
-                for (key, diagram) in diagrams {
-                    cache.store_diagram_for_branch(meta.id, &meta.branch, key, diagram);
-                }
-            }
-            (rendered, evaluated, section_counts)
-        }
-    }
-}
-
-async fn file_view(
-    State(state): State<Arc<ReviewAppState>>,
-    OriginalUri(uri): OriginalUri,
-) -> Response {
-    let wants_json = query_param(&uri, "format") == Some("json");
-    let raw_snapshot_id = query_param(&uri, "snapshot_id");
-    let relative_path = normalize_view_path(&uri);
-
-    let meta = match lookup_snapshot_for_view(
-        &state,
-        raw_snapshot_id,
-        relative_path.as_deref().unwrap_or(""),
-    ) {
-        SnapshotLookup::Found(meta) => meta,
-        SnapshotLookup::Missing(message) => {
-            return snapshot_conflict_response(&state, wants_json, message);
-        }
-    };
-
-    let Some(relative_path) = relative_path else {
-        return view_not_found(&state, wants_json);
-    };
-
-    let (rendered, sections, section_counts) = if meta.deleted {
-        (page::deleted_notice_view(), None, None)
-    } else {
-        let entry = match resolve_entry_for_view(&state, &meta, &relative_path).await {
-            Ok(entry) => entry,
-            Err(err_res) if err_res.status() == StatusCode::NOT_FOUND => {
-                return view_not_found(&state, wants_json);
-            }
-            Err(err_res) => {
-                let message = format!(
-                    "Unchanged file '{relative_path}' is not cached in snapshot {}.",
-                    meta.id.get()
-                );
-                let _ = err_res;
-                return snapshot_conflict_response(&state, wants_json, message);
-            }
-        };
-        render_cached_entry(&state, &meta, &relative_path, entry)
-    };
-
-    let (status, old_path) = meta
-        .file_status
-        .as_ref()
-        .map(status_fields)
-        .map(|(s, o)| (Some(s), o))
-        .unwrap_or((None, None));
-
-    if wants_json {
-        return Json(FileViewResponse {
-            path: relative_path,
-            kind: rendered.kind,
-            status,
-            old_path,
-            snapshot_id: meta.id.get(),
-            line_count: rendered.line_count,
-            byte_size: rendered.byte_size,
-            sections,
-            section_counts,
-            html: rendered.html,
-        })
-        .into_response();
-    }
-
-    let shell = state.owned_shell_context();
-    let payload = PreloadedView {
-        path: &relative_path,
-        status,
-        old_path: old_path.as_deref(),
-        rendered: &rendered,
-    };
-    Html(page::render_workbench_shell(
-        &shell.as_ref(&state.session_token),
-        Some(payload),
-    ))
-    .into_response()
-}
-
-fn view_not_found(state: &ReviewAppState, wants_json: bool) -> Response {
-    if wants_json {
-        return error_response(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Requested file is not available in this review session.".to_owned(),
-        );
-    }
-    let shell = state.owned_shell_context();
-    page::not_found_html(&shell.as_ref(&state.session_token))
-}
-
 async fn not_found_response(State(state): State<Arc<ReviewAppState>>) -> Response {
     let shell = state.owned_shell_context();
     page::not_found_html(&shell.as_ref(&state.session_token))
 }
 
-async fn diagram(
-    State(state): State<Arc<ReviewAppState>>,
-    AxumPath((snapshot_id, key)): AxumPath<(String, String)>,
-) -> Response {
-    let Ok(parsed_id) = snapshot_id.parse::<u64>() else {
-        return conflict_response(
-            "snapshot_mismatch",
-            format!("Requested snapshot_id '{snapshot_id}' is invalid."),
-        );
-    };
-    let snap_id = SnapshotId::new(parsed_id);
-    let active_branch = state.active_branch();
-    let exists = state
-        .snapshots
-        .read()
-        .expect("snapshot cache lock should not poison")
-        .get_for_branch(snap_id, &active_branch)
-        .is_some();
-    if !exists {
-        return conflict_response(
-            "snapshot_mismatch",
-            format!("Requested snapshot_id '{snapshot_id}' is unavailable for branch '{active_branch}'."),
-        );
-    }
-    let Some(diagram) = state.diagram_for_branch(snap_id, &active_branch, &key) else {
-        return (StatusCode::NOT_FOUND, "Diagram not found").into_response();
-    };
-    match request_diagram(&state.client, &state.plantuml_server, &diagram).await {
-        Ok(svg) => (
-            [(
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("image/svg+xml"),
-            )],
-            svg,
-        )
-            .into_response(),
-        Err(error) => {
-            eprintln!("PlantUML rendering failed: {error}");
-            (
-                StatusCode::BAD_GATEWAY,
-                "PlantUML rendering failed. See the source shown in the document.",
-            )
-                .into_response()
-        }
-    }
-}
-
 async fn mark_reviewed(
     State(state): State<Arc<ReviewAppState>>,
-    Json(payload): Json<MarkReviewedRequest>,
+    payload: Result<Json<MarkReviewedRequest>, JsonRejection>,
 ) -> Response {
+    let Json(payload) = match payload {
+        Ok(json) => json,
+        Err(rejection) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_scope",
+                rejection.body_text(),
+            );
+        }
+    };
     let _guard = state.record_lock.lock().await;
     if state
         .context
@@ -840,7 +336,16 @@ async fn mark_reviewed(
     } else {
         match resolve_entry_for_view(&state, &meta, &payload.path).await {
             Ok(entry) => entry,
-            Err(response) => return response,
+            Err(ResolveEntryError::NotFound) => {
+                return error_response(
+                    StatusCode::NOT_FOUND,
+                    "not_found",
+                    "Requested file is not available in this review session.".to_owned(),
+                );
+            }
+            Err(ResolveEntryError::SnapshotMismatch(message)) => {
+                return conflict_response("snapshot_mismatch", message);
+            }
         }
     };
     if !matches!(
@@ -1034,7 +539,12 @@ async fn context_reload(State(state): State<Arc<ReviewAppState>>) -> Response {
         ctx.pending_branch = None;
     }
     let _ = state.events_tx.send(ReviewEvent::StateSynced);
-    Json(build_files_response(&state)).into_response()
+    match build_files_response(&state, None) {
+        Ok(response) => Json(response).into_response(),
+        Err(message) => {
+            error_response(StatusCode::INTERNAL_SERVER_ERROR, "snapshot_error", message)
+        }
+    }
 }
 
 async fn review_script() -> impl IntoResponse {
@@ -1096,23 +606,25 @@ mod tests {
         routing::get,
         Router,
     };
+    use futures_util::StreamExt;
     use tokio::sync::watch as tokio_watch;
     use tower::ServiceExt;
 
-    use super::{router, ReviewAppState};
+    use super::router;
     use crate::{
         review::{
             containment::MAX_REVIEW_FILE_BYTES,
             git::GitError,
             page::diagram_key,
             snapshot::build_review_snapshot,
+            state::ReviewAppState,
             store::StoreError,
             types::{
                 BranchKey, ChangedFile, CommitSha, FileStatus, ReviewRecord, SnapshotId,
                 WorktreeRoot,
             },
-            watch::{run_watcher, ReviewEvent},
-            GitPort, ReviewStorePort, WatchConfig, WorktreeSnapshot,
+            watch::ReviewEvent,
+            GitPort, ReviewStorePort, WorktreeSnapshot,
         },
         viewer::{content_security_policy, renderer_client},
     };
@@ -1120,31 +632,7 @@ mod tests {
     const TEST_TOKEN: &str = "deadbeef01234567deadbeef01234567";
 
     struct FakeGit {
-        state: Mutex<Result<WorktreeSnapshot, String>>,
-        current_branch: Mutex<BranchKey>,
-    }
-
-    impl FakeGit {
-        fn new(snapshot: WorktreeSnapshot) -> Self {
-            let branch = snapshot.branch.clone();
-            Self {
-                state: Mutex::new(Ok(snapshot)),
-                current_branch: Mutex::new(branch),
-            }
-        }
-
-        fn set_snapshot(&self, snapshot: WorktreeSnapshot) {
-            *self.current_branch.lock().unwrap() = snapshot.branch.clone();
-            *self.state.lock().unwrap() = Ok(snapshot);
-        }
-
-        fn set_branch_only(&self, branch: BranchKey) {
-            *self.current_branch.lock().unwrap() = branch;
-        }
-
-        fn set_inspect_error(&self, message: &str) {
-            *self.state.lock().unwrap() = Err(message.to_owned());
-        }
+        snapshot: WorktreeSnapshot,
     }
 
     impl GitPort for FakeGit {
@@ -1154,15 +642,15 @@ mod tests {
             _target: Option<&'a Path>,
             _explicit_base: Option<&'a str>,
         ) -> Pin<Box<dyn Future<Output = Result<WorktreeSnapshot, GitError>> + Send + 'a>> {
-            let result = self.state.lock().unwrap().clone();
-            Box::pin(async move { result.map_err(GitError::UnresolvableBase) })
+            let snapshot = self.snapshot.clone();
+            Box::pin(async move { Ok(snapshot) })
         }
 
         fn current_branch<'a>(
             &'a self,
             _worktree: &'a Path,
         ) -> Pin<Box<dyn Future<Output = Result<BranchKey, GitError>> + Send + 'a>> {
-            let branch = self.current_branch.lock().unwrap().clone();
+            let branch = self.snapshot.branch.clone();
             Box::pin(async move { Ok(branch) })
         }
     }
@@ -1276,17 +764,18 @@ mod tests {
         plantuml_server: String,
     ) -> (
         Arc<ReviewAppState>,
-        Arc<FakeGit>,
         Arc<MemoryStore>,
         tokio_watch::Sender<bool>,
     ) {
-        let git = Arc::new(FakeGit::new(snapshot.clone()));
+        let git = Arc::new(FakeGit {
+            snapshot: snapshot.clone(),
+        });
         let store = Arc::new(MemoryStore::new());
         let record = ReviewRecord::new(&snapshot.worktree, snapshot.branch.clone());
         let initial = build_review_snapshot(SnapshotId::new(1), snapshot);
         let (shutdown_tx, shutdown_rx) = tokio_watch::channel(false);
         let state = Arc::new(ReviewAppState::new(
-            git.clone(),
+            git,
             store.clone(),
             None,
             initial,
@@ -1296,11 +785,11 @@ mod tests {
             plantuml_server,
             shutdown_rx,
         ));
-        (state, git, store, shutdown_tx)
+        (state, store, shutdown_tx)
     }
 
     fn build_router(snapshot: WorktreeSnapshot, plantuml_server: String) -> Router {
-        let (state, _, _, _tx) = build_state(snapshot, plantuml_server);
+        let (state, _, _tx) = build_state(snapshot, plantuml_server);
         router(state)
     }
 
@@ -1319,6 +808,16 @@ mod tests {
             .header("X-Lens-Token", TEST_TOKEN)
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(body.to_string()))
+            .unwrap()
+    }
+
+    fn authed_post_raw(uri: &str, body: &str) -> Request<Body> {
+        Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header("X-Lens-Token", TEST_TOKEN)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_owned()))
             .unwrap()
     }
 
@@ -1355,7 +854,7 @@ mod tests {
         );
     }
 
-    async fn mock_plantuml_server(server: Router) -> String {
+    async fn mock_server(server: Router) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
@@ -1486,6 +985,105 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn review_files_with_snapshot_id_then_returns_requested_snapshot_and_rejects_unknown() {
+        let f = Fixture::new("files-by-snapshot");
+        f.write("docs/spec.md", b"# One\nVersion 1\n");
+        let snap1_ws = f.snapshot(
+            vec!["docs/spec.md"],
+            vec![],
+            vec![ChangedFile {
+                path: "docs/spec.md".to_owned(),
+                status: FileStatus::Modified,
+            }],
+            "origin/main",
+            "refs/heads/main",
+        );
+        let (state, _, _tx) = build_state(snap1_ws.clone(), "http://127.0.0.1:1".to_owned());
+        let mut snap2_ws = snap1_ws;
+        snap2_ws.head_sha = CommitSha::new("b".repeat(40)).unwrap();
+        snap2_ws.changed_files.push(ChangedFile {
+            path: "docs/extra.md".to_owned(),
+            status: FileStatus::Added,
+        });
+        f.write("docs/extra.md", b"# Extra\n");
+        snap2_ws.tracked_paths.insert("docs/extra.md".to_owned());
+        state
+            .snapshots
+            .write()
+            .unwrap()
+            .insert(build_review_snapshot(SnapshotId::new(2), snap2_ws));
+
+        let app = router(state);
+        let snap1_res = app
+            .clone()
+            .oneshot(authed_get("/review/files?snapshot_id=1"))
+            .await
+            .unwrap();
+        assert_eq!(snap1_res.status(), StatusCode::OK);
+        let snap1_json: serde_json::Value =
+            serde_json::from_str(&body_string(snap1_res).await).unwrap();
+        assert_eq!(snap1_json["snapshot_id"], 1);
+        assert_eq!(snap1_json["head_sha"], "a".repeat(40));
+        assert_eq!(snap1_json["short_head"], "aaaaaaa");
+        assert_eq!(snap1_json["specs_and_docs"].as_array().unwrap().len(), 1);
+
+        let missing_res = app
+            .clone()
+            .oneshot(authed_get("/review/files?snapshot_id=99"))
+            .await
+            .unwrap();
+        assert_eq!(missing_res.status(), StatusCode::CONFLICT);
+        let missing_json: serde_json::Value =
+            serde_json::from_str(&body_string(missing_res).await).unwrap();
+        assert_eq!(missing_json["error"], "snapshot_mismatch");
+
+        let invalid_res = app
+            .oneshot(authed_get("/review/files?snapshot_id=abc"))
+            .await
+            .unwrap();
+        assert_eq!(invalid_res.status(), StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn preloaded_view_for_older_snapshot_then_stamps_displayed_snapshot_shell_metadata() {
+        let f = Fixture::new("preloaded-old-snapshot");
+        f.write("docs/spec.md", b"# Spec\nVersion 1\n");
+        let snap1_ws = f.snapshot(
+            vec!["docs/spec.md"],
+            vec![],
+            vec![ChangedFile {
+                path: "docs/spec.md".to_owned(),
+                status: FileStatus::Modified,
+            }],
+            "origin/main",
+            "refs/heads/main",
+        );
+        let (state, _, _tx) = build_state(snap1_ws.clone(), "http://127.0.0.1:1".to_owned());
+        let mut snap2_ws = snap1_ws;
+        snap2_ws.base = "origin/release".to_owned();
+        snap2_ws.head_sha = CommitSha::new("b".repeat(40)).unwrap();
+        f.write("docs/spec.md", b"# Spec\nVersion 2\n");
+        state
+            .snapshots
+            .write()
+            .unwrap()
+            .insert(build_review_snapshot(SnapshotId::new(2), snap2_ws));
+
+        let app = router(state);
+        let res = app
+            .oneshot(authed_get("/review/view/docs/spec.md?snapshot_id=1"))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let html = body_string(res).await;
+        assert!(html.contains(r#"data-snapshot-id="1""#));
+        assert!(html.contains(&format!(r#"data-head-sha="{}""#, "a".repeat(40))));
+        assert!(html.contains(r#"data-base="origin/main""#));
+        assert!(html.contains(r#"id="review-head">aaaaaaa</code>"#));
+        assert!(html.contains("Version 1"));
+    }
+
+    #[tokio::test]
     async fn markdown_view_then_rewrites_tracked_dotfile_links_and_injects_tokens() {
         let f = Fixture::new("dotfile-links");
         f.write(
@@ -1549,6 +1147,7 @@ mod tests {
         assert_eq!(json["kind"], "markdown");
         assert_eq!(json["path"], "docs/spec.md");
         assert_eq!(json["snapshot_id"], 1);
+        assert_eq!(json["head_sha"], "a".repeat(40));
         assert_eq!(json["sections"][0]["title"], "Spec");
         assert_eq!(json["sections"][0]["status"], "unreviewed");
         assert!(json["html"]
@@ -1710,6 +1309,7 @@ mod tests {
             "/review/view/pipe",
             "/review/view/dir",
             "/review/view/../../etc/passwd",
+            "/review/view/../../etc/passwd?snapshot_id=999",
         ] {
             let res = app.clone().oneshot(authed_get(blocked)).await.unwrap();
             assert_eq!(res.status(), StatusCode::NOT_FOUND, "blocked {blocked}");
@@ -1725,7 +1325,7 @@ mod tests {
             "docs/d.md",
             b"```plantuml\n@startuml\nA -> B\n@enduml\n```\n",
         );
-        let ok_server = mock_plantuml_server(Router::new().route(
+        let ok_server = mock_server(Router::new().route(
             "/svg/*encoded",
             get(|| async { ([(header::CONTENT_TYPE, "image/svg+xml")], "<svg>ok</svg>") }),
         ))
@@ -1804,7 +1404,7 @@ mod tests {
             serde_json::from_str(&body_string(wrong_view_json).await).unwrap();
         assert_eq!(wrong_json["error"], "snapshot_mismatch");
 
-        let fail_server = mock_plantuml_server(Router::new().route(
+        let fail_server = mock_server(Router::new().route(
             "/svg/*encoded",
             get(|| async { (StatusCode::SERVICE_UNAVAILABLE, "down") }),
         ))
@@ -1923,7 +1523,7 @@ mod tests {
                 status: FileStatus::Modified,
             },
         ];
-        let (state, _, store, _tx) = build_state(
+        let (state, store, _tx) = build_state(
             f.snapshot(
                 vec!["docs/spec.md", "docs/big.md", "docs/bin.md", "src/lib.rs"],
                 vec![],
@@ -2017,6 +1617,7 @@ mod tests {
             serde_json::json!({ "path": "docs/big.md", "scope": { "kind": "file" }, "snapshot_id": 1 }),
             serde_json::json!({ "path": "docs/bin.md", "scope": { "kind": "file" }, "snapshot_id": 1 }),
             serde_json::json!({ "path": "docs/spec.md", "scope": { "kind": "section", "heading_path": ["Missing"], "occurrence": 0 }, "snapshot_id": 1 }),
+            serde_json::json!({ "path": "docs/spec.md", "scope": { "kind": "lines" }, "snapshot_id": 1 }),
         ] {
             let res = app
                 .clone()
@@ -2025,6 +1626,16 @@ mod tests {
                 .unwrap();
             assert_eq!(res.status(), StatusCode::BAD_REQUEST);
         }
+
+        let malformed = app
+            .clone()
+            .oneshot(authed_post_raw("/review/sections/reviewed", "{not-json"))
+            .await
+            .unwrap();
+        assert_eq!(malformed.status(), StatusCode::BAD_REQUEST);
+        let malformed_json: serde_json::Value =
+            serde_json::from_str(&body_string(malformed).await).unwrap();
+        assert_eq!(malformed_json["error"], "invalid_scope");
 
         let traversal = app
             .clone()
@@ -2035,6 +1646,22 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(traversal.status(), StatusCode::NOT_FOUND);
+        let traversal_json: serde_json::Value =
+            serde_json::from_str(&body_string(traversal).await).unwrap();
+        assert_eq!(traversal_json["error"], "not_found");
+
+        let missing_entry = app
+            .clone()
+            .oneshot(authed_post(
+                "/review/sections/reviewed",
+                serde_json::json!({ "path": "docs/missing.md", "scope": { "kind": "file" }, "snapshot_id": 1 }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(missing_entry.status(), StatusCode::NOT_FOUND);
+        let missing_json: serde_json::Value =
+            serde_json::from_str(&body_string(missing_entry).await).unwrap();
+        assert_eq!(missing_json["error"], "not_found");
 
         let wrong_snap = app
             .clone()
@@ -2077,7 +1704,7 @@ mod tests {
             "origin/main",
             "refs/heads/main",
         );
-        let (state, _, _, _tx) = build_state(snap1_ws.clone(), "http://127.0.0.1:1".to_owned());
+        let (state, _, _tx) = build_state(snap1_ws.clone(), "http://127.0.0.1:1".to_owned());
         let app = router(state.clone());
 
         let cached_on_1 = app
@@ -2144,154 +1771,58 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn watcher_coalescing_five_rapid_saves_then_emits_single_worktree_updated_event() {
-        let f = Fixture::new("watcher-coalesce");
-        f.write("docs/spec.md", b"# One\nSave 0\n# Two\nStatic\n");
-        let ws = f.snapshot(
-            vec!["docs/spec.md"],
-            vec![],
-            vec![ChangedFile {
-                path: "docs/spec.md".to_owned(),
-                status: FileStatus::Modified,
-            }],
-            "origin/main",
-            "refs/heads/main",
+    async fn events_stream_then_emits_formatted_sse_frames_for_worktree_branch_and_sync() {
+        let f = Fixture::new("sse-frames");
+        let (state, _, _shutdown_tx) = build_state(
+            f.snapshot(vec![], vec![], vec![], "origin/main", "refs/heads/feat-a"),
+            "http://127.0.0.1:1".to_owned(),
         );
-        let (state, _, _, shutdown_tx) = build_state(ws, "http://127.0.0.1:1".to_owned());
-        let mut rx = state.events_tx.subscribe();
-        let watcher = tokio::spawn(run_watcher(
-            state.clone(),
-            WatchConfig {
-                poll_interval: Duration::from_millis(25),
-                coalesce_window: Duration::from_millis(140),
-                max_coalesce_delay: Duration::from_millis(500),
-            },
-            shutdown_tx.subscribe(),
-        ));
+        let origin = mock_server(router(state.clone())).await;
 
-        for save in 1..=5 {
-            f.write(
-                "docs/spec.md",
-                format!("# One\nSave {save} {}\n# Two\nStatic\n", "x".repeat(save)).as_bytes(),
-            );
-            tokio::time::sleep(Duration::from_millis(15)).await;
+        let client = reqwest::Client::new();
+        let response = client
+            .get(format!("{origin}/review/events?token={TEST_TOKEN}"))
+            .send()
+            .await
+            .expect("sse request should connect");
+        assert_eq!(response.status(), StatusCode::OK);
+        let mut stream = response.bytes_stream();
+
+        let _ = state.events_tx.send(ReviewEvent::WorktreeUpdated {
+            snapshot_id: 2,
+            head_sha: "b".repeat(40),
+            short_head: "bbbbbbb".to_owned(),
+            head_changed: true,
+            changed_file_count: 3,
+            updated_section_count: 2,
+        });
+        let _ = state.events_tx.send(ReviewEvent::BranchChanged {
+            old_branch: "refs/heads/feat-a".to_owned(),
+            new_branch: "refs/heads/feat-b".to_owned(),
+        });
+        let _ = state.events_tx.send(ReviewEvent::StateSynced);
+
+        let mut collected = String::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while !collected.contains("event:state_synced\n") {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let chunk = tokio::time::timeout(remaining, stream.next())
+                .await
+                .expect("sse frames should arrive before timeout")
+                .expect("sse stream should remain open")
+                .expect("sse chunk should decode");
+            collected.push_str(&String::from_utf8_lossy(&chunk));
         }
 
-        let event = tokio::time::timeout(Duration::from_secs(2), rx.recv())
-            .await
-            .expect("coalesced event should arrive")
-            .expect("broadcast channel should stay open");
-        assert!(matches!(
-            event,
-            ReviewEvent::WorktreeUpdated {
-                snapshot_id: 2,
-                changed_file_count: 1,
-                updated_section_count: 1,
-                head_changed: false,
-                ..
-            }
+        assert!(collected.contains("event:worktree_updated\n"));
+        assert!(collected.contains(&format!(
+            r#"data:{{"snapshot_id":2,"head_sha":"{}","short_head":"bbbbbbb","head_changed":true,"changed_file_count":3,"updated_section_count":2}}"#,
+            "b".repeat(40)
+        )));
+        assert!(collected.contains("event:branch_changed\n"));
+        assert!(collected.contains(
+            r#"data:{"old_branch":"refs/heads/feat-a","new_branch":"refs/heads/feat-b"}"#
         ));
-        assert!(
-            tokio::time::timeout(Duration::from_millis(220), rx.recv())
-                .await
-                .is_err(),
-            "burst should produce only one coalesced event"
-        );
-        shutdown_tx.send_replace(true);
-        let _ = watcher.await;
-    }
-
-    #[tokio::test]
-    async fn branch_switch_then_freezes_and_context_reload_preserves_state_on_base_incompatible() {
-        let f = Fixture::new("branch-switch");
-        f.write("docs/a.md", b"# Alpha\nBody\n");
-        f.write("docs/b.md", b"# Beta\nBody\n");
-        let feat_a = f.snapshot(
-            vec!["docs/a.md"],
-            vec![],
-            vec![ChangedFile {
-                path: "docs/a.md".to_owned(),
-                status: FileStatus::Modified,
-            }],
-            "origin/main",
-            "refs/heads/feat-a",
-        );
-        let (state, git, _, shutdown_tx) = build_state(feat_a, "http://127.0.0.1:1".to_owned());
-        let app = router(state.clone());
-        let mut rx = state.events_tx.subscribe();
-        let watcher = tokio::spawn(run_watcher(
-            state.clone(),
-            WatchConfig {
-                poll_interval: Duration::from_millis(20),
-                coalesce_window: Duration::from_millis(40),
-                max_coalesce_delay: Duration::from_millis(100),
-            },
-            shutdown_tx.subscribe(),
-        ));
-
-        git.set_branch_only(BranchKey::named("refs/heads/feat-b").unwrap());
-        let event = tokio::time::timeout(Duration::from_secs(2), rx.recv())
-            .await
-            .expect("branch_changed event should arrive")
-            .expect("channel should stay open");
-        assert_eq!(
-            event,
-            ReviewEvent::BranchChanged {
-                old_branch: "refs/heads/feat-a".to_owned(),
-                new_branch: "refs/heads/feat-b".to_owned(),
-            }
-        );
-
-        let files_frozen = app
-            .clone()
-            .oneshot(authed_get("/review/files"))
-            .await
-            .unwrap();
-        let files_frozen_json: serde_json::Value =
-            serde_json::from_str(&body_string(files_frozen).await).unwrap();
-        assert_eq!(files_frozen_json["branch_frozen"], true);
-        assert_eq!(files_frozen_json["pending_branch"], "refs/heads/feat-b");
-
-        git.set_inspect_error("Base 'origin/main' shares no common ancestor with HEAD");
-        let incompatible = app
-            .clone()
-            .oneshot(authed_post("/review/context/reload", serde_json::json!({})))
-            .await
-            .unwrap();
-        assert_eq!(incompatible.status(), StatusCode::CONFLICT);
-        let incomp_json: serde_json::Value =
-            serde_json::from_str(&body_string(incompatible).await).unwrap();
-        assert_eq!(incomp_json["error"], "base_incompatible");
-        assert_eq!(
-            state.snapshots.read().unwrap().head().branch.as_str(),
-            "refs/heads/feat-a"
-        );
-        assert!(state.context.read().unwrap().branch_frozen);
-
-        git.set_snapshot(f.snapshot(
-            vec!["docs/b.md"],
-            vec![],
-            vec![ChangedFile {
-                path: "docs/b.md".to_owned(),
-                status: FileStatus::Added,
-            }],
-            "origin/main",
-            "refs/heads/feat-b",
-        ));
-        let reloaded = app
-            .oneshot(authed_post("/review/context/reload", serde_json::json!({})))
-            .await
-            .unwrap();
-        assert_eq!(reloaded.status(), StatusCode::OK);
-        let reloaded_json: serde_json::Value =
-            serde_json::from_str(&body_string(reloaded).await).unwrap();
-        assert_eq!(reloaded_json["branch"], "refs/heads/feat-b");
-        assert_eq!(reloaded_json["branch_frozen"], false);
-        assert!(reloaded_json.get("pending_branch").is_none());
-        assert_eq!(reloaded_json["snapshot_id"], 2);
-        assert_eq!(reloaded_json["specs_and_docs"][0]["path"], "docs/b.md");
-
-        shutdown_tx.send_replace(true);
-        let _ = watcher.await;
+        assert!(collected.contains("event:state_synced\ndata:{}"));
     }
 }

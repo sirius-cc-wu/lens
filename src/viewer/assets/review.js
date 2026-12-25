@@ -294,12 +294,19 @@
       ? Math.min(Number.parseInt(match[2], 10), rows.length)
       : Math.min(start, rows.length);
     if (!Number.isFinite(start) || !Number.isFinite(end) || start < 1 || start > end) {
-      return true;
+      return false;
     }
 
+    let matchedAny = false;
     for (let line = start; line <= end; line += 1) {
       const row = root.querySelector(`#L${line}`);
-      if (row) row.classList.add('source-line-targeted');
+      if (row) {
+        row.classList.add('source-line-targeted');
+        matchedAny = true;
+      }
+    }
+    if (!matchedAny) {
+      return false;
     }
     const firstRow = root.querySelector(`#L${start}`);
     if (firstRow && typeof firstRow.scrollIntoView === 'function') {
@@ -356,6 +363,7 @@
 
     const token = shell.dataset.sessionToken || '';
     let activeSnapshotId = shell.dataset.snapshotId || '1';
+    let activeHeadSha = shell.dataset.headSha || '';
     let base = shell.dataset.base || '';
     let branchFrozen = shell.dataset.branchFrozen === 'true';
     let pendingBranch = shell.dataset.pendingBranch || '';
@@ -374,6 +382,8 @@
     let eventSource = null;
     let reconnectDelayMs = 500;
     let reconnectTimer = null;
+    let hasConnectedOnce = false;
+    let disconnected = false;
 
     function authHeaders(extra) {
       const headers = Object.assign({}, extra || {});
@@ -393,6 +403,17 @@
       if (!sidebarList) return;
       for (const link of sidebarList.querySelectorAll('.review-file-link')) {
         link.classList.toggle('is-active', link.dataset.filePath === activePath);
+      }
+    }
+
+    function syncControlStates() {
+      for (const btn of document.querySelectorAll('[data-mark-file-reviewed]')) {
+        btn.disabled = branchFrozen;
+      }
+      for (const btn of document.querySelectorAll('[data-mark-section]')) {
+        const sectionEl = btn.closest('section.review-section');
+        const state = sectionEl ? sectionEl.dataset.sectionState : '';
+        btn.disabled = branchFrozen || state === 'reviewed';
       }
     }
 
@@ -709,7 +730,15 @@
         const exactKey = JSON.stringify([saved.anchor.heading_path, saved.anchor.occurrence]);
         const exact = sections.find((s) => s.dataset.sectionKey === exactKey);
         if (exact) {
-          window.scrollTo(saved.scrollX, saved.scrollY);
+          const offsetTop = typeof saved.anchor.offsetTop === 'number' ? saved.anchor.offsetTop : null;
+          if (offsetTop !== null) {
+            window.scrollTo(
+              saved.scrollX,
+              Math.max(0, window.scrollY + exact.getBoundingClientRect().top - offsetTop)
+            );
+          } else {
+            window.scrollTo(saved.scrollX, saved.scrollY);
+          }
           return;
         }
         let path = saved.anchor.heading_path.slice();
@@ -752,7 +781,9 @@
 
       if (!activePath) {
         activeSnapshotId = latestId;
-        shell.dataset.snapshotId = latestId;
+        activeHeadSha = filesData.head_sha || activeHeadSha;
+        shell.dataset.snapshotId = activeSnapshotId;
+        shell.dataset.headSha = activeHeadSha;
         pendingUpdate = null;
         renderBanners();
         applySidebarData(filesData);
@@ -765,13 +796,27 @@
         cache: 'no-store',
         headers: authHeaders(),
       });
+      if (viewRes.status === 404) {
+        activeSnapshotId = latestId;
+        activeHeadSha = filesData.head_sha || activeHeadSha;
+        shell.dataset.snapshotId = activeSnapshotId;
+        shell.dataset.headSha = activeHeadSha;
+        pendingUpdate = null;
+        renderBanners();
+        applySidebarData(filesData);
+        renderEmptyState();
+        window.history.replaceState({}, '', `/?token=${encodeURIComponent(token)}`);
+        return;
+      }
       if (!viewRes.ok) {
         showTransientError('Could not reload the active file for the latest snapshot.');
         return;
       }
       const viewData = await viewRes.json();
       activeSnapshotId = String(viewData.snapshot_id);
+      activeHeadSha = filesData.head_sha || viewData.head_sha || activeHeadSha;
       shell.dataset.snapshotId = activeSnapshotId;
+      shell.dataset.headSha = activeHeadSha;
       shell.dataset.activeKind = viewData.kind;
       pendingUpdate = null;
       renderBanners();
@@ -818,14 +863,17 @@
       pendingUpdate = null;
       activeBranch = filesData.branch;
       activeSnapshotId = String(filesData.snapshot_id);
+      activeHeadSha = filesData.head_sha || '';
       base = filesData.base;
       shell.dataset.branch = activeBranch;
       shell.dataset.branchFrozen = 'false';
       delete shell.dataset.pendingBranch;
       shell.dataset.snapshotId = activeSnapshotId;
+      shell.dataset.headSha = activeHeadSha;
       shell.dataset.base = base;
       renderBanners();
       applySidebarData(filesData);
+      syncControlStates();
       renderEmptyState();
       window.history.replaceState({}, '', `/?token=${encodeURIComponent(token)}`);
     }
@@ -982,18 +1030,47 @@
 
     function applySidebarData(data) {
       if (!sidebarList) return;
-      activeBranch = data.branch;
-      base = data.base;
-      if (branchEl) branchEl.textContent = data.branch;
-      if (baseEl) baseEl.textContent = data.base;
-      if (headEl) headEl.textContent = data.short_head;
-      if (data.branch_frozen) {
+      const wasFrozen = branchFrozen;
+      const branchChanged = Boolean(data.branch && data.branch !== activeBranch);
+      if (data.branch_frozen === true) {
         branchFrozen = true;
         pendingBranch = data.pending_branch || pendingBranch;
         shell.dataset.branchFrozen = 'true';
         if (pendingBranch) shell.dataset.pendingBranch = pendingBranch;
+        syncControlStates();
         renderBanners();
+      } else if (data.branch_frozen === false) {
+        branchFrozen = false;
+        pendingBranch = '';
+        shell.dataset.branchFrozen = 'false';
+        delete shell.dataset.pendingBranch;
+        syncControlStates();
+        if (branchChanged) {
+          pendingUpdate = null;
+          activeBranch = data.branch;
+          activeSnapshotId = String(data.snapshot_id);
+          activeHeadSha = data.head_sha || '';
+          base = data.base;
+          shell.dataset.branch = activeBranch;
+          shell.dataset.snapshotId = activeSnapshotId;
+          shell.dataset.headSha = activeHeadSha;
+          shell.dataset.base = base;
+          renderBanners();
+          renderEmptyState();
+          window.history.replaceState({}, '', `/?token=${encodeURIComponent(token)}`);
+        } else if (wasFrozen) {
+          renderBanners();
+        }
       }
+      activeBranch = data.branch;
+      base = data.base;
+      if (String(data.snapshot_id) === activeSnapshotId) {
+        activeHeadSha = data.head_sha || activeHeadSha;
+        shell.dataset.headSha = activeHeadSha;
+      }
+      if (branchEl) branchEl.textContent = data.branch;
+      if (baseEl) baseEl.textContent = data.base;
+      if (headEl) headEl.textContent = data.short_head;
       const activePath = shell.dataset.activePath || '';
       const specs = renderGroup('Specs & Docs', data.specs_and_docs, activePath);
       const code = renderGroup('Code & Tests', data.code_and_tests, activePath);
@@ -1009,16 +1086,70 @@
       if (code) sidebarList.appendChild(code);
     }
 
-    async function loadSidebar() {
-      if (!sidebarList) return null;
-      const response = await fetch(`/review/files?token=${encodeURIComponent(token)}`, {
+    async function fetchFiles(snapshotId) {
+      const params = new URLSearchParams();
+      if (snapshotId) params.set('snapshot_id', snapshotId);
+      params.set('token', token);
+      return fetch(`/review/files?${params.toString()}`, {
         cache: 'no-store',
         headers: authHeaders(),
       });
+    }
+
+    async function loadSidebar(inspectHead) {
+      if (!sidebarList) return null;
+      const usePinnedSnapshot = !inspectHead && !branchFrozen && pendingUpdate !== null;
+      let response = await fetchFiles(usePinnedSnapshot ? activeSnapshotId : null);
+      if (usePinnedSnapshot && response.status === 409) {
+        response = await fetchFiles(null);
+      }
       if (!response.ok) return null;
       const data = await response.json();
       applySidebarData(data);
       return data;
+    }
+
+    function reconcileFromHead() {
+      fetchFiles(null)
+        .then(async (response) => {
+          if (!response.ok) return;
+          const data = await response.json();
+          const branchChanged = Boolean(data.branch && data.branch !== activeBranch);
+          const freezeChanged = Boolean(data.branch_frozen) !== branchFrozen;
+          if (branchChanged || freezeChanged) {
+            applySidebarData(data);
+          }
+          if (data.branch !== activeBranch) {
+            return;
+          }
+          if (String(data.snapshot_id) !== activeSnapshotId) {
+            const existingSame =
+              pendingUpdate && String(pendingUpdate.snapshot_id) === String(data.snapshot_id);
+            pendingUpdate = {
+              snapshot_id: data.snapshot_id,
+              head_sha: data.head_sha,
+              short_head: data.short_head,
+              head_changed: Boolean(data.head_sha && data.head_sha !== activeHeadSha),
+              changed_file_count:
+                (data.specs_and_docs ? data.specs_and_docs.length : 0) +
+                (data.code_and_tests ? data.code_and_tests.length : 0),
+              updated_section_count: existingSame ? pendingUpdate.updated_section_count : 0,
+            };
+            renderBanners();
+            const pinnedRes = await fetchFiles(activeSnapshotId);
+            if (pinnedRes.ok) {
+              applySidebarData(await pinnedRes.json());
+            }
+          } else {
+            applySidebarData(data);
+          }
+          refreshSectionStatusesInPlace().catch(() => {
+            return;
+          });
+        })
+        .catch(() => {
+          return;
+        });
     }
 
     async function navigateToUrl(targetUrl, pushState) {
@@ -1049,6 +1180,10 @@
         if (requestId !== navigationId) return;
         activeSnapshotId = String(data.snapshot_id);
         shell.dataset.snapshotId = activeSnapshotId;
+        if (data.head_sha) {
+          activeHeadSha = data.head_sha;
+          shell.dataset.headSha = activeHeadSha;
+        }
         shell.dataset.activePath = data.path;
         shell.dataset.activeKind = data.kind;
         delete shell.dataset.activeRevision;
@@ -1083,11 +1218,18 @@
 
       source.addEventListener('open', () => {
         reconnectDelayMs = 500;
+        if (hasConnectedOnce && disconnected) {
+          disconnected = false;
+          reconcileFromHead();
+        }
+        hasConnectedOnce = true;
       });
 
       source.addEventListener('worktree_updated', (event) => {
         try {
-          pendingUpdate = JSON.parse(event.data);
+          const data = JSON.parse(event.data);
+          data.head_changed = Boolean(data.head_sha && data.head_sha !== activeHeadSha);
+          pendingUpdate = data;
           renderBanners();
         } catch (_err) {
           return;
@@ -1102,9 +1244,7 @@
           pendingBranch = payload.new_branch || pendingBranch;
           shell.dataset.branchFrozen = 'true';
           shell.dataset.pendingBranch = pendingBranch;
-          for (const btn of document.querySelectorAll('[data-mark-section], [data-mark-file-reviewed]')) {
-            btn.disabled = true;
-          }
+          syncControlStates();
           renderBanners();
         } catch (_err) {
           return;
@@ -1121,31 +1261,11 @@
       });
 
       source.addEventListener('resync', () => {
-        loadSidebar()
-          .then((data) => {
-            if (data && String(data.snapshot_id) !== activeSnapshotId) {
-              pendingUpdate = {
-                snapshot_id: data.snapshot_id,
-                head_sha: data.head_sha,
-                short_head: data.short_head,
-                head_changed: data.head_sha !== (shell.dataset.headSha || ''),
-                changed_file_count:
-                  (data.specs_and_docs ? data.specs_and_docs.length : 0) +
-                  (data.code_and_tests ? data.code_and_tests.length : 0),
-                updated_section_count: 0,
-              };
-              renderBanners();
-            }
-          })
-          .catch(() => {
-            return;
-          });
-        refreshSectionStatusesInPlace().catch(() => {
-          return;
-        });
+        reconcileFromHead();
       });
 
       source.addEventListener('error', () => {
+        disconnected = true;
         source.close();
         if (eventSource === source) eventSource = null;
         if (reconnectTimer) return;
@@ -1204,9 +1324,7 @@
     if (docRoot) {
       enhanceDocument(docRoot, undefined, false);
     }
-    loadSidebar().catch(() => {
-      return;
-    });
+    reconcileFromHead();
     connectEvents();
   }
 

@@ -274,7 +274,7 @@ impl SnapshotCache {
             if self.evict_oldest_viewed_file() {
                 continue;
             }
-            if self.evict_oldest_non_head_snapshot() {
+            if self.evict_oldest_non_head_snapshot(None) {
                 continue;
             }
             break;
@@ -299,23 +299,27 @@ impl SnapshotCache {
         let Some(snapshot) = self.snapshots.get_mut(&id).filter(|s| &s.branch == branch) else {
             return false;
         };
+        if snapshot
+            .diagrams
+            .get(&key)
+            .is_some_and(|prev| prev.source == diagram.source)
+        {
+            return true;
+        }
         let added = key.len() + diagram.source.len();
         let removed = snapshot
             .diagrams
-            .insert(key, diagram)
-            .map_or(0, |prev| prev.source.len());
+            .insert(key.clone(), diagram)
+            .map_or(0, |prev| key.len() + prev.source.len());
         let before = snapshot.total_bytes;
-        snapshot.total_bytes = snapshot
-            .total_bytes
-            .saturating_sub(removed)
-            .saturating_add(added);
-        let delta = snapshot.total_bytes as isize - before as isize;
-        self.total_bytes = if delta >= 0 {
-            self.total_bytes.saturating_add(delta as usize)
+        let after = before.saturating_sub(removed).saturating_add(added);
+        snapshot.total_bytes = after;
+        self.total_bytes = if after >= before {
+            self.total_bytes.saturating_add(after - before)
         } else {
-            self.total_bytes.saturating_sub((-delta) as usize)
+            self.total_bytes.saturating_sub(before - after)
         };
-        self.evict_if_needed();
+        self.evict_for_diagram_store(id);
         true
     }
 
@@ -331,18 +335,34 @@ impl SnapshotCache {
     fn evict_if_needed(&mut self) {
         while self.snapshots.len() > MAX_RETAINED_SNAPSHOTS || self.total_bytes > MAX_SNAPSHOT_BYTES
         {
-            if !self.evict_oldest_non_head_snapshot() {
+            if !self.evict_oldest_non_head_snapshot(None) {
                 break;
             }
         }
     }
 
-    fn evict_oldest_non_head_snapshot(&mut self) -> bool {
+    fn evict_for_diagram_store(&mut self, protected_id: SnapshotId) {
+        while self.snapshots.len() > MAX_RETAINED_SNAPSHOTS {
+            if !self.evict_oldest_non_head_snapshot(Some(protected_id)) {
+                break;
+            }
+        }
+        while self.total_bytes > MAX_SNAPSHOT_BYTES {
+            if self.evict_oldest_viewed_file() {
+                continue;
+            }
+            if !self.evict_oldest_non_head_snapshot(Some(protected_id)) {
+                break;
+            }
+        }
+    }
+
+    fn evict_oldest_non_head_snapshot(&mut self, protected_id: Option<SnapshotId>) -> bool {
         let victim = self
             .snapshots
             .keys()
             .copied()
-            .find(|id| *id != self.head_id);
+            .find(|id| *id != self.head_id && Some(*id) != protected_id);
         let Some(victim_id) = victim else {
             return false;
         };
@@ -503,5 +523,70 @@ mod tests {
                 &BranchKey::named("refs/heads/feat-a").unwrap()
             )
             .is_none());
+    }
+
+    #[test]
+    fn repeated_diagram_inserts_then_keep_total_bytes_constant_and_protect_target_snapshot() {
+        let branch = BranchKey::named("refs/heads/main").unwrap();
+        let mut cache = SnapshotCache::new(synthetic_snapshot(
+            1,
+            "refs/heads/main",
+            "a.rs",
+            MAX_SNAPSHOT_BYTES - 1024,
+        ));
+        let viewed = CachedFileEntry::Text {
+            content: "v".repeat(512),
+            byte_size: 512,
+            revision: "rev-v".to_owned(),
+            sections: None,
+        };
+        cache.cache_viewed_file_on_head("viewed.rs".to_owned(), viewed);
+        cache.insert(synthetic_snapshot(2, "refs/heads/main", "b.rs", 256));
+
+        let key = "0123456789abcdef".to_owned();
+        let diagram = Diagram {
+            source: "@startuml\nA -> B\n@enduml".to_owned(),
+        };
+        assert!(cache.store_diagram_for_branch(
+            SnapshotId::new(1),
+            &branch,
+            key.clone(),
+            diagram.clone(),
+        ));
+        let bytes_after_first = cache.total_bytes;
+        let snap1_after_first = cache
+            .get_for_branch(SnapshotId::new(1), &branch)
+            .unwrap()
+            .total_bytes;
+
+        for _ in 0..5 {
+            assert!(cache.store_diagram_for_branch(
+                SnapshotId::new(1),
+                &branch,
+                key.clone(),
+                diagram.clone(),
+            ));
+        }
+        assert_eq!(cache.total_bytes, bytes_after_first);
+        assert_eq!(
+            cache
+                .get_for_branch(SnapshotId::new(1), &branch)
+                .unwrap()
+                .total_bytes,
+            snap1_after_first
+        );
+
+        let larger = Diagram {
+            source: "x".repeat(2048),
+        };
+        assert!(cache.store_diagram_for_branch(
+            SnapshotId::new(1),
+            &branch,
+            key.clone(),
+            larger.clone(),
+        ));
+        let snap1 = cache.get_for_branch(SnapshotId::new(1), &branch).unwrap();
+        assert!(!snap1.viewed_files.contains_key("viewed.rs"));
+        assert_eq!(snap1.diagrams.get(&key).unwrap().source, larger.source);
     }
 }

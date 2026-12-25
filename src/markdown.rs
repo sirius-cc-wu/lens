@@ -95,6 +95,20 @@ pub(crate) fn render_review_markdown_with_sections(
     )
 }
 
+pub(crate) fn is_section_container_start(tag: &Tag<'_>) -> bool {
+    matches!(
+        tag,
+        Tag::BlockQuote(_) | Tag::List(_) | Tag::Item | Tag::FootnoteDefinition(_)
+    )
+}
+
+pub(crate) fn is_section_container_end(tag: &TagEnd) -> bool {
+    matches!(
+        tag,
+        TagEnd::BlockQuote(_) | TagEnd::List(_) | TagEnd::Item | TagEnd::FootnoteDefinition
+    )
+}
+
 fn section_open_html(wrapper: &SectionWrapper<'_>) -> String {
     format!(
         r#"<section class="review-section" data-section-key="{}" data-section-state="{}" data-heading-level="{}">"#,
@@ -166,29 +180,13 @@ fn render_markdown_with_hooks(
                     ))));
                 }
             }
-            Event::Start(Tag::BlockQuote(kind)) => {
+            Event::Start(ref tag) if is_section_container_start(tag) => {
                 container_depth += 1;
-                events.push(Event::Start(Tag::BlockQuote(kind)));
+                events.push(event);
             }
-            Event::End(TagEnd::BlockQuote(kind)) => {
+            Event::End(ref tag_end) if is_section_container_end(tag_end) => {
                 container_depth = container_depth.saturating_sub(1);
-                events.push(Event::End(TagEnd::BlockQuote(kind)));
-            }
-            Event::Start(Tag::List(start)) => {
-                container_depth += 1;
-                events.push(Event::Start(Tag::List(start)));
-            }
-            Event::End(TagEnd::List(ordered)) => {
-                container_depth = container_depth.saturating_sub(1);
-                events.push(Event::End(TagEnd::List(ordered)));
-            }
-            Event::Start(Tag::Item) => {
-                container_depth += 1;
-                events.push(Event::Start(Tag::Item));
-            }
-            Event::End(TagEnd::Item) => {
-                container_depth = container_depth.saturating_sub(1);
-                events.push(Event::End(TagEnd::Item));
+                events.push(event);
             }
             Event::Start(Tag::Image { .. }) => {
                 image_depth += 1;
@@ -2291,6 +2289,55 @@ mod tests {
             3
         );
         assert_eq!(document.html.matches("</section>").count(), 4);
+    }
+
+    #[test]
+    fn review_markdown_with_sections_then_does_not_split_heading_inside_footnote_definition() {
+        let markdown = concat!(
+            "# Top\n\n",
+            "Body with footnote[^1].\n\n",
+            "[^1]:\n\n    ## Note\n\n    Footnote body.\n\n",
+            "## Next\n\nDone.\n"
+        );
+        let headings = [
+            super::SectionWrapper {
+                key_id: r#"[["Top"],0]"#,
+                state: "unreviewed",
+                level: 1,
+            },
+            super::SectionWrapper {
+                key_id: r#"[["Top","Next"],0]"#,
+                state: "reviewed",
+                level: 2,
+            },
+        ];
+        let document = super::render_review_markdown_with_sections(
+            markdown,
+            "docs/spec.md",
+            1,
+            "/review/diagrams/1",
+            |idx| format!("d-{idx}"),
+            |_| false,
+            None,
+            &headings,
+        );
+        assert_eq!(
+            document
+                .html
+                .matches(r#"<section class="review-section""#)
+                .count(),
+            2
+        );
+        assert!(document.html.contains(
+            r#"<section class="review-section" data-section-key="[[&quot;Top&quot;,&quot;Next&quot;],0]" data-section-state="reviewed" data-heading-level="2">"#
+        ));
+        assert!(document.html.contains("<h2>Note</h2>"));
+        let note_pos = document.html.find("<h2>Note</h2>").unwrap();
+        let next_section_pos = document
+            .html
+            .find(r#"data-section-key="[[&quot;Top&quot;,&quot;Next&quot;],0]""#)
+            .unwrap();
+        assert!(note_pos < next_section_pos);
     }
 
     fn temporary_source_link_root(name: &str) -> PathBuf {
