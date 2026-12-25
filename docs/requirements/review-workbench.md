@@ -1,189 +1,156 @@
 ---
 type: "Feature Specification"
-title: "Live Spec and Pre-PR Review Workbench Requirements"
-description: "Prescriptive black-box requirements, system sequence diagrams, and external operation contracts for lens review and published-comment CLI export."
+title: "Live Spec and PR Review Workbench Requirements"
+description: "Prescriptive black-box requirements, system sequence diagrams, and external operation contracts for the rendered lens review workbench, Docs-first changed-file sidebar, section and source-line comments, and published-comment CLI export."
 id: "REQ-REVIEW-WORKBENCH"
 status: "proposed"
-tags: [requirements, specification, review-workbench, diff, comments, example-mapping]
-generated: { by: "agent/thinker", at: "2026-12-23T20:10:00+08:00" }
+tags: [requirements, specification, review-workbench, comments, example-mapping]
+generated: { by: "agent/thinker", at: "2026-12-25T22:50:00+08:00" }
 ---
 
-# Live Spec and Pre-PR Review Workbench Requirements
+# Live Spec and PR Review Workbench Requirements
 
 Provenance: [PROP-MULTI-PROJECT-ESSENCE-REVIEW](../proposals/multi-project-essence-review-workbench.md) · [VISION](../../VISION.md)
 
 ## 1. Purpose, Scope & Terms
 
-Reviewing long-form specs (`docs/requirements/`, `docs/architecture/`, `docs/decisions/`) while coding agents commit mid-review breaks down on hosted PR web pages: files must be closed and reopened, whole-file reviewed flags reset, scroll position is lost, and the latest change is buried in the full diff. `lens review` provides a local browser workbench for one Git working tree (`worktree`) over a local-only listener (`loopback`), reusing Lens's Markdown, YAML frontmatter, PlantUML, Mermaid, LaTeX math, and source rendering, paired with a CLI export for coding agents.
+Reviewing long-form rendered specs (`docs/requirements/`, `docs/architecture/`, `docs/decisions/`) while coding agents commit mid-review breaks down on hosted pull-request (`PR`) web pages: files must be closed and reopened, whole-file reviewed flags reset, and scroll position is lost. `lens review` provides a local browser workbench for one Git working tree (`worktree`) over a local-only listener (`loopback`), displaying changed files in a Docs-first sidebar, rendering each file natively (formatted Markdown with PlantUML/Mermaid/KaTeX math, standalone PlantUML, or line-numbered source), tracking per-section `Reviewed`/`Updated` state, and exporting published comments for coding agents.
 
 ### Non-Goals
 
+- No unified/side-by-side line diff or commit-delta view (hosted PR pages already provide raw diffs).
 - No text editor, language server, embedded terminal, agent execution, LLM API, or chat UI.
-- No GitHub PR sync, review submission, remote-only PR fetching, multi-project deck, or Model Context Protocol (`MCP`) server.
+- No GitHub PR sync, review submission, remote-only PR fetching, multi-project deck, or `MCP` server.
 - No tracking files, review metadata, or config written inside any target repository.
 
 ### Terms
 
-- **Base (`base`):** Branch or commit against which total worktree changes are compared.
-- **Checkpoint (`checkpoint_sha`):** Last commit acknowledged by the reviewer for a `(worktree, branch)` context.
-- **Delta view (`Delta since last look`):** Diff from `checkpoint_sha` to the displayed working-tree snapshot.
-- **Section:** Optional preamble (frontmatter + leading text) or a heading (`#`–`######`) up to the next heading.
-- **Draft / Published / Resolved comment:** Private `draft` (never exported), agent-visible `published`, or closed `resolved`.
-- **Orphaned comment:** Saved comment whose anchored text or heading no longer matches the current document.
+- **Base (`base`):** Branch or commit defining which files changed in the worktree.
+- **Snapshot (`snapshot_id`):** Immutable server-assigned ID for one `(HEAD SHA, working-tree content)` state.
+- **Section:** Optional preamble (frontmatter + leading text) or a Markdown heading (`#`–`######`, outside fenced code blocks) up to the next heading.
+- **Draft / Published comment:** Private `draft` (never exported) or agent-visible `published`.
+- **Orphaned comment:** Saved comment whose anchored heading, source line(s), or file was later changed or removed.
 
 ## 2. User Journey
 
-Actors: **Reviewer** (human in browser) and **Coding Agent** (edits worktree, invokes `lens review export`).
+Actors: **Reviewer** (browser) and **Coding Agent** (edits worktree, invokes `lens review export`).
 
-1. Reviewer runs `lens review` in a worktree (optional path and `--base <REF>`).
-2. Lens opens an isolated token-protected loopback session with changed files grouped Docs-first.
-3. Reviewer reads via `Rendered (latest)`, `Diff vs. base`, or `Delta since last look`, marks sections `Reviewed`, and saves `draft` comments.
-4. Coding agent saves or commits mid-review; Lens shows a sticky update bar without jumping scroll or discarding drafts.
-5. Reviewer clicks `View Delta` or `Apply & Stay Here`; only modified sections flip to `Updated`.
-6. Reviewer clicks `Publish for Agent` (and optionally `Mark Reviewed` to advance `checkpoint_sha`).
-7. Coding agent runs `lens review export --json` (or `--markdown`) and receives only published comments.
+1. Reviewer runs `lens review [PATH] [--base <REF>]` in a Git worktree.
+2. Lens opens an isolated token-protected loopback session with changed files listed Docs-first.
+3. Reviewer inspects files natively (clicking relative links for unchanged files when needed), marks Markdown sections `Reviewed`, and saves `draft` comments on headings, source lines (`#L42` / `#L42-L60`), or whole files.
+4. Coding agent saves or commits mid-review; Lens shows a sticky update bar without moving scroll or discarding drafts.
+5. Reviewer clicks `Apply & Stay Here`; only edited sections flip to `Updated`.
+6. Reviewer clicks `Publish for Agent`; coding agent runs `lens review export --json` (or `--markdown`) to read published comments only.
 
 ## 3. Prescriptive Rules & Example Mapping
 
 ### R1: CLI Invocation, Worktree Validation & Session Isolation
 
-`lens review [PATH] [--base <REF>]` must resolve `PATH` (defaulting to the current directory) to its containing Git worktree root, start or reuse the per-user background service for an isolated token-authenticated loopback session, print the URL to `stdout`, and leave existing `lens [TARGET]` sessions unchanged. `review` as the first positional argument after `lens` must select this subcommand (pass `./review` for a literal path named `review`). Every review HTTP request and live update stream must carry the valid session token; missing or invalid tokens must return `HTTP 401` before inspecting files or state. Missing/unreadable paths, non-worktree directories, bare repositories, and unresolvable `--base` references must exit non-zero with a diagnostic on `stderr` and open no session.
+`lens review [PATH] [--base <REF>]` must resolve `PATH` (default: current directory) to its Git worktree root, start or reuse the per-user background service for an isolated token-authenticated loopback session, print the URL to `stdout`, and leave existing `lens [TARGET]` sessions unchanged. `review` as the first positional arg after `lens` must select this subcommand (`./review` targets a literal path). Every HTTP request and update stream must carry the valid session token; missing/invalid tokens must return `HTTP 401` before inspecting files or state. Missing/unreadable paths, non-worktree dirs, bare repos, and unresolvable `--base` refs must exit non-zero on `stderr` and open no session.
 
-- **Ex 1.1 (Valid):** `lens review docs/requirements` in `/repos/app` binds to `/repos/app` and leaves an open `lens README.md` session unchanged.
-- **Ex 1.2 (Literal `review` path):** `lens ./review` opens the path rather than the `review` subcommand.
-- **Ex 1.3 (Missing/unreadable — fail):** `lens review /no/such/path` exits non-zero naming the path on `stderr`, opening no session.
-- **Ex 1.4 (Non-worktree or bare repo — fail):** `lens review /tmp/plain` or a bare repo exits non-zero stating a Git worktree is required.
-- **Ex 1.5 (Bad `--base` — fail):** `lens review --base bad-ref` exits non-zero naming `bad-ref`, opening no session.
-- **Ex 1.6 (Bad/missing token — fail):** Requesting any review route or update stream without the valid token returns `HTTP 401` before reading files or state.
+- **Ex 1.1:** `lens review docs/requirements` in `/repos/app` binds to `/repos/app`, leaving `lens README.md` unchanged.
+- **Ex 1.2:** `lens ./review` opens the literal path instead of the subcommand.
+- **Ex 1.3 (fail):** `lens review /no/such/path` exits non-zero naming the path on `stderr`.
+- **Ex 1.4 (fail):** `lens review /tmp/plain` or a bare repo exits non-zero requiring a Git worktree.
+- **Ex 1.5 (fail):** `lens review --base bad-ref` exits non-zero naming `bad-ref`.
+- **Ex 1.6 (fail):** Any review route or stream without the valid token returns `HTTP 401`.
 
-### R2: Deterministic Base Resolution & Diff Scope
+### R2: Deterministic Base Resolution & Changed-File Scope
 
-Lens must resolve `base` in strict order:
-1. `--base <REF>` CLI flag;
-2. `refs/remotes/origin/HEAD`;
-3. `refs/remotes/origin/main`, then local `main`, then `refs/remotes/origin/master`, then local `master`.
+Lens must resolve `base` in strict order: (1) `--base <REF>`, (2) `refs/remotes/origin/HEAD`, (3) `refs/remotes/origin/main` → `refs/heads/main` → `refs/remotes/origin/master` → `refs/heads/master`. Unresolvable `--base` must fail loudly without fallthrough. Missing all candidates, unborn `HEAD`, or unrelated histories (no `merge-base`) must exit non-zero on `stderr`. Changed files must cover `merge-base(base, HEAD)` through the current working tree (committed, staged, unstaged, non-ignored visible untracked files, and tracked dotfiles), excluding `.git/`, untracked Git-ignored files, symlinks, and Git submodules. Zero changes must open an empty list naming `base`.
 
-An unresolvable `--base <REF>` flag must fail loudly (non-zero exit naming the ref), never falling through silently. Missing all candidates, unborn `HEAD`, or unrelated histories (no `merge-base`) must exit non-zero with an actionable diagnostic. `Diff vs. base` must compare `merge-base(base, HEAD)` to the working tree (committed, staged, unstaged, and non-ignored visible untracked files, excluding `.git/` and Git-ignored files). Tracked dotfiles (e.g., `.github/workflows/ci.yml`) are included. Zero changes must still open an empty-review state naming `base`.
+- **Ex 2.1:** `origin/HEAD` = `origin/main` + `--base feat/s1` resolves to `feat/s1`.
+- **Ex 2.2:** `origin/HEAD` = `origin/develop` + local `main` resolves to `origin/develop`.
+- **Ex 2.3:** No `origin/HEAD`, both exist: `origin/main` beats local `main`.
+- **Ex 2.4:** Clean `main` matching `origin/main` shows `No changed files relative to origin/main`.
+- **Ex 2.5 (fail):** Only branch `trunk` with no `--base`/`origin/HEAD` exits non-zero suggesting `--base <REF>`.
+- **Ex 2.6 (fail):** Repo with zero commits exits non-zero requiring at least one commit.
+- **Ex 2.7 (fail):** `--base orphan` with no common ancestor exits non-zero.
 
-- **Ex 2.1 (`--base` > `origin/HEAD`):** `origin/HEAD` = `origin/main` + `--base feat/s1` resolves to `feat/s1`.
-- **Ex 2.2 (`origin/HEAD` > `main`):** `origin/HEAD` = `origin/develop` + local `main` resolves to `origin/develop`.
-- **Ex 2.3 (`origin/main` > local `main`):** No `origin/HEAD`, both exist; resolves to `origin/main` so commits on local `main` appear in the diff.
-- **Ex 2.4 (Empty diff):** Clean `main` matching `origin/main` opens showing `No changes relative to origin/main`.
-- **Ex 2.5 (No base candidate — fail):** Only branch `trunk` with no `--base`/`origin/HEAD` exits non-zero suggesting `--base <REF>`.
-- **Ex 2.6 (Unborn `HEAD` — fail):** Repo with zero commits exits non-zero requiring at least one commit.
-- **Ex 2.7 (Unrelated histories — fail):** `--base orphan` with no common ancestor exits non-zero naming the condition.
+### R3: Docs-First Sidebar, Native View & Containment
 
-### R3: Docs-First Grouping & Containment Security
+The sidebar must group changed files into: (1) **Specs & Docs** (`docs/requirements/`, `docs/architecture/`, `docs/decisions/`, `docs/proposals/`, then other `.md`/`.markdown`/`.puml`, sorted by sub-category then lexicographically), and (2) **Code & Tests** (remaining files, lexicographically), each showing status (`added`, `modified`, `deleted`, or `renamed` with old path). Selecting a file must open its single native view from the displayed snapshot: rendered Markdown (with relative links allowing inspection of unchanged repo files), standalone PlantUML, or line-numbered HTML-escaped source (`L1..Ln`). Deleted changed files must return `HTTP 200` with a deleted-file notice. Every content/source request must enforce containment inside the worktree root with no `..` traversal, `.git/` segment, symlink, untracked hidden path component, untracked Git-ignored file, directory, or special file (FIFO/socket/device); tracked dotfiles and tracked files matching `.gitignore` are permitted. Violations, nonexistent non-deleted paths, and unreadable regular files must return `HTTP 404` without leaking existence, size, or contents. Authorized regular files > `2,097,152` bytes (2 MB) must return `HTTP 200` oversized notice (preceding binary checks); ≤ 2 MB files with NUL bytes or invalid UTF-8 must return `HTTP 200` binary notice.
 
-Changed files must be grouped into:
-1. **Specs & Docs:** `docs/requirements/`, `docs/architecture/`, `docs/decisions/`, `docs/proposals/`, then other `.md`/`.markdown`/`.puml` (ordered by sub-category, then lexicographically).
-2. **Code & Tests:** All other changed files (lexicographically).
+- **Ex 3.1:** `docs/requirements/auth.md`, `docs/decisions/adr-001.md`, `README.md` precede `app/service.rs`, `tests/app.rs`.
+- **Ex 3.2:** `docs/old.md` → `docs/requirements/new.md` shows `renamed`; deleted changed file returns `HTTP 200` deleted notice.
+- **Ex 3.3:** Clicking a link to unchanged `docs/glossary.md` or `lib/auth.rs#L12` opens it natively without adding it to the sidebar.
+- **Ex 3.4 (fail):** `../../etc/passwd`, `.git/config`, untracked `.env`/`.hidden/x.md`, untracked ignored file, missing non-deleted path, or unreadable file returns `HTTP 404`.
+- **Ex 3.5 (fail):** Symlink, directory, or FIFO returns `HTTP 404` without reading target content.
+- **Ex 3.6:** Authorized 10 MB binary returns `HTTP 200` oversized notice without reading past 2 MB.
+- **Ex 3.7:** Authorized 120 KB PNG returns `HTTP 200` binary notice.
 
-Entries must show status (`added`, `modified`, `deleted`, or `renamed` with old path) and textual line counts (`+added / -removed`). Every content/diff request must verify the path stays inside the worktree root with no `..` traversal, no `.git/` segment, no symlink resolution, no untracked hidden file, no Git-ignored file, and no directory or non-regular special file (FIFO/socket/device); tracked dotfiles are permitted. Any violation must return `HTTP 404` without leaking existence, size, or contents. For authorized regular files, size > `2,097,152` bytes (2 MB) must return `HTTP 200` with an oversized notice (preceding binary inspection); files ≤ 2 MB containing NUL bytes or invalid UTF-8 must return `HTTP 200` with a binary notice.
+### R4: Non-Disruptive Live Updates & Context Preservation
 
-- **Ex 3.1 (Grouping):** `docs/requirements/auth.md`, `docs/decisions/adr-001.md`, `README.md` appear in **Specs & Docs** before `app/service.rs`, `tests/app.rs` in **Code & Tests**.
-- **Ex 3.2 (Renamed):** `docs/old.md` → `docs/requirements/new.md` shows `renamed` referencing `docs/old.md` in **Specs & Docs**.
-- **Ex 3.3 (Traversal / `.git/` / ignored / untracked hidden — fail):** Requesting `../../etc/passwd`, `.git/config`, a Git-ignored file, or untracked `.env` returns `HTTP 404` with no metadata leak.
-- **Ex 3.4 (Symlink or special file — fail):** Symlink (inside or outside worktree), directory, or FIFO returns `HTTP 404` without reading target content.
-- **Ex 3.5 (Oversized > binary):** Authorized 10 MB binary returns `HTTP 200` oversized notice without reading past 2 MB or checking binary bytes.
-- **Ex 3.6 (Binary ≤ 2 MB):** Authorized 120 KB PNG returns `HTTP 200` binary notice.
+Lens must watch the worktree for committed, staged, unstaged, and untracked changes, coalescing rapid bursts into a new `snapshot_id`. Incoming changes must **not** auto-reload, move scroll, collapse `<details>`, or discard unsaved drafts; Lens must show a sticky bar (short `HEAD` SHA if moved, changed file/section count) with **`Apply & Stay Here`**, which refreshes to the latest snapshot in place while restoring scroll offset, active heading/`#L` anchor (falling back to nearest surviving parent or top if deleted), open `<details>`, and unsaved draft text. Stream disconnects must leave the view and drafts usable and reconnect without reload loops.
 
-### R4: Three-Way View Mode & Checkpoint Fallback
+- **Ex 4.1:** Agent commits `bbb2222` editing §1 while reviewer reads §3; viewport/disclosure/draft stay intact and bar shows `New commit bbb2222 (1 file, 1 section updated) — [Apply & Stay Here]`.
+- **Ex 4.2:** `Apply & Stay Here` loads `bbb2222` preserving §3, open PlantUML disclosure, and draft text.
+- **Ex 4.3:** Deleting `§3.2` lands cleanly on `§3` (or document top) with zero errors.
+- **Ex 4.4:** 5 saves in 200 ms produce one consolidated banner update.
+- **Ex 4.5 (fail resilience):** Brief disconnect leaves view and drafts usable and resumes on reconnect.
 
-Each changed file must offer:
-1. **`Rendered (latest)`:** Formatted Markdown (frontmatter, PlantUML, Mermaid, KaTeX, source links), standalone PlantUML, or line-numbered source text from the displayed snapshot; deleted files show a deleted notice linking to `Diff vs. base`.
-2. **`Diff vs. base`:** Full `R2` diff (`merge-base(base, HEAD)` through displayed snapshot).
-3. **`Delta since last look`:** Diff from `checkpoint_sha` to the displayed snapshot (including uncommitted/untracked edits).
+### R5: Per-Section Reviewed Tracking
 
-On first open for a context with no `checkpoint_sha`, Lens must initialize `checkpoint_sha` to current `HEAD`. If a saved `checkpoint_sha` is unreachable (e.g., after rebase/amend/GC), Lens must still open, show a non-blocking unreachable-checkpoint notice, and fall back to `Diff vs. base` until whole-review `Mark Reviewed` saves a reachable checkpoint.
+Markdown files must be partitioned into sections (optional preamble + `#`–`######` headings outside fenced code blocks, keyed by structural path + occurrence index). Section hashes must normalize `CRLF` → `LF`, trim trailing line whitespace, and hash the heading line plus body text. Persisted transitions: unmarked → `Unreviewed`; marked & matching hash → `Reviewed`; marked & changed hash → `Updated` (untouched siblings stay `Reviewed`); added → `Unreviewed`; removed → omitted cleanly. Section and file `Mark Reviewed` must take `(path, scope, snapshot_id)` and hash strictly against that **displayed snapshot** (returning `HTTP 409` if `snapshot_id` is unknown/expired). `Apply & Stay Here` must **not** mutate reviewed states. Invalid `scope` (including non-Markdown, deleted, oversized, or binary files) or unknown section keys must return `HTTP 400`; unauthorized paths must return `HTTP 404`.
 
-- **Ex 4.1 (First open dirty):** At `aaa1111` with an uncommitted edit, `checkpoint_sha` initializes to `aaa1111`; `Delta since last look` shows only that edit.
-- **Ex 4.2 (Mid-review commit):** At `checkpoint_sha` = `aaa1111`, commit `bbb2222` edits 2 lines in `§2`; `Delta` shows only those 2 lines.
-- **Ex 4.3 (Deleted file):** `Rendered (latest)` displays a deleted notice with a control for `Diff vs. base`.
-- **Ex 4.4 (Unreachable checkpoint — fail fallback):** After rebase replaces `old9999`, workbench opens with a warning and falls back to `Diff vs. base`.
+- **Ex 5.1:** §1–§3 are `Reviewed`; agent edits §2. After apply, §1 and §3 stay `Reviewed`, §2 shows `Updated`.
+- **Ex 5.2:** Marking `Rule 1 > Examples` leaves `Rule 2 > Examples` `Unreviewed`.
+- **Ex 5.3:** Applying `bbb2222` leaves edited reviewed sections `Updated` until explicitly marked `Reviewed`.
+- **Ex 5.4 (fail):** Unknown section key or invalid `scope` (e.g., `scope` on `lib/auth.rs` or deleted `.md`) returns `HTTP 400`; `../x.md` returns `HTTP 404`; unknown or expired `snapshot_id` returns `HTTP 409`.
 
-### R5: Non-Disruptive Live Updates & Context Preservation
+### R6: Anchored Comments & Draft → Published Lifecycle
 
-Lens must watch the worktree for committed, staged, unstaged, and untracked changes and coalesce rapid bursts. New changes arriving after the displayed snapshot must **not** auto-reload, move scroll position, collapse `<details>`, or discard unsaved comment text; Lens must show a sticky update bar (short `HEAD` SHA if moved, `+added / -removed`, changed section/file count) with:
-- **`View Delta`:** Applies the latest snapshot and switches to `Delta since last look`.
-- **`Apply & Stay Here`:** Applies the latest snapshot in place, restoring scroll offset, heading anchor, open `<details>`, and unsaved drafts (falling back cleanly to the nearest surviving parent heading or top if the anchored heading was deleted).
+Every comment must store: `id`, `created_at` (RFC 3339 UTC), `severity` (`Blocker` | `Question` | `Nit`), `state` (`draft` | `published`), trimmed non-empty `body`, `anchor` (`section`: `path`, `heading_path[]`, `occurrence`; `lines`: `path`, `start_line`, `end_line` with `1 <= start_line <= end_line`; or `file`: `path`), baseline `anchor_hash` and `snippet` captured from the displayed snapshot at create time, and `snapshot_sha` (displayed snapshot `HEAD` SHA, always recorded on `publish`). Baseline hashing and snippets must be: `section` uses the `R5` normalized section hash and heading/leading text snippet; `lines` hashes `CRLF` → `LF` normalized `start_line..=end_line` content with those lines as `snippet`; `file` stores `anchor_hash = null` and `snippet = null`. Valid anchor-kind × file-type pairings: `section` on Markdown only; `lines` on non-Markdown regular text files only; `file` on non-Markdown regular files only. Comments must start `draft` (never exported). Allowed transitions: `edit`/`delete` on `draft` only; `publish` (`draft` → `published`, repeated `publish` on `published` is idempotent `HTTP 200` preserving original `snapshot_sha`/`snippet`). Illegal transitions (`edit`/`delete` on `published`) must return `HTTP 409`. A retained prior displayed `snapshot_id` must remain valid until evicted/expired; an unknown or expired `snapshot_id` on create/publish must return `HTTP 409`. When a later snapshot deletes or makes unauthorized/unreadable the file, or mismatches `anchor_hash` (changed/removed heading or source lines), the comment must stay visible and exportable as `orphaned` with original anchor, snippet, severity, and body intact (`file` comments orphan only on deletion or unreadable/unauthorized file). Empty/whitespace bodies, invalid severities, mismatched anchor kinds, unknown section keys, malformed/out-of-bounds line ranges (`0`, non-numeric, `start > end`, `end > line_count`), or comments on deleted/oversized/binary files must return `HTTP 400`. Unauthorized anchor paths or unknown comment `id` must return `HTTP 404`.
 
-On transient stream disconnect, the current view and draft editor must remain usable with graceful reconnection and no reload loop.
+- **Ex 6.1:** New `Blocker` on `docs/requirements/auth.md` §2 starts `draft` (excluded); `Publish for Agent` transitions to `published` with `snapshot_sha` (included).
+- **Ex 6.2:** Clicking line 42 on `lib/auth.rs` creates a `Question` anchored to `lines 42..42` with baseline hash + line snippet.
+- **Ex 6.3:** Published comment on `lib/auth.rs:40-45` survives edit/deletion of lines 40–45 with badge `orphaned`.
+- **Ex 6.4 (fail):** Empty/whitespace body, severity `Critical`, `start > end`, `end > line_count`, line anchor on `.md`, unknown heading key, or comment on binary/deleted file returns `HTTP 400`.
+- **Ex 6.5 (fail):** `../outside.md`, `.git/config`, or unknown comment `id` returns `HTTP 404`.
+- **Ex 6.6 (fail):** Editing or deleting a `published` comment, or submitting an unknown/expired `snapshot_id` on create or publish, returns `HTTP 409`.
 
-- **Ex 5.1 (Commit while reading §3):** Agent commits `bbb2222` editing §1; viewport stays at §3 with disclosure and draft intact and sticky bar `New commit bbb2222 (+12 / -3 in 1 section) — [View Delta] [Apply & Stay Here]`.
-- **Ex 5.2 (Apply preserves context):** `Apply & Stay Here` updates content to `bbb2222` while keeping §3, open PlantUML disclosure, and draft text.
-- **Ex 5.3 (Deleted anchor fallback):** Deleting `§3.2` lands cleanly on `§3` (or document top) with zero errors.
-- **Ex 5.4 (Burst coalescing):** 5 rapid saves in 200 ms produce one consolidated banner update.
-- **Ex 5.5 (Stream disconnect — fail resilience):** Brief disconnect leaves view and drafts usable and resumes cleanly upon reconnect.
+### R7: Deterministic Export — UI & CLI (`lens review export`)
 
-### R6: Per-Section Reviewed Tracking & `checkpoint_sha` Semantics
+UI must provide `Export Review for Agent`; CLI must provide `lens review export [PATH] [--json | --markdown]`. `export` as the first positional arg after `lens review` selects this subcommand (`./export` targets a literal path). `--json` and `--markdown` are mutually exclusive; default is `--markdown`; both flags exits non-zero on `stderr` with empty `stdout`. Exports must contain **only `published` comments** (never `draft`). Order: severity (`Blocker` → `Question` → `Nit`), `path` (lexicographical), same-file anchor position (active `section` in persisted document order → active `lines` by `start_line`, `end_line` → active `file` → `orphaned` by original anchor key/line), `created_at`, then `id` (lexicographical). Offline CLI export must evaluate `orphaned` and `document order` from persisted state (re-reading the working-tree file only if present and readable, otherwise keeping persisted `orphaned` state without failing). JSON schema (`schema_version: 1`):
 
-Markdown files must be partitioned into deterministic sections (optional preamble + each `#`–`######` heading, disambiguated by structural path and occurrence index) with normalized content hashes stored outside the repository. Transitions: unmarked → `Unreviewed`; marked and hash matches → `Reviewed`; previously reviewed and hash changed → `Updated` (untouched siblings stay `Reviewed`); added → `Unreviewed`; removed → omitted cleanly.
-
-Per-section and per-file `Mark Reviewed` must hash against the **currently displayed snapshot** (never an unapplied commit pending in the update bar) and must **not** advance the worktree-wide `checkpoint_sha`. `View Delta` and `Apply & Stay Here` must **not** advance `checkpoint_sha` or alter reviewed states. Only explicit **whole-review `Mark Reviewed`** may advance `checkpoint_sha` to the displayed snapshot's `HEAD` (never an unapplied commit); any uncommitted edits present remain visible in `Delta since last look` relative to `checkpoint_sha`. Invalid scope or unknown section keys must return `HTTP 400`; unauthorized file paths must return `HTTP 404`.
-
-- **Ex 6.1 (Targeted invalidation):** §1–§3 are `Reviewed`; agent edits §2. After applying, §1 and §3 stay `Reviewed`, §2 shows `Updated`.
-- **Ex 6.2 (Duplicate headings):** Marking `Rule 1 > Examples` leaves `Rule 2 > Examples` `Unreviewed`.
-- **Ex 6.3 (`View Delta` preserves checkpoint):** Viewing `bbb2222` via `View Delta` leaves `checkpoint_sha` at `aaa1111` and edited sections `Updated`.
-- **Ex 6.4 (Per-file `Mark Reviewed` preserves sibling delta):** Commit `bbb2222` edits File A and File B. Marking File A reviewed leaves `checkpoint_sha` at `aaa1111` so File B's `Delta` stays intact.
-- **Ex 6.5 (Whole-review `Mark Reviewed` with dirty tree):** At displayed clean `HEAD` `bbb2222`, whole-review `Mark Reviewed` advances `checkpoint_sha` to `bbb2222`. If an uncommitted edit exists in File C at `bbb2222`, `checkpoint_sha` becomes `bbb2222` and File C's uncommitted edit remains shown in `Delta`.
-- **Ex 6.6 (Invalid scope/key or unauthorized path — fail):** Submitting unknown section key returns `HTTP 400`; path `../x.md` returns `HTTP 404`.
-
-### R7: Anchored Comments & Draft → Published Lifecycle
-
-Comments attach to a Markdown section anchor (file path, heading path/occurrence key, optional snippet) or a line range (`file path`, `start_line`, `end_line` with `1 <= start_line <= end_line`, `side` in `old`/`new`, optional snippet), with severity (`Blocker`, `Question`, `Nit`), non-empty trimmed body, and state (`draft`, `published`, or `resolved`). Every new comment must start as `draft`. Allowed transitions: `edit` on `draft` only; `delete` on `draft` only; `publish` (`draft` → `published`, recording snapshot SHA + snippet); `resolve` (`published` → `resolved`). Illegal transitions (e.g., resolving a `draft` or editing a `published`/`resolved` comment) must return `HTTP 409`. On subsequent updates, unmatched comments must remain visible as `orphaned` with original anchor, snippet, severity, and body intact. Empty/whitespace bodies, invalid severities, or malformed line ranges must return `HTTP 400`; unauthorized anchor paths (outside worktree, `.git/`, symlink, ignored, untracked hidden, non-regular) must return `HTTP 404`.
-
-- **Ex 7.1 (`draft` default):** New `Blocker` on `docs/requirements/auth.md` §2 starts `draft` and is excluded from export.
-- **Ex 7.2 (Publish unlocks export):** `Publish for Agent` transitions `draft` → `published` with snapshot SHA; export now includes it.
-- **Ex 7.3 (Orphaned comment):** Published comment on `lib/auth.rs:40-45` (`check_expiry(token)`) survives deletion of lines 35–50 with badge `orphaned`.
-- **Ex 7.4 (Empty body — fail):** `""` or `"   \n  "` returns `HTTP 400`.
-- **Ex 7.5 (Bad severity/range — fail):** Severity `Critical` or `start_line = 20, end_line = 10` returns `HTTP 400`.
-- **Ex 7.6 (Unauthorized anchor — fail):** `../outside.md` or `.git/config` returns `HTTP 404`.
-- **Ex 7.7 (Illegal transition — fail):** Resolving a `draft` comment or editing a `published` comment returns `HTTP 409`.
-
-### R8: Deterministic Export — UI & CLI (`lens review export`)
-
-The UI must provide one-click `Export Review for Agent`, and the CLI must provide:
-
-```text
-lens review export [PATH] [--json | --markdown] [--include-resolved]
+```json
+{"schema_version":1,"worktree":"<path>","branch":"<refs/heads/name|HEAD@detached>","comments":[{"id":"...","severity":"Blocker","state":"published","path":"...","anchor":{"kind":"section","heading_path":["..."],"occurrence":0},"snippet":"...|null","snapshot_sha":"<sha>","body":"...","orphaned":false,"created_at":"<RFC3339>"}]}
 ```
 
-`export` as the first positional argument after `lens review` selects this subcommand (pass `./export` for a literal path named `export`). `--json` and `--markdown` are mutually exclusive; omitting both must default to `--markdown`. Passing both must exit non-zero on `stderr` with empty `stdout`. Exports must contain **only `published` comments** (plus `resolved` only with `--include-resolved`); **`draft` comments must never appear regardless of flags.** Ordering must be deterministic: severity (`Blocker` → `Question` → `Nit`), then file path (lexicographical), then same-file anchor position (**active section-anchored** in document order, then **active line-range** by `start_line`, `end_line`, `old` before `new`, then **`orphaned`** by original anchor key/line), then creation timestamp. Each entry must include ID, severity, state, file path, anchor, snippet (if any), snapshot SHA (if recorded), body, and `orphaned` flag. CLI export must work offline (browser closed, background service stopped) and exit `0` when empty (`{"schema_version":1,"worktree":"...","comments":[]}` for JSON; `No published review comments.` for Markdown). Invalid flags, missing/unreadable paths, non-worktree paths, or unreadable/corrupted local state must exit non-zero with a diagnostic on `stderr` and empty `stdout`.
+(`anchor` uses `{"kind":"lines","start_line":N,"end_line":M}` or `{"kind":"file"}` for the other kinds; `snippet` is `string|null`.) Empty export exits `0` (`comments: []` or `No published review comments.`). Invalid/conflicting flags, missing/unreadable paths, non-worktree paths, or unreadable/corrupted state must exit non-zero on `stderr` with empty `stdout`.
 
-- **Ex 8.1 (Draft exclusion & mixed ordering):** State has 2 `draft`, 1 `published` `Nit` (section), 1 `published` `Blocker` (line 10), 1 `published` `Blocker` (section §1), 1 `published` `Blocker` (orphaned), and 1 `resolved` `Question`. `--json` exits `0` emitting `[Blocker §1, Blocker line 10, Blocker orphaned, Nit]` (no drafts or resolved).
-- **Ex 8.2 (`--include-resolved`):** Same state with `--json --include-resolved` adds the resolved `Question` and still omits both drafts.
-- **Ex 8.3 (Default format & offline):** After `lens stop`, `lens review export` defaults to Markdown and exits `0`.
-- **Ex 8.4 (Empty export):** Zero published comments exits `0` with empty `comments: []` (JSON) or `No published review comments.` (Markdown).
-- **Ex 8.5 (Conflicting/invalid flag — fail):** Passing `--json --markdown` or `--yaml` exits non-zero on `stderr`, empty `stdout`.
-- **Ex 8.6 (Non-worktree path — fail):** `lens review export /tmp/plain` exits non-zero on `stderr`, empty `stdout`.
-- **Ex 8.7 (Missing path or corrupt state — fail):** `lens review export /no/such/path` or unreadable/corrupted state file exits non-zero on `stderr`, empty `stdout`.
+- **Ex 7.1 (Draft exclusion & same-file order):** `docs/a.md` has 2 `draft`, 1 `published` `Nit` (§2), 1 `published` `Blocker` (active §1), 1 `published` `Blocker` (`orphaned` §old); `lib/auth.rs` has 1 `published` `Blocker` (active line 10), 1 `published` `Blocker` (active file-level). `--json` emits `[docs/a.md Blocker §1, docs/a.md Blocker orphaned §old, lib/auth.rs Blocker line 10, lib/auth.rs Blocker file, docs/a.md Nit §2]`.
+- **Ex 7.2:** `lens review ./export` opens a literal path named `export` instead of running `export`.
+- **Ex 7.3:** After `lens stop`, `lens review export` defaults to Markdown and exits `0`.
+- **Ex 7.4:** Zero published comments exits `0` with `comments: []` (JSON) or `No published review comments.` (Markdown).
+- **Ex 7.5 (fail):** `--json --markdown` or `--yaml` exits non-zero on `stderr`, empty `stdout`.
+- **Ex 7.6 (fail):** `/tmp/plain`, `/no/such/path`, or corrupted state exits non-zero on `stderr`, empty `stdout`.
 
-### R9: Zero Repo Pollution & State Isolation
+### R8: Zero Repo Pollution & State Isolation
 
-Lens must never create, modify, or delete any file inside the target worktree or `.git/`. All persistent review state must live in the user-local state directory outside the repository with owner-only permissions where supported. State must be keyed strictly by `(canonical worktree path, branch ref name)` for named branches and `(canonical worktree path, "HEAD@detached")` for detached `HEAD`, isolating parallel worktrees and branches (while keeping commits on detached `HEAD` in one context). If the state directory cannot be created or written, Lens must exit non-zero with an actionable diagnostic and must **never** fall back to writing inside the repository.
+Lens must never create, modify, or delete any file inside the target worktree or `.git/`. All persistent review state must live in the user-local state directory outside the repo with owner-only permissions where supported, keyed by `(canonical worktree path, refs/heads/<branch>)` for named branches and `(canonical worktree path, "HEAD@detached")` for detached `HEAD`. Unwritable state dirs must exit non-zero on `stderr` and must **never** fall back to repo writes.
 
-- **Ex 9.1 (Clean repo):** After review, section marks, publish, and export, `git status` and `.git/` show zero Lens-created changes.
-- **Ex 9.2 (Parallel worktrees):** Publishing in `/repos/app.worktrees/feat-a` leaves `/repos/app` (`main`) export empty.
-- **Ex 9.3 (Detached `HEAD` continuity):** Committing on detached `HEAD` stays inside `HEAD@detached` without triggering a false branch-switch reset.
-- **Ex 9.4 (Unwritable state dir — fail):** Read-only state directory causes non-zero exit with diagnostic and zero repo writes.
+- **Ex 8.1:** After review, marks, publish, and export, `git status` and `.git/` show zero Lens writes.
+- **Ex 8.2:** Publishing in `feat-a` worktree leaves `main` worktree export empty.
+- **Ex 8.3:** Committing on detached `HEAD` stays inside `HEAD@detached` (no false branch-switch banner).
+- **Ex 8.4 (fail):** Read-only state dir exits non-zero with zero repo writes.
 
-### R10: Cross-Rule Races & Lifecycle
+### R9: Cross-Rule Races & Lifecycle
 
-1. **Commit racing with `Publish for Agent` or `Mark Reviewed`:** `Publish for Agent` must capture an immutable snapshot reference (SHA, anchor, snippet) at publish time; concurrent commits must trigger re-anchoring/`orphaned` checks on update without dropping comments. `Mark Reviewed` must advance `checkpoint_sha` only to the **displayed snapshot's `HEAD`**, never an unseen concurrent commit.
-2. **Branch switch mid-session:** Switching branches (or between a named branch and detached `HEAD`) must display a non-blocking banner naming old and new contexts, keep the old context's state untouched, and offer `Switch Review Context`. Switching must re-run `R2` base resolution (keeping explicit CLI `--base` if supplied) and load the new context's isolated state; if no common ancestor exists with that base, display an inline error without corrupting either context.
-3. **Concurrent browser tabs:** Persisted updates must sync across tabs for the same worktree without overwriting another tab's unsaved draft editor. Concurrent identical `publish`+`publish` or `resolve`+`resolve` must be idempotent (`HTTP 200`); conflicting stale-version mutations (e.g., `edit` racing with `publish`/`delete`) must return `HTTP 409` with a conflict notice and zero duplicate records.
-4. **`lens stop` mid-session:** Must drain in-flight requests within a bounded grace period, release listeners and watchers, persist all saved drafts/published comments/hashes/checkpoints, and restore them on next `lens review`.
+1. **Commit vs `Publish`/`Mark Reviewed`:** Both must bind strictly to the caller's displayed `snapshot_id` (never an unseen commit); published comments must retain immutable `snapshot_sha`/`snippet` and re-evaluate `orphaned` on apply.
+2. **Branch switch mid-session:** Switching branches (or named ↔ detached `HEAD`) must keep old state untouched and show `Branch changed from <old> to <new> — reload to switch context`; reloading must open the new context under `R2` (retaining explicit CLI `--base` if supplied; if incompatible, it must show an inline error without corrupting either context).
+3. **Multi-tab single-user behavior:** Persisted updates must sync across tabs without clobbering another tab's unsaved draft editor; concurrent `edit` on the same `draft` must resolve last-write-wins; concurrent `publish`+`publish` must be idempotent (`HTTP 200`, keeping first `snapshot_sha`/`snippet`); editing or deleting a draft already published in another tab must return `HTTP 409` with zero duplicates.
+4. **`lens stop` mid-session:** `lens stop` must drain in-flight review requests within a bounded grace period, release listeners and watchers, persist all drafts/published comments/section hashes/order metadata, and restore them on the next `lens review`.
 
-- **Ex 10.1 (Commit vs `Publish`):** Publishing §2 at `aaa1111` while agent commits `bbb2222` keeps the comment `published` at `aaa1111`, alerts `bbb2222`, and re-anchors (or marks `orphaned`) on apply.
-- **Ex 10.2 (Commit vs `Mark Reviewed`):** Reviewer sees `aaa1111` while `bbb2222` waits unapplied; whole-review `Mark Reviewed` advances `checkpoint_sha` to `aaa1111` (not `bbb2222`), preserving `bbb2222` in `Delta`.
-- **Ex 10.3 (Branch switch):** `git switch feat-b` during `feat-a` review keeps `feat-a` state untouched and shows `Branch changed from feat-a to feat-b — [Switch Review Context]`.
-- **Ex 10.4 (Two tabs — sync & conflict):** Tab A's unsaved §2 draft stays intact when Tab B reviews §1. If Tab A tries to edit a draft that Tab B just published, Tab A receives `HTTP 409` with a conflict notice and zero duplicate records.
-- **Ex 10.5 (`lens stop` durability):** Stop and reopen restores exact drafts, published comments, `checkpoint_sha`, and section states.
+- **Ex 9.1 (Commit vs `Publish`):** Publishing §2 on `aaa1111` while agent commits `bbb2222` keeps comment `published` at `aaa1111`, alerts `bbb2222`, and re-evaluates `orphaned` on apply.
+- **Ex 9.2 (Commit vs `Mark Reviewed`):** Marking §1 on displayed `aaa1111` while `bbb2222` waits hashes `aaa1111`, so `bbb2222`'s edit shows `Updated` after apply.
+- **Ex 9.3 (Branch switch & incompatible `--base`):** `git switch feat-b` during `feat-a` review keeps `feat-a` untouched and shows the banner; reloading with retained `--base` that shares no common ancestor with `feat-b` shows an inline error without corrupting either context.
+- **Ex 9.4 (Two tabs — LWW, idempotent publish & `409`):** Concurrent `edit`s on the same `draft` keep the last write; concurrent `publish`+`publish` returns `HTTP 200` keeping the original `snapshot_sha`/`snippet`; editing a draft already published in Tab B returns `HTTP 409` with zero duplicates; Tab A's unsaved §2 editor stays intact when Tab B marks §1 `Reviewed`.
+- **Ex 9.5 (`lens stop` durability):** Stop and reopen restores exact drafts, published comments, and section states.
 
 ## 4. System Sequence Diagrams
 
-### SSD-RW-1: Open, Mid-Review Commit & Delta Review
+### SSD-RW-1: Open, Mid-Review Commit & In-Place Apply
 
 ```mermaid
 sequenceDiagram
@@ -195,21 +162,18 @@ sequenceDiagram
     Reviewer->>Lens: lens review with optional path and base
     Lens-->>Reviewer: Print authenticated loopback URL
     Reviewer->>Browser: Open URL with session token
-    Browser->>Lens: Request workbench and Docs-first file list
-    Lens-->>Browser: Return grouped files, checkpoint, and section states
-    Reviewer->>Browser: Mark section 1 Reviewed
-    Browser->>Lens: Persist section 1 hash for displayed snapshot
+    Browser->>Lens: Request workbench and Docs-first changed-file list
+    Lens-->>Browser: Return grouped files, snapshot ID, and section states
+    Reviewer->>Browser: Open spec file and mark section 1 Reviewed
+    Browser->>Lens: Persist section 1 hash with displayed snapshot ID
     Lens-->>Browser: Confirm section 1 Reviewed
 
     Agent->>Lens: Save or commit edit in worktree
     Lens-->>Browser: Push coalesced update notification
-    Browser-->>Reviewer: Show sticky banner with View Delta and Apply & Stay Here
-    Reviewer->>Browser: Click View Delta
-    Browser->>Lens: Request delta from checkpoint to latest snapshot
-    Lens-->>Browser: Return delta without advancing checkpoint
-    Reviewer->>Browser: Click whole-review Mark Reviewed
-    Browser->>Lens: Advance checkpoint to displayed HEAD
-    Lens-->>Browser: Confirm updated checkpoint and section states
+    Browser-->>Reviewer: Show sticky banner with Apply & Stay Here
+    Reviewer->>Browser: Click Apply & Stay Here
+    Browser->>Lens: Request latest snapshot
+    Lens-->>Browser: Return updated view preserving scroll, anchor, and drafts
 ```
 
 ### SSD-RW-2: Draft Comment, Publish & Agent CLI Export
@@ -221,15 +185,15 @@ sequenceDiagram
     participant Lens
     actor Agent
 
-    Reviewer->>Browser: Create Blocker comment on section 2
-    Browser->>Lens: Save comment in draft state
+    Reviewer->>Browser: Create Blocker comment on section 2 or source line 42
+    Browser->>Lens: Save draft comment with displayed snapshot ID
     Lens-->>Browser: Confirm draft saved
 
     Agent->>Lens: lens review export --json
     Lens-->>Agent: Exit 0 with empty comments array
 
     Reviewer->>Browser: Click Publish for Agent
-    Browser->>Lens: Transition draft to published with snapshot SHA
+    Browser->>Lens: Transition draft to published with displayed snapshot ID
     Lens-->>Browser: Confirm published state
 
     Agent->>Lens: lens review export --json
@@ -240,8 +204,8 @@ sequenceDiagram
 
 | ID | Operation | Preconditions | Postconditions | Failures |
 |---|---|---|---|---|
-| `OC-RW-1` | `open_review_workbench(path?, base?)` | Non-bare Git worktree with ≥1 commit; writable state dir; resolvable `base` sharing common ancestor with `HEAD`. | Isolated token session active; `checkpoint_sha` initialized to `HEAD` if absent (or unreachable warning + fallback); Docs-first list ready; other sessions unchanged. | Non-zero exit on `stderr`: bad path, non-worktree/bare, unborn `HEAD`, bad `--base`/no base, unrelated histories, unwritable state dir. |
-| `OC-RW-2` | `apply_worktree_update(token, mode)` | Valid token; newer snapshot pending. | Returns updated view (`Rendered`, `Diff vs. base`, or `Delta`); updates section statuses and comment re-anchor/`orphaned` flags; never advances `checkpoint_sha`. | `HTTP 401` bad token; `HTTP 404` disallowed path (traversal, `.git/`, symlink, ignored, untracked hidden, non-regular); fallback to `Diff vs. base` if checkpoint unreachable. |
-| `OC-RW-3` | `mark_reviewed(token, scope)` | Valid token; valid `scope` (section/file/whole-review); authorized path. | Hashes targeted sections from **displayed snapshot** as `Reviewed`; only whole-review scope advances `checkpoint_sha` to displayed `HEAD`; syncs across tabs. | `HTTP 401` bad token; `HTTP 400` invalid scope or section key; `HTTP 404` unauthorized path. |
-| `OC-RW-4` | `mutate_review_comment(token, action)` | Valid token; authorized anchor path; non-empty body on create/edit; valid severity and range (`1 <= start <= end`). | Create → `draft`; `edit`/`delete` on `draft` only; `publish` → `published` with snapshot SHA/snippet (idempotent); `resolve` → `resolved` (idempotent); persisted and synced across tabs. | `HTTP 401` bad token; `HTTP 400` empty body/bad severity/bad range; `HTTP 404` unauthorized anchor; `HTTP 409` illegal transition or stale concurrent mutation. |
-| `OC-RW-5` | `export_published_review(path?, format?, include_resolved)` | Git worktree path; `format` omitted (`markdown`), `markdown`, or `json` (mutually exclusive). | Reads local state offline; outputs strictly `published` (plus `resolved` if flagged) in deterministic `R8` order; never outputs `draft`; exits `0`. | Non-zero exit on `stderr` + empty `stdout`: invalid/conflicting format, missing/unreadable path, non-worktree, unreadable/corrupt state. |
+| `OC-RW-1` | `open_review_workbench(path?, base?)` | Valid worktree (`R1`), resolvable `base` (`R2`), writable state dir (`R8`). | Isolated token session active; Docs-first list ready; other sessions unchanged. | Per `R1`, `R2`, `R8`. |
+| `OC-RW-2` | `apply_worktree_update(token, path)` | Valid token (`R1`); authorized path (`R3`). | Returns latest native view or deleted-file notice (`R3`); updates section statuses (`R5`) and `orphaned` flags (`R6`). | Per `R1`, `R3`. |
+| `OC-RW-3` | `mark_reviewed(token, path, scope, snapshot_id)` | Valid token (`R1`); authorized path (`R3`); valid `scope`/key and `snapshot_id` (`R5`). | Persists normalized section hashes for displayed snapshot; syncs across tabs (`R9.3`). | Per `R1`, `R3`, `R5`. |
+| `OC-RW-4` | `mutate_review_comment(token, action, snapshot_id?)` | Valid token (`R1`); valid anchor, body, severity, transition, and `snapshot_id` (`R6`). | Applies `draft`/`published` mutation (`R6`), persists outside repo (`R8`), syncs across tabs (`R9.3`). | Per `R1`, `R6`, `R9.3`. |
+| `OC-RW-5` | `export_published_review(path?, format?)` | Valid worktree, mutually exclusive format (`R7`), readable state (`R8`). | Offline deterministic export of strictly `published` comments per `R7` schema; exits `0`. | Per `R7`. |
