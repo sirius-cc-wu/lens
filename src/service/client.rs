@@ -730,6 +730,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stop_when_connect_persistently_resets_then_times_out_without_reporting_not_running() {
+        let _fixture = TestRuntime::new("reset-timeout");
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let observed_attempts = attempts.clone();
+        let connect_mock = move || {
+            observed_attempts.fetch_add(1, Ordering::SeqCst);
+            async move {
+                Err(EndpointError::io(
+                    "connect",
+                    io::Error::new(io::ErrorKind::ConnectionReset, "connection reset by peer"),
+                ))
+            }
+        };
+
+        let outcome = stop_background_service_with(connect_mock, Duration::from_millis(60)).await;
+
+        assert!(matches!(
+            outcome,
+            Err(ClientError::StopAcknowledgmentTimeout)
+        ));
+        assert!(attempts.load(Ordering::SeqCst) > 1);
+    }
+
+    #[tokio::test]
     async fn concurrent_stops_when_service_running_then_all_clients_succeed_and_service_stops() {
         // Arrange
         let mut fixture = TestRuntime::new("concurrent-stops");
