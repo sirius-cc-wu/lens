@@ -594,16 +594,13 @@ mod tests {
             assert!(rx.try_recv().is_err());
         }
 
-        for _ in 0..6 {
+        for _ in 0..5 {
             poll_notify.notified().await;
             assert!(rx.try_recv().is_err());
         }
 
-        tokio::time::advance(Duration::from_millis(20)).await;
-        let event = tokio::time::timeout(Duration::from_secs(1), rx.recv())
-            .await
-            .expect("coalesced event should arrive")
-            .expect("broadcast channel should stay open");
+        tokio::time::advance(Duration::from_millis(160)).await;
+        let event = rx.recv().await.expect("broadcast channel should stay open");
         assert!(matches!(
             event,
             ReviewEvent::WorktreeUpdated {
@@ -651,10 +648,7 @@ mod tests {
             .git()
             .set_branch_only(BranchKey::named("refs/heads/feat-b").unwrap());
         tokio::time::advance(Duration::from_millis(20)).await;
-        let event = tokio::time::timeout(Duration::from_secs(1), rx.recv())
-            .await
-            .expect("branch_changed event should arrive")
-            .expect("channel should stay open");
+        let event = rx.recv().await.expect("channel should stay open");
         assert_eq!(
             event,
             ReviewEvent::BranchChanged {

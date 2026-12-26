@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use axum::{body::HttpBody, http::StatusCode};
 use serde_json::json;
 
@@ -256,9 +258,9 @@ async fn events_stream_then_emits_formatted_sse_frames_for_worktree_branch_and_s
 
     let mut collected = String::new();
     while !collected.contains("event:state_synced\n") {
-        let chunk = body
-            .data()
+        let chunk = tokio::time::timeout(Duration::from_secs(2), body.data())
             .await
+            .expect("sse frame should arrive within timeout")
             .expect("sse stream should remain open")
             .expect("sse chunk should decode");
         collected.push_str(&String::from_utf8_lossy(&chunk));

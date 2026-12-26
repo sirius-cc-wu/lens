@@ -265,7 +265,10 @@ impl TempWorktree {
 
 impl Drop for TempWorktree {
     fn drop(&mut self) {
-        let tracked = self.guarded_paths.get_mut().unwrap();
+        let tracked = self
+            .guarded_paths
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner());
         for path in tracked.iter().rev() {
             if let Ok(meta) = fs::symlink_metadata(path) {
                 let restore = if meta.is_dir() { 0o700 } else { 0o600 };
@@ -745,7 +748,7 @@ pub(crate) async fn response_text(response: Response) -> String {
     String::from_utf8(bytes).unwrap()
 }
 
-pub(crate) async fn response_json(response: Response) -> Value {
+async fn response_json(response: Response) -> Value {
     let text = response_text(response).await;
     serde_json::from_str(&text).unwrap()
 }

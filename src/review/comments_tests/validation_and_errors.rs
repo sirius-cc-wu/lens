@@ -173,8 +173,8 @@ async fn invalid_comment_requests_then_return_expected_status_and_error_code() {
 }
 
 #[tokio::test]
-async fn puml_line_comment_succeeds_and_frozen_branch_rejects_new_comment() {
-    let (_wt, harness) = validation_fixture("comments-puml-frozen");
+async fn puml_line_comment_then_creates_draft() {
+    let (_wt, harness) = validation_fixture("comments-puml");
 
     let (created_status, _) = harness
         .post_json(
@@ -183,8 +183,13 @@ async fn puml_line_comment_succeeds_and_frozen_branch_rejects_new_comment() {
         )
         .await;
     assert_eq!(created_status, StatusCode::CREATED);
+}
 
+#[tokio::test]
+async fn frozen_branch_comment_creation_then_returns_409_branch_changed() {
+    let (_wt, harness) = validation_fixture("comments-frozen");
     harness.state().context.write().unwrap().branch_frozen = true;
+
     let (frozen_status, frozen) = harness
         .post_json(
             "/review/comments",
@@ -238,16 +243,14 @@ async fn utf8_section_snippet_then_truncates_on_char_boundary_and_rolls_back_on_
 }
 
 #[tokio::test]
-async fn oversized_file_comment_returns_400_and_unknown_snapshot_publish_returns_409() {
-    let wt = TempWorktree::new("comments-oversized-mismatch");
-    wt.write("lib/a.rs", b"fn a() {}\n");
+async fn oversized_file_comment_then_returns_400_invalid_anchor() {
+    let wt = TempWorktree::new("comments-oversized");
     wt.write(
         "lib/huge.rs",
         &vec![b'a'; MAX_REVIEW_FILE_BYTES as usize + 1],
     );
     let ws = SnapshotBuilder::new()
-        .tracked(["lib/a.rs", "lib/huge.rs"])
-        .modified("lib/a.rs")
+        .tracked(["lib/huge.rs"])
         .modified("lib/huge.rs")
         .build(wt.root());
     let harness = ReviewTestHarness::new(ws);
@@ -260,6 +263,17 @@ async fn oversized_file_comment_returns_400_and_unknown_snapshot_publish_returns
         .await;
     assert_eq!(oversized_status, StatusCode::BAD_REQUEST);
     assert_eq!(oversized["error"], "invalid_anchor");
+}
+
+#[tokio::test]
+async fn unknown_snapshot_publish_then_returns_409_snapshot_mismatch() {
+    let wt = TempWorktree::new("comments-publish-mismatch");
+    wt.write("lib/a.rs", b"fn a() {}\n");
+    let ws = SnapshotBuilder::new()
+        .tracked(["lib/a.rs"])
+        .modified("lib/a.rs")
+        .build(wt.root());
+    let harness = ReviewTestHarness::new(ws);
 
     let (_, created) = harness
         .post_json(

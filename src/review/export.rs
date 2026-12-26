@@ -721,6 +721,7 @@ mod tests {
     async fn export_http_route_then_serves_markdown_and_json_in_live_section_order() {
         let (_wt, harness) = export_http_fixture("export-http-formats");
 
+        let mut default_md = None;
         for (uri, expected_ct) in [
             ("/review/export", "text/markdown; charset=utf-8"),
             (
@@ -753,6 +754,11 @@ mod tests {
                 assert!(body.starts_with("# Review Comments\n"));
                 assert!(!body.contains("draft hidden"));
                 assert!(body.find("§ First").unwrap() < body.find("§ Second").unwrap());
+                if let Some(expected) = &default_md {
+                    assert_eq!(&body, expected);
+                } else {
+                    default_md = Some(body);
+                }
             }
         }
     }
