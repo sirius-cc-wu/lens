@@ -163,9 +163,14 @@ async fn workbench_shell_and_view_then_escape_untrusted_strings_and_avoid_cdns()
     assert!(!shell_html.contains("cdn."));
     for asset in [
         "/katex.css",
+        "/document-content.css",
         "/review.css",
         "/katex.js",
         "/mermaid.js",
+        "/viewer-media.js",
+        "/review-preservation.js",
+        "/review-sse.js",
+        "/review-comments.js",
         "/review.js",
     ] {
         assert!(shell_html.contains(&format!(r#"{asset}?token={TEST_TOKEN}"#)));
@@ -187,7 +192,12 @@ async fn static_workbench_assets_then_return_expected_content_types_and_headers(
 
     for (asset, content_type) in [
         ("/review.js", "text/javascript; charset=utf-8"),
+        ("/review-preservation.js", "text/javascript; charset=utf-8"),
+        ("/review-sse.js", "text/javascript; charset=utf-8"),
+        ("/review-comments.js", "text/javascript; charset=utf-8"),
         ("/review.css", "text/css; charset=utf-8"),
+        ("/viewer-media.js", "text/javascript; charset=utf-8"),
+        ("/document-content.css", "text/css; charset=utf-8"),
         ("/katex.css", "text/css; charset=utf-8"),
         ("/katex.js", "text/javascript; charset=utf-8"),
         ("/mermaid.js", "text/javascript; charset=utf-8"),

@@ -288,11 +288,18 @@ async function startReviewFixture() {
   };
 
   const openReview = async () => {
-    const result = await runCommand(lensBinary, ["review", repoDir, "--base", "main"], { env });
-    if (result.status !== 0) {
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      const result = await runCommand(lensBinary, ["review", repoDir, "--base", "main"], { env });
+      if (result.status === 0) {
+        return result.stdout.trim();
+      }
+      if (result.stderr.includes("Lens background service is stopping") && attempt < 19) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        continue;
+      }
       throw new Error(`lens review failed (${result.status}): ${result.stderr}`);
     }
-    return result.stdout.trim();
+    throw new Error("lens review failed after exhausting stop-drain retries");
   };
 
   const exportComments = async (flags) =>

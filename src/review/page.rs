@@ -305,6 +305,7 @@ pub(super) fn render_workbench_shell(
   <meta name="referrer" content="no-referrer">
   <title>{title}</title>
   <link rel="stylesheet" href="/katex.css?token={token}">
+  <link rel="stylesheet" href="/document-content.css?token={token}">
   <link rel="stylesheet" href="/review.css?token={token}">
 </head>
 <body>
@@ -328,6 +329,9 @@ pub(super) fn render_workbench_shell(
   </div>
   <script src="/katex.js?token={token}"></script>
   <script src="/mermaid.js?token={token}"></script>
+  <script src="/viewer-media.js?token={token}"></script>
+  <script src="/review-preservation.js?token={token}"></script>
+  <script src="/review-sse.js?token={token}"></script>
   <script src="/review-comments.js?token={token}"></script>
   <script src="/review.js?token={token}"></script>
 </body>

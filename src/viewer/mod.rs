@@ -12,8 +12,9 @@ mod state;
 
 pub(crate) use capability::inject_capability;
 pub(crate) use page::{
-    content_security_policy, embedded_asset, format_byte_size, format_oversized_notice_message,
-    katex_script, katex_stylesheet, mermaid_script, render_source_table_rows,
+    content_security_policy, document_content_stylesheet, embedded_asset, format_byte_size,
+    format_oversized_notice_message, katex_script, katex_stylesheet, mermaid_script,
+    render_source_table_rows, viewer_media_script,
 };
 pub(crate) use rendering::{renderer_client, request_diagram};
 use routes::router;

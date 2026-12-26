@@ -11,9 +11,9 @@ use axum::{
 
 use super::{
     page::{
-        app_script, app_stylesheet, content_security_policy, document_unavailable_page,
-        format_oversized_notice_message, katex_script, katex_stylesheet, mermaid_script, page,
-        source_notice_page, source_page, SourceNotice,
+        app_script, app_stylesheet, content_security_policy, document_content_stylesheet,
+        document_unavailable_page, format_oversized_notice_message, katex_script, katex_stylesheet,
+        mermaid_script, page, source_notice_page, source_page, viewer_media_script, SourceNotice,
     },
     rendering::request_diagram,
     state::ViewerState,
@@ -27,7 +27,12 @@ pub(super) fn router(state: Arc<ViewerState>) -> Router {
         .route("/revisions/*document_id", get(document_revision))
         .route("/source/*source_path", get(source_view))
         .route("/source-revisions/*source_path", get(source_revision))
+        .route(
+            "/document-content.css",
+            get(document_content_stylesheet_route),
+        )
         .route("/app.css", get(stylesheet))
+        .route("/viewer-media.js", get(viewer_media_script_route))
         .route("/app.js", get(script))
         .route("/katex.css", get(katex_stylesheet_route))
         .route("/katex.js", get(katex_script_route))
@@ -194,10 +199,24 @@ fn html_csp_response(body: String) -> Response {
         .into_response()
 }
 
+async fn document_content_stylesheet_route() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+        document_content_stylesheet(),
+    )
+}
+
 async fn stylesheet() -> impl IntoResponse {
     (
         [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
         app_stylesheet(),
+    )
+}
+
+async fn viewer_media_script_route() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        viewer_media_script(),
     )
 }
 
@@ -349,7 +368,9 @@ mod tests {
             "/",
             "/documents/README.md",
             "/revisions/README.md",
+            "/document-content.css",
             "/app.css",
+            "/viewer-media.js",
             "/app.js",
             "/mermaid.js",
             "/diagrams/0/0",
