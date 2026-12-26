@@ -231,9 +231,16 @@ fn remove_verified_stale_socket(path: &Path) -> Result<(), EndpointError> {
             ),
         });
     }
-    let verified = fs::symlink_metadata(path).map_err(|source| {
-        EndpointError::io("Could not recheck a stale Lens command endpoint", source)
-    })?;
+    let verified = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => {
+            return Err(EndpointError::io(
+                "Could not recheck a stale Lens command endpoint",
+                source,
+            ));
+        }
+    };
     if !verified.file_type().is_socket()
         || verified.uid() != owner
         || verified.dev() != metadata.dev()
@@ -244,12 +251,14 @@ fn remove_verified_stale_socket(path: &Path) -> Result<(), EndpointError> {
             reason: "the endpoint changed during stale-socket verification".to_owned(),
         });
     }
-    fs::remove_file(path).map_err(|source| {
-        if source.kind() == std::io::ErrorKind::NotFound {
-            return EndpointError::AlreadyOwned;
-        }
-        EndpointError::io("Could not remove a stale Lens command endpoint", source)
-    })
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(EndpointError::io(
+            "Could not remove a stale Lens command endpoint",
+            source,
+        )),
+    }
 }
 
 fn authorize_user(peer: u32, owner: u32) -> Result<(), EndpointError> {
@@ -280,7 +289,7 @@ mod tests {
 
     use super::{
         acquire_lock, authorize, authorize_user, claim_at, connect_at, effective_user_id,
-        prepare_runtime_directory, EndpointError,
+        prepare_runtime_directory, remove_verified_stale_socket, EndpointError,
     };
 
     #[tokio::test]
@@ -551,6 +560,35 @@ mod tests {
         // Assert
         assert!(listener.is_ok());
         drop(listener);
+        fs::remove_dir_all(root).expect("test fixture should be removable");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_stale_socket_removals_then_all_contenders_succeed() {
+        let (root, path) = endpoint_fixture("concurrent-stale-remove");
+        let stale = StdUnixListener::bind(&path).expect("stale socket should bind");
+        drop(stale);
+
+        let contenders = 8;
+        let barrier = Arc::new(Barrier::new(contenders));
+        let mut handles = Vec::with_capacity(contenders);
+        for _ in 0..contenders {
+            let barrier = barrier.clone();
+            let path = path.clone();
+            handles.push(tokio::spawn(async move {
+                barrier.wait().await;
+                remove_verified_stale_socket(&path)
+            }));
+        }
+
+        for handle in handles {
+            let result = handle.await.expect("removal task should complete");
+            assert!(
+                result.is_ok(),
+                "concurrent stale socket removal should succeed: {result:?}"
+            );
+        }
+        assert!(!path.exists());
         fs::remove_dir_all(root).expect("test fixture should be removable");
     }
 

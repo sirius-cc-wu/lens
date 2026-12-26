@@ -75,7 +75,7 @@ pub(crate) async fn run_background_service() -> Result<(), EndpointError> {
     }
 
     let drain_deadline = tokio::time::Instant::now() + SHUTDOWN_DRAIN_TIMEOUT;
-    loop {
+    while !connections.is_empty() {
         tokio::select! {
             connection = listener.accept() => {
                 let connection = connection?;
@@ -86,11 +86,7 @@ pub(crate) async fn run_background_service() -> Result<(), EndpointError> {
                     }
                 });
             }
-            Some(_) = connections.join_next(), if !connections.is_empty() => {
-                if connections.is_empty() {
-                    break;
-                }
-            }
+            Some(_) = connections.join_next(), if !connections.is_empty() => {}
             _ = tokio::time::sleep_until(drain_deadline) => {
                 break;
             }
