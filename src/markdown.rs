@@ -38,13 +38,6 @@ pub(crate) const LENS_OPTIONS: Options = Options::ENABLE_TABLES
     .union(Options::ENABLE_HEADING_ATTRIBUTES)
     .union(Options::ENABLE_MATH);
 
-#[derive(Clone, Debug)]
-pub(crate) struct SectionWrapper<'a> {
-    pub(crate) key_id: &'a str,
-    pub(crate) state: &'a str,
-    pub(crate) level: u8,
-}
-
 pub fn render(
     markdown: &str,
     document_id: usize,
@@ -68,30 +61,7 @@ pub fn render(
             )
         },
         None,
-        &[],
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn render_review_markdown_with_sections(
-    markdown: &str,
-    current_path: &str,
-    snapshot_id: u64,
-    diagram_url_prefix: &str,
-    diagram_key_for: impl Fn(usize) -> String,
-    is_authorized_link: impl Fn(&str) -> bool,
-    preamble: Option<SectionWrapper<'_>>,
-    headings: &[SectionWrapper<'_>],
-) -> RenderedDocument {
-    render_markdown_with_hooks(
-        markdown,
-        diagram_key_for,
-        diagram_url_prefix,
-        |destination| {
-            resolve_review_link(destination, current_path, snapshot_id, &is_authorized_link)
-        },
-        preamble,
-        headings,
+        |_| None,
     )
 }
 
@@ -109,22 +79,13 @@ pub(crate) fn is_section_container_end(tag: &TagEnd) -> bool {
     )
 }
 
-fn section_open_html(wrapper: &SectionWrapper<'_>) -> String {
-    format!(
-        r#"<section class="review-section" data-section-key="{}" data-section-state="{}" data-heading-level="{}">"#,
-        escape_html(wrapper.key_id),
-        escape_html(wrapper.state),
-        wrapper.level,
-    )
-}
-
-fn render_markdown_with_hooks(
+pub(crate) fn render_markdown_with_hooks(
     markdown: &str,
     diagram_key_for: impl Fn(usize) -> String,
     diagram_url_prefix: &str,
     resolve_destination: impl Fn(&str) -> String,
-    preamble: Option<SectionWrapper<'_>>,
-    headings: &[SectionWrapper<'_>],
+    preamble_wrapper: Option<(String, &'static str)>,
+    mut heading_wrapper: impl FnMut(usize) -> Option<(String, &'static str)>,
 ) -> RenderedDocument {
     let frontmatter = frontmatter(markdown);
     let parser = Parser::new_ext(frontmatter.body, LENS_OPTIONS).into_offset_iter();
@@ -134,7 +95,10 @@ fn render_markdown_with_hooks(
     let mut image_depth: usize = 0;
     let mut container_depth: usize = 0;
     let mut heading_index: usize = 0;
-    let mut section_open = preamble.is_some();
+    let (preamble_open, mut active_close) = match preamble_wrapper {
+        Some((open, close)) => (Some(open), Some(close)),
+        None => (None, None),
+    };
 
     for (event, _range) in parser {
         if let Some(block) = intercepted_block.as_mut() {
@@ -258,12 +222,12 @@ fn render_markdown_with_hooks(
                 attrs: _,
             }) => {
                 if container_depth == 0 {
-                    if let Some(wrapper) = headings.get(heading_index) {
-                        if section_open {
-                            events.push(Event::Html("</section>".into()));
+                    if let Some((open, close)) = heading_wrapper(heading_index) {
+                        if let Some(prev_close) = active_close.take() {
+                            events.push(Event::Html(prev_close.into()));
                         }
-                        events.push(Event::Html(section_open_html(wrapper).into()));
-                        section_open = true;
+                        events.push(Event::Html(open.into()));
+                        active_close = Some(close);
                         heading_index += 1;
                     }
                 }
@@ -279,13 +243,12 @@ fn render_markdown_with_hooks(
         }
     }
 
-    if section_open {
-        events.push(Event::Html("</section>".into()));
+    if let Some(prev_close) = active_close.take() {
+        events.push(Event::Html(prev_close.into()));
     }
 
-    let mut html = match preamble {
-        Some(wrapper) => {
-            let mut buffer = section_open_html(&wrapper);
+    let mut html = match preamble_open {
+        Some(mut buffer) => {
             buffer.push_str(&frontmatter.html);
             buffer
         }
@@ -500,7 +463,7 @@ pub fn render_standalone_plantuml(document_id: usize, source: &str) -> RenderedD
     }
 }
 
-pub(crate) fn render_review_standalone_plantuml(
+pub(crate) fn render_standalone_plantuml_with_url(
     diagram_url_prefix: &str,
     diagram_key: &str,
     source: &str,
@@ -575,43 +538,7 @@ fn resolve_link(
     destination.to_owned()
 }
 
-fn resolve_review_link(
-    destination: &str,
-    current_path: &str,
-    snapshot_id: u64,
-    is_authorized_link: impl Fn(&str) -> bool,
-) -> String {
-    let (path, suffix) = split_link_suffix(destination);
-    if path.is_empty() {
-        return destination.to_owned();
-    }
-
-    let Some(candidate) = normalize_relative_link(current_path, path) else {
-        return destination.to_owned();
-    };
-    if !is_authorized_link(&candidate) {
-        return destination.to_owned();
-    }
-
-    let encoded = encode_route_path(&candidate);
-    if crate::target::document_kind(Path::new(&candidate)).is_some()
-        || is_valid_source_suffix(suffix)
-    {
-        return format!(
-            "/review/view/{encoded}{}",
-            with_snapshot_query(suffix, snapshot_id)
-        );
-    }
-
-    destination.to_owned()
-}
-
-fn with_snapshot_query(suffix: &str, snapshot_id: u64) -> String {
-    let fragment = suffix.find('#').map_or("", |pos| &suffix[pos..]);
-    format!("?snapshot_id={snapshot_id}{fragment}")
-}
-
-fn is_valid_source_suffix(suffix: &str) -> bool {
+pub(crate) fn is_valid_source_suffix(suffix: &str) -> bool {
     if suffix.is_empty() {
         return true;
     }
@@ -637,7 +564,7 @@ fn parse_positive_line_number(value: &str) -> Option<u32> {
     value.parse::<u32>().ok().filter(|line| *line >= 1)
 }
 
-fn split_link_suffix(destination: &str) -> (&str, &str) {
+pub(crate) fn split_link_suffix(destination: &str) -> (&str, &str) {
     let suffix_start = destination
         .char_indices()
         .find_map(|(index, character)| matches!(character, '#' | '?').then_some(index));
@@ -671,30 +598,9 @@ mod tests {
     use std::{collections::BTreeSet, fs, path::PathBuf};
 
     use super::{
-        render, render_review_markdown_with_sections, render_review_standalone_plantuml,
-        render_standalone_plantuml, RenderedDocument,
+        render, render_standalone_plantuml, render_standalone_plantuml_with_url, RenderedDocument,
     };
     use crate::source_link::SourceLinkResolver;
-
-    fn render_review_markdown(
-        markdown: &str,
-        current_path: &str,
-        snapshot_id: u64,
-        diagram_url_prefix: &str,
-        diagram_key_for: impl Fn(usize) -> String,
-        is_authorized_link: impl Fn(&str) -> bool,
-    ) -> RenderedDocument {
-        render_review_markdown_with_sections(
-            markdown,
-            current_path,
-            snapshot_id,
-            diagram_url_prefix,
-            diagram_key_for,
-            is_authorized_link,
-            None,
-            &[],
-        )
-    }
 
     fn render_test(
         markdown: &str,
@@ -2065,122 +1971,18 @@ mod tests {
         assert!(!document.html.contains("data-math-block"));
     }
 
-    fn render_review_links(md: &str, snap_id: u64, allowed: &[&str]) -> String {
-        let prefix = format!("/review/diagrams/{snap_id}");
-        render_review_markdown(
-            md,
-            "docs/spec.md",
-            snap_id,
-            &prefix,
-            |idx| format!("key-{idx}"),
-            |path| allowed.contains(&path),
-        )
-        .html
-    }
-
     #[test]
-    fn review_markdown_relative_links_then_rewrite_with_snapshot_id_before_fragment() {
-        let markdown = concat!(
-            "[Doc](other.md#sec-1) ",
-            "[Diagram](../diagrams/arch.puml#top) ",
-            "[Code](../src/lib.rs#L10-L20)"
-        );
-
-        let html = render_review_links(
-            markdown,
-            7,
-            &["docs/other.md", "diagrams/arch.puml", "src/lib.rs"],
-        );
-
-        assert!(html.contains(r#"href="/review/view/docs/other.md?snapshot_id=7#sec-1""#));
-        assert!(html.contains(r#"href="/review/view/diagrams/arch.puml?snapshot_id=7#top""#));
-        assert!(html.contains(r#"href="/review/view/src/lib.rs?snapshot_id=7#L10-L20""#));
-    }
-
-    #[test]
-    fn review_markdown_authored_query_parameters_then_strip_while_preserving_fragment() {
-        let markdown = concat!(
-            "[Token](other.md?token=fake#sec-1) ",
-            "[Format](other.md?format=json#sec-2) ",
-            "[Snapshot](other.md?snapshot_id=99&extra=1#sec-3) ",
-            "[Plain](other.md?snapshot_id=99)"
-        );
-
-        let html = render_review_links(markdown, 3, &["docs/other.md"]);
-
-        assert!(html.contains(r#"href="/review/view/docs/other.md?snapshot_id=3#sec-1""#));
-        assert!(html.contains(r#"href="/review/view/docs/other.md?snapshot_id=3#sec-2""#));
-        assert!(html.contains(r#"href="/review/view/docs/other.md?snapshot_id=3#sec-3""#));
-        assert!(html.contains(r#"href="/review/view/docs/other.md?snapshot_id=3""#));
-        assert!(!html.contains("token=fake"));
-        assert!(!html.contains("format=json"));
-        assert!(!html.contains("snapshot_id=99"));
-        assert!(!html.contains("extra=1"));
-    }
-
-    #[test]
-    fn review_markdown_authorized_dotfile_link_then_rewrites_to_review_view() {
-        let html = render_review_links(
-            "[Workflow](../.github/workflows/ci.yml#L12)",
-            4,
-            &[".github/workflows/ci.yml"],
-        );
-
-        assert!(html.contains(r#"href="/review/view/.github/workflows/ci.yml?snapshot_id=4#L12""#));
-    }
-
-    #[test]
-    fn review_markdown_unauthorized_external_and_invalid_source_links_then_stay_unrewritten() {
-        let markdown = concat!(
-            "[Secret](../secret.rs) ",
-            "[External](https://example.com/docs/a.md) ",
-            "[BadLine](../src/lib.rs#Lx) ",
-            "[Reversed](../src/lib.rs#L60-L42) ",
-            "[Zero](../src/lib.rs#L0)"
-        );
-
-        let html = render_review_links(markdown, 5, &["src/lib.rs"]);
-
-        assert!(html.contains(r#"href="../secret.rs""#));
-        assert!(html.contains(r#"href="https://example.com/docs/a.md""#));
-        assert!(html.contains(r#"href="../src/lib.rs#Lx""#));
-        assert!(html.contains(r#"href="../src/lib.rs#L60-L42""#));
-        assert!(html.contains(r#"href="../src/lib.rs#L0""#));
-        assert!(!html.contains("/review/view/"));
-    }
-
-    #[test]
-    fn review_markdown_plantuml_block_then_uses_configured_prefix_and_diagram_key() {
-        let markdown = concat!(
-            "```plantuml\n@startuml\nA -> B\n@enduml\n```\n\n",
-            "```plantuml\n@startuml\nB -> C\n@enduml\n```"
-        );
-
-        let document = render_review_markdown(
-            markdown,
-            "docs/spec.md",
-            9,
-            "/review/diagrams/9/",
-            |idx| format!("hash-{idx}"),
-            |_| false,
-        );
-
-        assert_eq!(document.diagrams.len(), 2);
-        assert!(document.html.contains(r#"src="/review/diagrams/9/hash-0""#));
-        assert!(document.html.contains(r#"src="/review/diagrams/9/hash-1""#));
-    }
-
-    #[test]
-    fn review_standalone_plantuml_then_uses_configured_prefix_and_diagram_key() {
+    fn standalone_plantuml_with_url_then_uses_configured_prefix_and_diagram_key() {
         let source = "@startuml\nAlice -> Bob\n@enduml";
 
-        let document = render_review_standalone_plantuml("/review/diagrams/12/", "abc123", source);
+        let document =
+            render_standalone_plantuml_with_url("/diagrams/custom/12/", "abc123", source);
 
         assert_eq!(document.diagrams.len(), 1);
         assert_eq!(document.diagrams[0].source, source);
         assert!(document
             .html
-            .contains(r#"src="/review/diagrams/12/abc123""#));
+            .contains(r#"src="/diagrams/custom/12/abc123""#));
     }
 
     #[test]
@@ -2199,113 +2001,6 @@ mod tests {
         let (fm_unclosed, body_unclosed) = super::split_frontmatter_body(unclosed);
         assert_eq!(fm_unclosed, "");
         assert_eq!(body_unclosed, unclosed);
-    }
-
-    #[test]
-    fn review_markdown_with_sections_then_preserves_cross_section_references_and_footnotes() {
-        let markdown = concat!(
-            "---\ntitle: Spec\n---\n\nIntro\n\n",
-            "# First\n\nSee [Guide][guide] and note[^1].\n\n",
-            "> ## Quoted\n\n",
-            "```bash\n# comment\n```\n\n",
-            "Second\n------\n\n[guide]: other.md\n\n[^1]: Cross-section note.\n"
-        );
-        let headings = [
-            super::SectionWrapper {
-                key_id: r#"[["First"],0]"#,
-                state: "reviewed",
-                level: 1,
-            },
-            super::SectionWrapper {
-                key_id: r#"[["First","Second"],0]"#,
-                state: "updated",
-                level: 2,
-            },
-        ];
-        let document = super::render_review_markdown_with_sections(
-            markdown,
-            "docs/spec.md",
-            5,
-            "/review/diagrams/5",
-            |idx| format!("d-{idx}"),
-            |path| path == "docs/other.md",
-            Some(super::SectionWrapper {
-                key_id: "[[],0]",
-                state: "unreviewed",
-                level: 0,
-            }),
-            &headings,
-        );
-        assert!(document.html.contains(
-            r#"<section class="review-section" data-section-key="[[],0]" data-section-state="unreviewed" data-heading-level="0">"#
-        ));
-        assert!(document.html.contains(
-            r#"<section class="review-section" data-section-key="[[&quot;First&quot;],0]" data-section-state="reviewed" data-heading-level="1">"#
-        ));
-        assert!(document.html.contains(
-            r#"<section class="review-section" data-section-key="[[&quot;First&quot;,&quot;Second&quot;],0]" data-section-state="updated" data-heading-level="2">"#
-        ));
-        assert!(document
-            .html
-            .contains(r#"href="/review/view/docs/other.md?snapshot_id=5""#));
-        assert!(document.html.contains("Cross-section note."));
-        assert_eq!(
-            document
-                .html
-                .matches(r#"<section class="review-section""#)
-                .count(),
-            3
-        );
-        assert_eq!(document.html.matches("</section>").count(), 4);
-    }
-
-    #[test]
-    fn review_markdown_with_sections_then_does_not_split_heading_inside_footnote_definition() {
-        let markdown = concat!(
-            "# Top\n\n",
-            "Body with footnote[^1].\n\n",
-            "[^1]:\n\n    ## Note\n\n    Footnote body.\n\n",
-            "## Next\n\nDone.\n"
-        );
-        let headings = [
-            super::SectionWrapper {
-                key_id: r#"[["Top"],0]"#,
-                state: "unreviewed",
-                level: 1,
-            },
-            super::SectionWrapper {
-                key_id: r#"[["Top","Next"],0]"#,
-                state: "reviewed",
-                level: 2,
-            },
-        ];
-        let document = super::render_review_markdown_with_sections(
-            markdown,
-            "docs/spec.md",
-            1,
-            "/review/diagrams/1",
-            |idx| format!("d-{idx}"),
-            |_| false,
-            None,
-            &headings,
-        );
-        assert_eq!(
-            document
-                .html
-                .matches(r#"<section class="review-section""#)
-                .count(),
-            2
-        );
-        assert!(document.html.contains(
-            r#"<section class="review-section" data-section-key="[[&quot;Top&quot;,&quot;Next&quot;],0]" data-section-state="reviewed" data-heading-level="2">"#
-        ));
-        assert!(document.html.contains("<h2>Note</h2>"));
-        let note_pos = document.html.find("<h2>Note</h2>").unwrap();
-        let next_section_pos = document
-            .html
-            .find(r#"data-section-key="[[&quot;Top&quot;,&quot;Next&quot;],0]""#)
-            .unwrap();
-        assert!(note_pos < next_section_pos);
     }
 
     fn temporary_source_link_root(name: &str) -> PathBuf {

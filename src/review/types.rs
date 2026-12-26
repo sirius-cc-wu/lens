@@ -301,8 +301,8 @@ impl<'de> Deserialize<'de> for LineRange {
 pub(crate) enum Anchor {
     Section {
         path: String,
-        heading_path: Vec<String>,
-        occurrence: usize,
+        #[serde(flatten)]
+        key: SectionKey,
     },
     Lines {
         path: String,
@@ -436,6 +436,16 @@ impl<'de> Deserialize<'de> for ReviewComment {
     }
 }
 
+#[derive(Debug, Error, Eq, PartialEq)]
+pub(crate) enum RecordMutationError {
+    #[error("Comment not found.")]
+    NotFound,
+    #[error("Published comments cannot be modified.")]
+    AlreadyPublished,
+    #[error("Provide at least one of body or severity to update.")]
+    EmptyUpdate,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct ReviewRecord {
     pub(crate) schema_version: u32,
@@ -455,6 +465,101 @@ impl ReviewRecord {
             sections: BTreeMap::new(),
             section_orders: BTreeMap::new(),
             comments: Vec::new(),
+        }
+    }
+
+    pub(crate) fn comment_state(&self, id: &CommentId) -> Option<&CommentState> {
+        self.comments
+            .iter()
+            .find(|comment| &comment.id == id)
+            .map(|comment| &comment.state)
+    }
+
+    pub(crate) fn add_draft(&mut self, comment: ReviewComment) {
+        self.comments.push(comment);
+    }
+
+    pub(crate) fn edit_draft(
+        &mut self,
+        id: &CommentId,
+        body: Option<CommentBody>,
+        severity: Option<Severity>,
+    ) -> Result<ReviewComment, RecordMutationError> {
+        let comment = self
+            .comments
+            .iter_mut()
+            .find(|comment| &comment.id == id)
+            .ok_or(RecordMutationError::NotFound)?;
+        if !matches!(comment.state, CommentState::Draft) {
+            return Err(RecordMutationError::AlreadyPublished);
+        }
+        if body.is_none() && severity.is_none() {
+            return Err(RecordMutationError::EmptyUpdate);
+        }
+        if let Some(body) = body {
+            comment.body = body;
+        }
+        if let Some(severity) = severity {
+            comment.severity = severity;
+        }
+        Ok(comment.clone())
+    }
+
+    pub(crate) fn delete_draft(&mut self, id: &CommentId) -> Result<(), RecordMutationError> {
+        let index = self
+            .comments
+            .iter()
+            .position(|comment| &comment.id == id)
+            .ok_or(RecordMutationError::NotFound)?;
+        if !matches!(self.comments[index].state, CommentState::Draft) {
+            return Err(RecordMutationError::AlreadyPublished);
+        }
+        self.comments.remove(index);
+        Ok(())
+    }
+
+    pub(crate) fn publish(
+        &mut self,
+        id: &CommentId,
+        snapshot_sha: CommitSha,
+    ) -> Result<(ReviewComment, bool), RecordMutationError> {
+        let comment = self
+            .comments
+            .iter_mut()
+            .find(|comment| &comment.id == id)
+            .ok_or(RecordMutationError::NotFound)?;
+        if matches!(comment.state, CommentState::Published { .. }) {
+            return Ok((comment.clone(), false));
+        }
+        comment.state = CommentState::Published { snapshot_sha };
+        Ok((comment.clone(), true))
+    }
+
+    pub(crate) fn publish_all(&mut self, snapshot_sha: CommitSha) -> Vec<ReviewComment> {
+        let mut published = Vec::new();
+        for comment in &mut self.comments {
+            if matches!(comment.state, CommentState::Draft) {
+                comment.state = CommentState::Published {
+                    snapshot_sha: snapshot_sha.clone(),
+                };
+                published.push(comment.clone());
+            }
+        }
+        published
+    }
+
+    pub(crate) fn mark_sections_reviewed(
+        &mut self,
+        path: &str,
+        updates: Vec<(String, String)>,
+        head_order: Option<Vec<SectionKey>>,
+    ) {
+        let file_reviewed = self.sections.entry(path.to_owned()).or_default();
+        for (key_id, hash) in updates {
+            file_reviewed.insert(key_id, hash);
+        }
+        if let Some(order) = head_order {
+            self.section_orders.insert(path.to_owned(), order);
         }
     }
 }

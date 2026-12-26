@@ -10,7 +10,7 @@ mod target;
 mod viewer;
 
 #[doc(hidden)]
-pub use review::export::ReviewExportFormat;
+pub use review::ReviewExportFormat;
 pub use target::{
     load_markdown_target, load_markdown_target_with_scope, MarkdownTarget, TargetScope,
 };

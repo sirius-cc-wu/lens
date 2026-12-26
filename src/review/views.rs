@@ -1,4 +1,4 @@
-use std::{collections::HashSet, sync::Arc};
+use std::sync::Arc;
 
 use axum::{
     extract::{OriginalUri, Path as AxumPath, State},
@@ -11,13 +11,13 @@ use serde::Serialize;
 
 use super::{
     containment,
-    page::{self, PreloadedView, RenderedFileView},
+    page::{self, PreloadedView, RenderedFileView, TextViewInput},
     sections::{
         compute_section_counts, evaluate_section_statuses, EvaluatedSection, SectionCounts,
     },
-    snapshot::{load_cached_file_entry, CachedFileEntry},
-    state::ReviewAppState,
-    types::{BranchKey, FileStatus, SnapshotId, WorktreeRoot},
+    snapshot::{load_cached_file_entry, CachedFileEntry, ReviewSnapshot},
+    state::{DiagramLookup, ReviewAppState},
+    types::{FileStatus, SnapshotId},
 };
 use crate::{source_link::has_valid_percent_encoding, viewer::request_diagram};
 
@@ -44,25 +44,12 @@ pub(super) struct ErrorResponse {
     message: String,
 }
 
-pub(super) struct ViewSnapshotMeta {
-    pub(super) id: SnapshotId,
+pub(super) struct ResolvedViewSnapshot {
+    pub(super) snapshot: Arc<ReviewSnapshot>,
     pub(super) is_head: bool,
-    pub(super) branch: BranchKey,
-    pub(super) base: String,
-    pub(super) head_sha: String,
-    pub(super) short_head: String,
-    pub(super) worktree: WorktreeRoot,
-    pub(super) tracked_paths: HashSet<String>,
-    pub(super) visible_untracked_paths: HashSet<String>,
-    pub(super) deleted_paths: HashSet<String>,
     pub(super) deleted: bool,
     pub(super) file_status: Option<FileStatus>,
     pub(super) cached_entry: Option<CachedFileEntry>,
-}
-
-pub(super) enum SnapshotLookup {
-    Found(Box<ViewSnapshotMeta>),
-    Missing(String),
 }
 
 pub(super) enum ResolveEntryError {
@@ -90,6 +77,24 @@ pub(super) fn normalize_view_path(uri: &Uri) -> Option<String> {
     let decoded = percent_decode_str(raw).decode_utf8().ok()?.into_owned();
     containment::validate_relative_path(&decoded)?;
     Some(decoded)
+}
+
+pub(super) fn parse_snapshot_id_param(
+    state: &ReviewAppState,
+    raw_snapshot_id: Option<&str>,
+) -> Result<Option<SnapshotId>, String> {
+    let Some(raw) = raw_snapshot_id else {
+        return Ok(None);
+    };
+    raw.parse::<u64>()
+        .map(|v| Some(SnapshotId::new(v)))
+        .map_err(|_| {
+            let head = state.head_snapshot();
+            format!(
+                "Requested snapshot_id '{raw}' does not match active snapshot {}.",
+                head.id.get()
+            )
+        })
 }
 
 pub(super) fn error_response(status: StatusCode, error: &'static str, message: String) -> Response {
@@ -122,85 +127,47 @@ pub(super) fn status_fields(status: &FileStatus) -> (&'static str, Option<String
     }
 }
 
-pub(super) fn lookup_snapshot_for_view(
+pub(super) fn resolve_view_snapshot(
     state: &ReviewAppState,
-    raw_snapshot_id: Option<&str>,
+    requested: Option<SnapshotId>,
     relative_path: &str,
-) -> SnapshotLookup {
-    let cache = state
-        .snapshots
-        .read()
-        .expect("snapshot cache lock should not poison");
-    let head = cache.head();
-    let head_id = head.id;
-    let active_branch = head.branch.clone();
-    let requested_id = match raw_snapshot_id {
-        Some(raw) => match raw.parse::<u64>() {
-            Ok(value) => SnapshotId::new(value),
-            Err(_) => {
-                return SnapshotLookup::Missing(format!(
-                    "Requested snapshot_id '{raw}' does not match active snapshot {}.",
-                    head_id.get()
-                ))
-            }
-        },
-        None => head_id,
-    };
-    let Some(snapshot) = cache.get_for_branch(requested_id, &active_branch) else {
-        return SnapshotLookup::Missing(format!(
-            "Requested snapshot_id '{}' is unavailable for branch '{}'.",
-            requested_id.get(),
-            active_branch
-        ));
-    };
-    let is_head = requested_id == head_id;
+) -> Result<ResolvedViewSnapshot, String> {
+    let (snapshot, is_head) = state
+        .resolve_snapshot(requested)
+        .map_err(|mismatch| mismatch.message)?;
     let deleted = snapshot.deleted_paths.contains(relative_path);
     let file_status = snapshot.changed_lookup.get(relative_path).cloned();
-    let cached_entry = snapshot.file_entry(relative_path).cloned();
-    SnapshotLookup::Found(Box::new(ViewSnapshotMeta {
-        id: requested_id,
+    let cached_entry = state.cached_file_entry(snapshot.id, relative_path);
+    Ok(ResolvedViewSnapshot {
+        snapshot,
         is_head,
-        branch: active_branch,
-        base: snapshot.base.clone(),
-        head_sha: snapshot.head_sha.as_str().to_owned(),
-        short_head: snapshot.head_sha.short().to_owned(),
-        worktree: snapshot.worktree.clone(),
-        tracked_paths: snapshot.tracked_paths.clone(),
-        visible_untracked_paths: snapshot.visible_untracked_paths.clone(),
-        deleted_paths: snapshot.deleted_paths.clone(),
         deleted,
         file_status,
         cached_entry,
-    }))
+    })
 }
 
 pub(super) async fn resolve_entry_for_view(
     state: &ReviewAppState,
-    meta: &ViewSnapshotMeta,
+    resolved: &ResolvedViewSnapshot,
     relative_path: &str,
 ) -> Result<CachedFileEntry, ResolveEntryError> {
-    if let Some(entry) = &meta.cached_entry {
+    if let Some(entry) = &resolved.cached_entry {
         return Ok(entry.clone());
     }
-    if !containment::is_path_allowed(
-        relative_path,
-        &meta.tracked_paths,
-        &meta.visible_untracked_paths,
-    ) {
+    if !resolved.snapshot.contained_scope().allows(relative_path) {
         return Err(ResolveEntryError::NotFound);
     }
-    if !meta.is_head {
+    if !resolved.is_head {
         return Err(ResolveEntryError::SnapshotMismatch(format!(
             "Unchanged file '{relative_path}' is not cached in snapshot {}.",
-            meta.id.get()
+            resolved.snapshot.id.get()
         )));
     }
-    let worktree = meta.worktree.clone();
+    let snap = resolved.snapshot.clone();
     let path_owned = relative_path.to_owned();
-    let tracked = meta.tracked_paths.clone();
-    let untracked = meta.visible_untracked_paths.clone();
     let loaded = tokio::task::spawn_blocking(move || {
-        load_cached_file_entry(&worktree, &path_owned, &tracked, &untracked)
+        load_cached_file_entry(snap.contained_scope(), &path_owned)
     })
     .await
     .ok()
@@ -208,19 +175,18 @@ pub(super) async fn resolve_entry_for_view(
     let Some(entry) = loaded else {
         return Err(ResolveEntryError::NotFound);
     };
-    let mut cache = state
-        .snapshots
-        .write()
-        .expect("snapshot cache lock should not poison");
-    if cache.head_id() == meta.id && cache.head().branch == meta.branch {
-        cache.cache_viewed_file_on_head(relative_path.to_owned(), entry.clone());
-    }
+    state.cache_viewed_file_if_current(
+        resolved.snapshot.id,
+        &resolved.snapshot.branch,
+        relative_path.to_owned(),
+        entry.clone(),
+    );
     Ok(entry)
 }
 
 async fn render_cached_entry(
     state: &ReviewAppState,
-    meta: &ViewSnapshotMeta,
+    snapshot: &Arc<ReviewSnapshot>,
     relative_path: &str,
     entry: CachedFileEntry,
 ) -> Result<
@@ -253,7 +219,7 @@ async fn render_cached_entry(
         } => {
             let (evaluated, section_counts) = match sections {
                 Some(ref list) => {
-                    let record = state.record.read().expect("record lock should not poison");
+                    let record = state.record_snapshot();
                     let evaluated =
                         evaluate_section_statuses(list, record.sections.get(relative_path));
                     let counts = compute_section_counts(&evaluated);
@@ -262,38 +228,30 @@ async fn render_cached_entry(
                 None => (None, None),
             };
             let session_token = state.session_token.clone();
-            let snapshot_id = meta.id.get();
+            let snapshot_for_render = snapshot.clone();
             let path_owned = relative_path.to_owned();
-            let tracked = meta.tracked_paths.clone();
-            let untracked = meta.visible_untracked_paths.clone();
-            let deleted = meta.deleted_paths.clone();
             let eval_for_render = evaluated.clone();
             let (rendered, diagrams) = tokio::task::spawn_blocking(move || {
+                let scope = snapshot_for_render.contained_scope();
                 page::render_text_view(
-                    &session_token,
-                    snapshot_id,
-                    &path_owned,
-                    &content,
-                    byte_size,
-                    revision,
-                    eval_for_render.as_deref().unwrap_or(&[]),
+                    TextViewInput {
+                        session_token: &session_token,
+                        snapshot_id: snapshot_for_render.id.get(),
+                        path: &path_owned,
+                        content: &content,
+                        byte_size,
+                        revision,
+                        evaluated_sections: eval_for_render.as_deref().unwrap_or(&[]),
+                    },
                     |candidate| {
-                        containment::is_path_allowed(candidate, &tracked, &untracked)
-                            || deleted.contains(candidate)
+                        scope.allows(candidate)
+                            || snapshot_for_render.deleted_paths.contains(candidate)
                     },
                 )
             })
             .await
             .map_err(|err| err.to_string())?;
-            if !diagrams.is_empty() {
-                let mut cache = state
-                    .snapshots
-                    .write()
-                    .expect("snapshot cache lock should not poison");
-                for (key, diagram) in diagrams {
-                    cache.store_diagram_for_branch(meta.id, &meta.branch, key, diagram);
-                }
-            }
+            state.store_diagrams(snapshot.id, &snapshot.branch, diagrams);
             Ok((rendered, evaluated, section_counts))
         }
     }
@@ -308,18 +266,19 @@ pub(super) async fn file_view(
     let Some(relative_path) = normalize_view_path(&uri) else {
         return view_not_found(&state, wants_json);
     };
-
-    let meta = match lookup_snapshot_for_view(&state, raw_snapshot_id, &relative_path) {
-        SnapshotLookup::Found(meta) => meta,
-        SnapshotLookup::Missing(message) => {
-            return snapshot_conflict_response(&state, wants_json, message);
-        }
+    let requested_id = match parse_snapshot_id_param(&state, raw_snapshot_id) {
+        Ok(id) => id,
+        Err(message) => return snapshot_conflict_response(&state, wants_json, message),
+    };
+    let resolved = match resolve_view_snapshot(&state, requested_id, &relative_path) {
+        Ok(resolved) => resolved,
+        Err(message) => return snapshot_conflict_response(&state, wants_json, message),
     };
 
-    let (rendered, sections, section_counts) = if meta.deleted {
+    let (rendered, sections, section_counts) = if resolved.deleted {
         (page::deleted_notice_view(), None, None)
     } else {
-        let entry = match resolve_entry_for_view(&state, &meta, &relative_path).await {
+        let entry = match resolve_entry_for_view(&state, &resolved, &relative_path).await {
             Ok(entry) => entry,
             Err(ResolveEntryError::NotFound) => {
                 return view_not_found(&state, wants_json);
@@ -328,7 +287,7 @@ pub(super) async fn file_view(
                 return snapshot_conflict_response(&state, wants_json, message);
             }
         };
-        match render_cached_entry(&state, &meta, &relative_path, entry).await {
+        match render_cached_entry(&state, &resolved.snapshot, &relative_path, entry).await {
             Ok(result) => result,
             Err(err) => {
                 return error_response(StatusCode::INTERNAL_SERVER_ERROR, "render_error", err);
@@ -336,7 +295,7 @@ pub(super) async fn file_view(
         }
     };
 
-    let (status, old_path) = meta
+    let (status, old_path) = resolved
         .file_status
         .as_ref()
         .map(status_fields)
@@ -349,8 +308,8 @@ pub(super) async fn file_view(
             kind: rendered.kind,
             status,
             old_path,
-            snapshot_id: meta.id.get(),
-            head_sha: meta.head_sha,
+            snapshot_id: resolved.snapshot.id.get(),
+            head_sha: resolved.snapshot.head_sha.as_str().to_owned(),
             line_count: rendered.line_count,
             byte_size: rendered.byte_size,
             sections,
@@ -360,13 +319,7 @@ pub(super) async fn file_view(
         .into_response();
     }
 
-    let shell = state.owned_shell_context_from_fields(
-        meta.base,
-        &meta.branch,
-        meta.head_sha,
-        meta.short_head,
-        meta.id,
-    );
+    let shell = state.owned_shell_context_for(&resolved.snapshot);
     let payload = PreloadedView {
         path: &relative_path,
         status,
@@ -402,24 +355,19 @@ pub(super) async fn diagram(
             format!("Requested snapshot_id '{snapshot_id}' is invalid."),
         );
     };
-    let snap_id = SnapshotId::new(parsed_id);
-    let active_branch = state.active_branch();
-    let exists = state
-        .snapshots
-        .read()
-        .expect("snapshot cache lock should not poison")
-        .get_for_branch(snap_id, &active_branch)
-        .is_some();
-    if !exists {
-        return conflict_response(
-            "snapshot_mismatch",
-            format!(
-                "Requested snapshot_id '{snapshot_id}' is unavailable for branch '{active_branch}'."
-            ),
-        );
-    }
-    let Some(diagram) = state.diagram_for_branch(snap_id, &active_branch, &key) else {
-        return (StatusCode::NOT_FOUND, "Diagram not found").into_response();
+    let diagram = match state.lookup_diagram(SnapshotId::new(parsed_id), &key) {
+        DiagramLookup::Found(diagram) => diagram,
+        DiagramLookup::SnapshotUnavailable(active_branch) => {
+            return conflict_response(
+                "snapshot_mismatch",
+                format!(
+                    "Requested snapshot_id '{snapshot_id}' is unavailable for branch '{active_branch}'."
+                ),
+            );
+        }
+        DiagramLookup::MissingDiagram => {
+            return (StatusCode::NOT_FOUND, "Diagram not found").into_response();
+        }
     };
     match request_diagram(&state.client, &state.plantuml_server, &diagram).await {
         Ok(svg) => (

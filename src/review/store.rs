@@ -13,40 +13,13 @@ use std::{
 };
 
 use sha2::{Digest, Sha256};
-use thiserror::Error;
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::{
     containment,
     types::{BranchKey, ReviewRecord, WorktreeRoot, REVIEW_SCHEMA_VERSION},
-    ReviewStorePort,
+    ReviewStorePort, StoreError,
 };
-
-#[derive(Debug, Error)]
-pub(crate) enum StoreError {
-    #[error("Could not determine a user-local state directory; set LENS_STATE_DIR, XDG_STATE_HOME, or HOME")]
-    MissingStateDirectory,
-    #[error("Review state directory '{0}' must be an absolute path")]
-    RelativeStateDirectory(String),
-    #[error("Review state directory '{0}' must be outside the repository worktree and git common directory")]
-    StateDirInsideRepository(String),
-    #[error("Review state path '{0}' must not be a symlink or non-directory")]
-    UnsafeStatePath(String),
-    #[error("Could not enforce owner-only permissions on '{path}': {reason}")]
-    PermissionError { path: String, reason: String },
-    #[error("Review state file '{path}' contains invalid JSON: {reason}")]
-    Corrupt { path: String, reason: String },
-    #[error(
-        "Review state file '{path}' uses unsupported schema_version {found}; expected {expected}"
-    )]
-    UnsupportedSchemaVersion {
-        path: String,
-        found: u32,
-        expected: u32,
-    },
-    #[error("Review state I/O failed for '{path}': {reason}")]
-    Io { path: String, reason: String },
-}
 
 fn io_err(path: &Path, reason: impl ToString) -> StoreError {
     StoreError::Io {
