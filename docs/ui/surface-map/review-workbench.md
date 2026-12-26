@@ -1,0 +1,37 @@
+---
+type: "Surface Map"
+title: "Surface: Review Workbench & Section Tracking"
+description: "Glass Surface Map recipe for lens review Docs-first sidebar grouping, native Markdown/PlantUML/source rendering, and per-section Mark Reviewed state."
+id: "SURFACE-REVIEW-WORKBENCH"
+status: "accepted"
+tags: [verification, surface-map, review-workbench, sidebar, sections]
+generated: { by: "agent/thinker", at: "2026-12-26T14:23:00+08:00" }
+---
+
+# Surface: Review Workbench & Section Tracking (`review-workbench`)
+
+## Sub-features
+- `RW-1`: Displays the Docs-first sidebar grouping changed files into **Specs & Docs** above **Code & Tests**, along with branch, base ref, and short HEAD SHA.
+- `RW-2`: Renders changed Markdown natively with frontmatter, KaTeX, Mermaid, PlantUML, and per-section headers.
+- `RW-3`: Renders standalone `.puml` files with accessible `Diagram` and `Source` tabs showing line numbers in source mode.
+- `RW-4`: Renders changed code files with line numbers and clickable line-comment triggers.
+- `RW-5`: Toggles per-section `Mark Reviewed` status and persists `Reviewed` badges across navigation.
+
+## How to get to it (user POV)
+1. Inside a Git worktree on a feature branch (or passing `[PATH]` and optional `--base <REF>`), run `lens review`.
+2. Open the loopback URL launched by Lens.
+3. Click entries in the **Changed files** sidebar to view Markdown specs, standalone `.puml` diagrams, or source code.
+4. Click **Source** / **Diagram** tabs on a `.puml` file and **Mark Reviewed** on a Markdown section.
+
+## Driving it with `scripts/verify-lens.mjs`
+1. Run `node scripts/verify-lens.mjs prove-workbench` (or `prove-all`).
+2. Harness launches `lens review <repoDir> --base main` in an isolated sandbox and opens the captured URL at `1440x900`.
+3. Clicks `.review-file-link[data-file-path="docs/requirements/auth.md"]`, waits for KaTeX/Mermaid/PlantUML and `.review-section`, clicks `getByRole("button", { name: "Mark Reviewed" })` on the first section, asserts `Reviewed` state, and captures `docs-markdown.png` and `aria-snapshot.yaml`.
+4. Clicks `.review-file-link[data-file-path="docs/architecture/flow.puml"]`, verifies `getByRole("tab", { name: "Diagram" })` is selected, captures `puml-diagram.png`, clicks `getByRole("tab", { name: "Source" })`, verifies source lines appear, and captures `puml-source.png`.
+5. Clicks `.review-file-link[data-file-path="src/service.rs"]`, verifies line-numbered table renders, and captures `source-view.png`.
+6. Writes `target/verification/artifacts/review-workbench/proof.json`.
+
+## Gotchas
+- Standalone `.puml` tabs depend on `/viewer-media.js` loading before `/review.js`; wait for the Diagram image to complete before capturing `puml-diagram.png`.
+- Sidebar links have no globally unique accessible name when filenames repeat across directories; prefer `.review-file-link[data-file-path="..."]` when selecting a specific repo-relative path.
+- Ensure `lens stop` completes cleanly in `finally`.
