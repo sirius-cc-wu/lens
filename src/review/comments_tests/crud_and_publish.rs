@@ -2,7 +2,7 @@ use axum::http::StatusCode;
 use serde_json::json;
 
 use crate::review::{
-    comments::{hash_sha256_hex, normalize_newlines, split_normalized_lines},
+    anchors::hash_sha256_hex,
     test_support::{
         file_comment_req, lines_comment_req, section_comment_req, FixedClock, ReviewTestHarness,
         SnapshotBuilder, TempWorktree,
@@ -20,31 +20,6 @@ fn auth_fixture(prefix: &str) -> (TempWorktree, ReviewTestHarness) {
         .build(wt.root());
     let harness = ReviewTestHarness::with_clock(ws, FixedClock::new("2026-12-26T01:02:03Z"));
     (wt, harness)
-}
-
-#[test]
-fn split_normalized_lines_then_handles_empty_trailing_newline_and_crlf() {
-    assert_eq!(
-        split_normalized_lines(&normalize_newlines("")),
-        Vec::<&str>::new()
-    );
-    assert_eq!(split_normalized_lines(&normalize_newlines("\n")), vec![""]);
-    assert_eq!(
-        split_normalized_lines(&normalize_newlines("a\n")),
-        vec!["a"]
-    );
-    assert_eq!(
-        split_normalized_lines(&normalize_newlines("a\nb")),
-        vec!["a", "b"]
-    );
-    assert_eq!(
-        split_normalized_lines(&normalize_newlines("a\nb\n")),
-        vec!["a", "b"]
-    );
-    assert_eq!(
-        split_normalized_lines(&normalize_newlines("a\r\nb\r\n")),
-        vec!["a", "b"]
-    );
 }
 
 #[tokio::test]
@@ -189,7 +164,7 @@ async fn concurrent_publish_and_edit_then_preserve_idempotency_lww_and_conflict(
     );
     assert_eq!(e1, StatusCode::OK);
     assert_eq!(e2, StatusCode::OK);
-    let body_after = harness.state().record.read().unwrap().comments[0]
+    let body_after = harness.state().record_snapshot().comments[0]
         .body
         .as_str()
         .to_owned();
@@ -202,7 +177,7 @@ async fn concurrent_publish_and_edit_then_preserve_idempotency_lww_and_conflict(
     );
     assert_eq!(p1, StatusCode::OK);
     assert_eq!(p2, StatusCode::OK);
-    assert_eq!(harness.state().record.read().unwrap().comments.len(), 1);
+    assert_eq!(harness.state().record_snapshot().comments.len(), 1);
 
     let (late_status, _) = harness
         .patch_json(

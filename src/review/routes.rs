@@ -1,4 +1,4 @@
-use std::{convert::Infallible, path::Path, sync::Arc, time::Duration};
+use std::{collections::HashMap, convert::Infallible, path::Path, sync::Arc, time::Duration};
 
 use axum::{
     extract::{rejection::JsonRejection, OriginalUri, State},
@@ -16,18 +16,20 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast::error::RecvError;
 
 use super::{
-    comments, containment, export, page,
+    comments, containment,
+    export::{build_export_payload, render_export, ReviewExportFormat},
+    page,
     sections::{
         compute_section_counts, evaluate_section_statuses, EvaluatedSection, SectionCounts,
     },
     snapshot::CachedFileEntry,
-    state::{resync_sse_event, ReviewAppState, ReviewEvent},
-    types::SnapshotId,
+    state::{resync_sse_event, RecordUpdateError, ReloadContextError, ReviewAppState},
+    types::SectionKey,
     views::{
-        conflict_response, diagram, error_response, file_view, lookup_snapshot_for_view,
-        query_param, resolve_entry_for_view, status_fields, ResolveEntryError, SnapshotLookup,
+        conflict_response, diagram, error_response, file_view, parse_snapshot_id_param,
+        query_param, resolve_entry_for_view, resolve_view_snapshot, status_fields,
+        ResolveEntryError,
     },
-    watch::sync_section_orders,
 };
 use crate::{
     target::{document_kind, DocumentKind},
@@ -78,8 +80,8 @@ struct MarkReviewedRequest {
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum MarkReviewedScope {
     Section {
-        heading_path: Vec<String>,
-        occurrence: usize,
+        #[serde(flatten)]
+        key: SectionKey,
     },
     File,
 }
@@ -115,7 +117,7 @@ pub(crate) fn router(state: Arc<ReviewAppState>) -> Router {
             "/review/comments/:id/publish",
             post(comments::publish_comment),
         )
-        .route("/review/export", get(export::export_handler))
+        .route("/review/export", get(export_handler))
         .route("/review/events", get(events_stream))
         .route("/review/context/reload", post(context_reload))
         .route("/review.js", get(review_script))
@@ -201,44 +203,19 @@ fn build_files_response(
     raw_snapshot_id: Option<&str>,
 ) -> Result<FilesResponse, String> {
     let (branch_frozen, pending_branch) = state.branch_context();
-    let (reviewed_sections, orphaned_counts) = {
-        let record = state.record.read().expect("record lock should not poison");
-        let mut orphaned = std::collections::HashMap::<String, usize>::new();
-        for comment in &record.comments {
-            if comment.orphaned {
-                *orphaned
-                    .entry(comment.anchor.path().to_owned())
-                    .or_insert(0) += 1;
-            }
+    let record = state.record_snapshot();
+    let mut orphaned_counts = HashMap::<String, usize>::new();
+    for comment in &record.comments {
+        if comment.orphaned {
+            *orphaned_counts
+                .entry(comment.anchor.path().to_owned())
+                .or_insert(0) += 1;
         }
-        (record.sections.clone(), orphaned)
-    };
-    let cache = state
-        .snapshots
-        .read()
-        .expect("snapshot cache lock should not poison");
-    let head = cache.head();
-    let snapshot = match raw_snapshot_id {
-        Some(raw) => {
-            let Ok(parsed) = raw.parse::<u64>() else {
-                return Err(format!(
-                    "Requested snapshot_id '{raw}' does not match active snapshot {}.",
-                    head.id.get()
-                ));
-            };
-            let requested_id = SnapshotId::new(parsed);
-            cache
-                .get_for_branch(requested_id, &head.branch)
-                .ok_or_else(|| {
-                    format!(
-                        "Requested snapshot_id '{}' is unavailable for branch '{}'.",
-                        requested_id.get(),
-                        head.branch
-                    )
-                })?
-        }
-        None => head,
-    };
+    }
+    let requested_id = parse_snapshot_id_param(state, raw_snapshot_id)?;
+    let (snapshot, _) = state
+        .resolve_snapshot(requested_id)
+        .map_err(|mismatch| mismatch.message)?;
 
     let mut docs_entries = Vec::new();
     let mut code_entries = Vec::new();
@@ -250,7 +227,7 @@ fn build_files_response(
                 ..
             }) => {
                 let evaluated =
-                    evaluate_section_statuses(sections, reviewed_sections.get(&file.path));
+                    evaluate_section_statuses(sections, record.sections.get(&file.path));
                 Some(compute_section_counts(&evaluated))
             }
             _ => None,
@@ -310,6 +287,42 @@ async fn not_found_response(State(state): State<Arc<ReviewAppState>>) -> Respons
     page::not_found_html(&shell.as_ref(&state.session_token))
 }
 
+async fn export_handler(
+    State(state): State<Arc<ReviewAppState>>,
+    OriginalUri(uri): OriginalUri,
+) -> Response {
+    let format = match query_param(&uri, "format") {
+        None | Some("markdown") => ReviewExportFormat::Markdown,
+        Some("json") => ReviewExportFormat::Json,
+        Some(other) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_format",
+                format!("Unsupported export format '{other}'; expected 'json' or 'markdown'."),
+            );
+        }
+    };
+    let record = state.record_snapshot();
+    let section_orders = state.live_section_orders(&record);
+    let payload = build_export_payload(&record, &section_orders, &HashMap::new());
+    let content_type = match format {
+        ReviewExportFormat::Json => "application/json",
+        ReviewExportFormat::Markdown => "text/markdown; charset=utf-8",
+    };
+    match render_export(&payload, format) {
+        Ok(body) => (
+            [(header::CONTENT_TYPE, HeaderValue::from_static(content_type))],
+            body,
+        )
+            .into_response(),
+        Err(err) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "export_error",
+            err.to_string(),
+        ),
+    }
+}
+
 async fn mark_reviewed(
     State(state): State<Arc<ReviewAppState>>,
     payload: Result<Json<MarkReviewedRequest>, JsonRejection>,
@@ -324,13 +337,8 @@ async fn mark_reviewed(
             );
         }
     };
-    let _guard = state.record_lock.lock().await;
-    if state
-        .context
-        .read()
-        .expect("context state lock should not poison")
-        .branch_frozen
-    {
+    let guard = state.lock_record().await;
+    if state.is_branch_frozen() {
         return conflict_response(
             "branch_changed",
             "Branch changed; reload review context before marking sections reviewed.".to_owned(),
@@ -343,17 +351,18 @@ async fn mark_reviewed(
             "Requested file is not available in this review session.".to_owned(),
         );
     }
-    let raw_id = payload.snapshot_id.to_string();
-    let meta = match lookup_snapshot_for_view(&state, Some(&raw_id), &payload.path) {
-        SnapshotLookup::Found(meta) => meta,
-        SnapshotLookup::Missing(message) => {
-            return conflict_response("snapshot_mismatch", message);
-        }
+    let resolved = match resolve_view_snapshot(
+        &state,
+        Some(super::types::SnapshotId::new(payload.snapshot_id)),
+        &payload.path,
+    ) {
+        Ok(resolved) => resolved,
+        Err(message) => return conflict_response("snapshot_mismatch", message),
     };
-    let entry = if meta.deleted {
+    let entry = if resolved.deleted {
         CachedFileEntry::Deleted
     } else {
-        match resolve_entry_for_view(&state, &meta, &payload.path).await {
+        match resolve_entry_for_view(&state, &resolved, &payload.path).await {
             Ok(entry) => entry,
             Err(ResolveEntryError::NotFound) => {
                 return error_response(
@@ -394,14 +403,8 @@ async fn mark_reviewed(
             .iter()
             .map(|sec| (sec.key_id.clone(), sec.hash.clone()))
             .collect(),
-        MarkReviewedScope::Section {
-            heading_path,
-            occurrence,
-        } => {
-            let Some(section) = sections
-                .iter()
-                .find(|s| s.key.heading_path == heading_path && s.key.occurrence == occurrence)
-            else {
+        MarkReviewedScope::Section { key } => {
+            let Some(section) = sections.iter().find(|s| s.key == key) else {
                 return error_response(
                     StatusCode::BAD_REQUEST,
                     "unknown_section",
@@ -411,51 +414,46 @@ async fn mark_reviewed(
             vec![(section.key_id.clone(), section.hash.clone())]
         }
     };
-
-    let mut next_record = state
-        .record
-        .read()
-        .expect("record lock should not poison")
-        .clone();
-    let file_reviewed = next_record
-        .sections
-        .entry(payload.path.clone())
-        .or_default();
-    for (key_id, hash) in updates {
-        file_reviewed.insert(key_id, hash);
+    let head_order = resolved
+        .is_head
+        .then(|| sections.iter().map(|s| s.key.clone()).collect());
+    let path_for_update = payload.path.clone();
+    let sections_for_eval = sections;
+    let update_result = guard
+        .update_record_locked(move |record| {
+            record.mark_sections_reviewed(&path_for_update, updates, head_order);
+            let evaluated = evaluate_section_statuses(
+                &sections_for_eval,
+                record.sections.get(&path_for_update),
+            );
+            let counts = compute_section_counts(&evaluated);
+            Ok::<_, Infallible>(((evaluated, counts), true))
+        })
+        .await;
+    match update_result {
+        Ok((evaluated, section_counts)) => Json(MarkReviewedResponse {
+            path: payload.path,
+            snapshot_id: payload.snapshot_id,
+            sections: evaluated,
+            section_counts,
+        })
+        .into_response(),
+        Err(RecordUpdateError::BranchFrozen) => conflict_response(
+            "branch_changed",
+            "Branch changed; reload review context before marking sections reviewed.".to_owned(),
+        ),
+        Err(RecordUpdateError::Store(message)) => {
+            error_response(StatusCode::INTERNAL_SERVER_ERROR, "store_error", message)
+        }
+        Err(RecordUpdateError::Mutation(never)) => match never {},
     }
-    if meta.is_head {
-        next_record.section_orders.insert(
-            payload.path.clone(),
-            sections.iter().map(|s| s.key.clone()).collect(),
-        );
-    }
-    if let Err(err) = state.store.save(&state.worktree, &next_record).await {
-        return error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            err.to_string(),
-        );
-    }
-    let evaluated = evaluate_section_statuses(&sections, next_record.sections.get(&payload.path));
-    let section_counts = compute_section_counts(&evaluated);
-    *state.record.write().expect("record lock should not poison") = next_record;
-    let _ = state.events_tx.send(ReviewEvent::StateSynced);
-
-    Json(MarkReviewedResponse {
-        path: payload.path,
-        snapshot_id: payload.snapshot_id,
-        sections: evaluated,
-        section_counts,
-    })
-    .into_response()
 }
 
 async fn events_stream(
     State(state): State<Arc<ReviewAppState>>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    let rx = state.events_tx.subscribe();
-    let shutdown_rx = state.shutdown_rx.clone();
+    let rx = state.subscribe_events();
+    let shutdown_rx = state.shutdown_receiver();
     let stream = stream::unfold((rx, shutdown_rx), |(mut rx, mut shutdown_rx)| async move {
         if *shutdown_rx.borrow() {
             return None;
@@ -484,92 +482,20 @@ async fn events_stream(
 }
 
 async fn context_reload(State(state): State<Arc<ReviewAppState>>) -> Response {
-    let _guard = state.record_lock.lock().await;
-    let worktree_snapshot = match state
-        .git
-        .inspect_worktree(
-            state.worktree.as_path(),
-            None,
-            state.explicit_base.as_deref(),
-        )
-        .await
-    {
-        Ok(snapshot) => snapshot,
-        Err(err) => {
-            return conflict_response("base_incompatible", err.to_string());
+    match state.reload_context().await {
+        Ok(()) => match build_files_response(&state, None) {
+            Ok(response) => Json(response).into_response(),
+            Err(message) => {
+                error_response(StatusCode::INTERNAL_SERVER_ERROR, "snapshot_error", message)
+            }
+        },
+        Err(ReloadContextError::BaseIncompatible(message)) => {
+            conflict_response("base_incompatible", message)
         }
-    };
-    let new_record = match state
-        .store
-        .load(&worktree_snapshot.worktree, &worktree_snapshot.branch)
-        .await
-    {
-        Ok(record) => record,
-        Err(err) => {
-            return error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                err.to_string(),
-            );
+        Err(ReloadContextError::Store(message)) => {
+            error_response(StatusCode::INTERNAL_SERVER_ERROR, "store_error", message)
         }
-    };
-    let new_id = state
-        .snapshots
-        .write()
-        .expect("snapshot cache lock should not poison")
-        .allocate_id();
-    let (new_snapshot, new_record, record_changed) = match tokio::task::spawn_blocking(move || {
-        let snapshot = super::snapshot::build_review_snapshot(new_id, worktree_snapshot);
-        let mut updated_record = new_record;
-        let orders_changed = sync_section_orders(&mut updated_record, &snapshot);
-        let orphans_changed =
-            comments::recompute_orphaned_comments_for_snapshot(&mut updated_record, &snapshot);
-        (snapshot, updated_record, orders_changed || orphans_changed)
-    })
-    .await
-    {
-        Ok(result) => result,
-        Err(err) => {
-            return error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "snapshot_error",
-                err.to_string(),
-            );
-        }
-    };
-    let mut final_record = new_record;
-    if record_changed
-        && state
-            .store
-            .save(&state.worktree, &final_record)
-            .await
-            .is_err()
-    {
-        final_record = state
-            .store
-            .load(&state.worktree, &new_snapshot.branch)
-            .await
-            .unwrap_or(final_record);
-    }
-    state
-        .snapshots
-        .write()
-        .expect("snapshot cache lock should not poison")
-        .clear_and_reset(new_snapshot);
-    *state.record.write().expect("record lock should not poison") = final_record;
-    {
-        let mut ctx = state
-            .context
-            .write()
-            .expect("context state lock should not poison");
-        ctx.generation = ctx.generation.saturating_add(1);
-        ctx.branch_frozen = false;
-        ctx.pending_branch = None;
-    }
-    let _ = state.events_tx.send(ReviewEvent::StateSynced);
-    match build_files_response(&state, None) {
-        Ok(response) => Json(response).into_response(),
-        Err(message) => {
+        Err(ReloadContextError::Snapshot(message)) => {
             error_response(StatusCode::INTERNAL_SERVER_ERROR, "snapshot_error", message)
         }
     }

@@ -1,14 +1,15 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::Path,
+    sync::Arc,
 };
 
 use indexmap::IndexMap;
 
 use super::{
-    containment::{self, ContainedFileResolution},
+    containment::{self, ContainedFileResolution, ContainedScope},
     sections::{partition_markdown_sections, MarkdownSection},
-    types::{BranchKey, ChangedFile, CommitSha, FileStatus, SnapshotId, WorktreeRoot},
+    types::{BranchKey, ChangedFile, CommitSha, FileStatus, SectionKey, SnapshotId, WorktreeRoot},
     WorktreeSnapshot,
 };
 use crate::{
@@ -90,35 +91,24 @@ pub(crate) struct ReviewSnapshot {
     pub(crate) changed_lookup: HashMap<String, FileStatus>,
     pub(crate) deleted_paths: HashSet<String>,
     pub(crate) changed_contents: HashMap<String, CachedFileEntry>,
-    pub(crate) viewed_files: IndexMap<String, CachedFileEntry>,
-    pub(crate) diagrams: HashMap<String, Diagram>,
     pub(crate) total_bytes: usize,
 }
 
 impl ReviewSnapshot {
-    pub(crate) fn file_entry(&self, path: &str) -> Option<&CachedFileEntry> {
-        self.changed_contents
-            .get(path)
-            .or_else(|| self.viewed_files.get(path))
-    }
-
-    pub(crate) fn viewed_paths(&self) -> Vec<String> {
-        self.viewed_files.keys().cloned().collect()
+    pub(crate) fn contained_scope(&self) -> ContainedScope<'_> {
+        ContainedScope {
+            worktree: &self.worktree,
+            tracked_paths: &self.tracked_paths,
+            visible_untracked_paths: &self.visible_untracked_paths,
+        }
     }
 }
 
 pub(crate) fn load_cached_file_entry(
-    worktree: &WorktreeRoot,
+    scope: ContainedScope<'_>,
     relative_path: &str,
-    tracked_paths: &HashSet<String>,
-    visible_untracked_paths: &HashSet<String>,
 ) -> Option<CachedFileEntry> {
-    match containment::open_and_read_contained(
-        worktree,
-        relative_path,
-        tracked_paths,
-        visible_untracked_paths,
-    ) {
+    match containment::open_and_read_contained(scope, relative_path) {
         ContainedFileResolution::Text {
             path,
             content,
@@ -163,6 +153,11 @@ pub(crate) fn build_review_snapshot(
     let mut deleted_paths = HashSet::new();
     let mut changed_contents = HashMap::with_capacity(worktree_snapshot.changed_files.len());
     let mut total_bytes = 0usize;
+    let scope = ContainedScope {
+        worktree: &worktree_snapshot.worktree,
+        tracked_paths: &worktree_snapshot.tracked_paths,
+        visible_untracked_paths: &worktree_snapshot.visible_untracked_paths,
+    };
 
     for file in &worktree_snapshot.changed_files {
         changed_lookup.insert(file.path.clone(), file.status.clone());
@@ -173,12 +168,7 @@ pub(crate) fn build_review_snapshot(
             changed_contents.insert(file.path.clone(), entry);
             continue;
         }
-        if let Some(entry) = load_cached_file_entry(
-            &worktree_snapshot.worktree,
-            &file.path,
-            &worktree_snapshot.tracked_paths,
-            &worktree_snapshot.visible_untracked_paths,
-        ) {
+        if let Some(entry) = load_cached_file_entry(scope, &file.path) {
             total_bytes += file.path.len() + entry.estimated_bytes();
             changed_contents.insert(file.path.clone(), entry);
         }
@@ -196,14 +186,14 @@ pub(crate) fn build_review_snapshot(
         changed_lookup,
         deleted_paths,
         changed_contents,
-        viewed_files: IndexMap::new(),
-        diagrams: HashMap::new(),
         total_bytes,
     }
 }
 
 pub(crate) struct SnapshotCache {
-    snapshots: IndexMap<SnapshotId, ReviewSnapshot>,
+    snapshots: IndexMap<SnapshotId, Arc<ReviewSnapshot>>,
+    viewed_files: HashMap<SnapshotId, IndexMap<String, CachedFileEntry>>,
+    diagrams: HashMap<SnapshotId, HashMap<String, Diagram>>,
     head_id: SnapshotId,
     next_id: u64,
     total_bytes: usize,
@@ -215,9 +205,11 @@ impl SnapshotCache {
         let next_id = head_id.get().saturating_add(1);
         let total_bytes = initial.total_bytes;
         let mut snapshots = IndexMap::new();
-        snapshots.insert(head_id, initial);
+        snapshots.insert(head_id, Arc::new(initial));
         Self {
             snapshots,
+            viewed_files: HashMap::new(),
+            diagrams: HashMap::new(),
             head_id,
             next_id,
             total_bytes,
@@ -234,9 +226,10 @@ impl SnapshotCache {
         self.head_id
     }
 
-    pub(crate) fn head(&self) -> &ReviewSnapshot {
+    pub(crate) fn head(&self) -> Arc<ReviewSnapshot> {
         self.snapshots
             .get(&self.head_id)
+            .cloned()
             .expect("snapshot cache must always retain its active head snapshot")
     }
 
@@ -244,18 +237,64 @@ impl SnapshotCache {
         &self,
         id: SnapshotId,
         branch: &BranchKey,
-    ) -> Option<&ReviewSnapshot> {
-        self.snapshots.get(&id).filter(|s| &s.branch == branch)
+    ) -> Option<Arc<ReviewSnapshot>> {
+        self.snapshots
+            .get(&id)
+            .filter(|s| &s.branch == branch)
+            .cloned()
+    }
+
+    pub(crate) fn file_entry(&self, id: SnapshotId, path: &str) -> Option<CachedFileEntry> {
+        let snapshot = self.snapshots.get(&id)?;
+        snapshot
+            .changed_contents
+            .get(path)
+            .or_else(|| self.viewed_files.get(&id)?.get(path))
+            .cloned()
+    }
+
+    pub(crate) fn viewed_paths(&self, id: SnapshotId) -> Vec<String> {
+        self.viewed_files
+            .get(&id)
+            .map(|entries| entries.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn diagram(&self, id: SnapshotId, key: &str) -> Option<Diagram> {
+        self.diagrams.get(&id)?.get(key).cloned()
+    }
+
+    pub(crate) fn section_orders_for(&self, id: SnapshotId) -> BTreeMap<String, Vec<SectionKey>> {
+        let mut orders = BTreeMap::new();
+        let Some(snapshot) = self.snapshots.get(&id) else {
+            return orders;
+        };
+        let viewed = self
+            .viewed_files
+            .get(&id)
+            .into_iter()
+            .flat_map(IndexMap::iter);
+        for (path, entry) in snapshot.changed_contents.iter().chain(viewed) {
+            if let CachedFileEntry::Text {
+                sections: Some(sections),
+                ..
+            } = entry
+            {
+                orders.insert(
+                    path.clone(),
+                    sections.iter().map(|section| section.key.clone()).collect(),
+                );
+            }
+        }
+        orders
     }
 
     pub(crate) fn insert(&mut self, snapshot: ReviewSnapshot) {
         let id = snapshot.id;
         self.next_id = self.next_id.max(id.get().saturating_add(1));
-        if let Some(previous) = self.snapshots.shift_remove(&id) {
-            self.total_bytes = self.total_bytes.saturating_sub(previous.total_bytes);
-        }
+        self.remove_snapshot_entries(id);
         self.total_bytes = self.total_bytes.saturating_add(snapshot.total_bytes);
-        self.snapshots.insert(id, snapshot);
+        self.snapshots.insert(id, Arc::new(snapshot));
         self.head_id = id;
         self.evict_if_needed();
     }
@@ -264,10 +303,10 @@ impl SnapshotCache {
         if self.head().changed_contents.contains_key(&path) {
             return;
         }
-        if let Some(head) = self.snapshots.get_mut(&self.head_id) {
-            if let Some(prev) = head.viewed_files.shift_remove(&path) {
+        let head_id = self.head_id;
+        if let Some(entries) = self.viewed_files.get_mut(&head_id) {
+            if let Some(prev) = entries.shift_remove(&path) {
                 let removed = path.len() + prev.estimated_bytes();
-                head.total_bytes = head.total_bytes.saturating_sub(removed);
                 self.total_bytes = self.total_bytes.saturating_sub(removed);
             }
         }
@@ -284,11 +323,11 @@ impl SnapshotCache {
         if self.total_bytes.saturating_add(added) > MAX_SNAPSHOT_BYTES {
             return;
         }
-        if let Some(head) = self.snapshots.get_mut(&self.head_id) {
-            head.total_bytes = head.total_bytes.saturating_add(added);
-            head.viewed_files.insert(path, entry);
-            self.total_bytes = self.total_bytes.saturating_add(added);
-        }
+        self.viewed_files
+            .entry(head_id)
+            .or_default()
+            .insert(path, entry);
+        self.total_bytes = self.total_bytes.saturating_add(added);
     }
 
     pub(crate) fn store_diagram_for_branch(
@@ -298,29 +337,28 @@ impl SnapshotCache {
         key: String,
         diagram: Diagram,
     ) -> bool {
-        let Some(snapshot) = self.snapshots.get_mut(&id).filter(|s| &s.branch == branch) else {
+        if !self
+            .snapshots
+            .get(&id)
+            .is_some_and(|snapshot| &snapshot.branch == branch)
+        {
             return false;
-        };
-        if snapshot
-            .diagrams
+        }
+        let map = self.diagrams.entry(id).or_default();
+        if map
             .get(&key)
             .is_some_and(|prev| prev.source == diagram.source)
         {
             return true;
         }
         let added = key.len() + diagram.source.len();
-        let removed = snapshot
-            .diagrams
+        let removed = map
             .insert(key.clone(), diagram)
             .map_or(0, |prev| key.len() + prev.source.len());
-        let before = snapshot.total_bytes;
-        let after = before.saturating_sub(removed).saturating_add(added);
-        snapshot.total_bytes = after;
-        self.total_bytes = if after >= before {
-            self.total_bytes.saturating_add(after - before)
-        } else {
-            self.total_bytes.saturating_sub(before - after)
-        };
+        self.total_bytes = self
+            .total_bytes
+            .saturating_sub(removed)
+            .saturating_add(added);
         self.evict_for_diagram_store(id);
         true
     }
@@ -331,7 +369,28 @@ impl SnapshotCache {
         self.total_bytes = new_head.total_bytes;
         self.head_id = id;
         self.snapshots.clear();
-        self.snapshots.insert(id, new_head);
+        self.viewed_files.clear();
+        self.diagrams.clear();
+        self.snapshots.insert(id, Arc::new(new_head));
+    }
+
+    fn remove_snapshot_entries(&mut self, id: SnapshotId) -> bool {
+        let Some(removed) = self.snapshots.shift_remove(&id) else {
+            return false;
+        };
+        let mut freed = removed.total_bytes;
+        if let Some(viewed) = self.viewed_files.remove(&id) {
+            for (path, entry) in viewed {
+                freed = freed.saturating_add(path.len() + entry.estimated_bytes());
+            }
+        }
+        if let Some(diagrams) = self.diagrams.remove(&id) {
+            for (key, diagram) in diagrams {
+                freed = freed.saturating_add(key.len() + diagram.source.len());
+            }
+        }
+        self.total_bytes = self.total_bytes.saturating_sub(freed);
+        true
     }
 
     fn evict_if_needed(&mut self) {
@@ -365,23 +424,21 @@ impl SnapshotCache {
             .keys()
             .copied()
             .find(|id| *id != self.head_id && Some(*id) != protected_id);
-        let Some(victim_id) = victim else {
-            return false;
-        };
-        if let Some(removed) = self.snapshots.shift_remove(&victim_id) {
-            self.total_bytes = self.total_bytes.saturating_sub(removed.total_bytes);
-            return true;
+        match victim {
+            Some(victim_id) => self.remove_snapshot_entries(victim_id),
+            None => false,
         }
-        false
     }
 
     fn evict_oldest_viewed_file(&mut self) -> bool {
-        for snapshot in self.snapshots.values_mut() {
-            if let Some((path, entry)) = snapshot.viewed_files.shift_remove_index(0) {
-                let removed = path.len() + entry.estimated_bytes();
-                snapshot.total_bytes = snapshot.total_bytes.saturating_sub(removed);
-                self.total_bytes = self.total_bytes.saturating_sub(removed);
-                return true;
+        let ids: Vec<SnapshotId> = self.snapshots.keys().copied().collect();
+        for id in ids {
+            if let Some(entries) = self.viewed_files.get_mut(&id) {
+                if let Some((path, entry)) = entries.shift_remove_index(0) {
+                    let removed = path.len() + entry.estimated_bytes();
+                    self.total_bytes = self.total_bytes.saturating_sub(removed);
+                    return true;
+                }
             }
         }
         false
@@ -423,8 +480,6 @@ mod tests {
             changed_lookup: HashMap::from([(file_name.to_owned(), FileStatus::Modified)]),
             deleted_paths: HashSet::new(),
             changed_contents,
-            viewed_files: IndexMap::new(),
-            diagrams: HashMap::new(),
             total_bytes,
         }
     }
@@ -498,10 +553,34 @@ mod tests {
             sections: None,
         };
         cache.cache_viewed_file_on_head("new.rs".to_owned(), viewed_three);
+        assert!(cache.file_entry(SnapshotId::new(1), "old.rs").is_none());
+        assert!(cache.file_entry(SnapshotId::new(2), "new.rs").is_some());
+    }
+
+    #[test]
+    fn evicting_snapshot_then_evicts_associated_viewed_files_and_diagrams() {
+        let mut cache = SnapshotCache::new(synthetic_snapshot(1, "refs/heads/main", "a.rs", 16));
+        let viewed = CachedFileEntry::Text {
+            content: "v".repeat(128),
+            byte_size: 128,
+            revision: "r1".to_owned(),
+            sections: None,
+        };
+        cache.cache_viewed_file_on_head("v.rs".to_owned(), viewed);
         let branch = BranchKey::named("refs/heads/main").unwrap();
-        let snap1 = cache.get_for_branch(SnapshotId::new(1), &branch).unwrap();
-        assert!(!snap1.viewed_files.contains_key("old.rs"));
-        assert!(cache.head().viewed_files.contains_key("new.rs"));
+        assert!(cache.store_diagram_for_branch(
+            SnapshotId::new(1),
+            &branch,
+            "k1".to_owned(),
+            Diagram {
+                source: "@startuml\n@enduml".to_owned(),
+            },
+        ));
+        for id in 2..=(MAX_RETAINED_SNAPSHOTS as u64 + 1) {
+            cache.insert(synthetic_snapshot(id, "refs/heads/main", "a.rs", 16));
+        }
+        assert!(!cache.viewed_files.contains_key(&SnapshotId::new(1)));
+        assert!(!cache.diagrams.contains_key(&SnapshotId::new(1)));
     }
 
     #[test]
@@ -517,6 +596,8 @@ mod tests {
             16,
         ));
         assert_eq!(cache.snapshots.len(), 1);
+        assert!(cache.viewed_files.is_empty());
+        assert!(cache.diagrams.is_empty());
         assert_eq!(cache.head_id(), SnapshotId::new(3));
         assert_eq!(cache.allocate_id(), SnapshotId::new(4));
         assert!(cache
@@ -556,10 +637,6 @@ mod tests {
             diagram.clone(),
         ));
         let bytes_after_first = cache.total_bytes;
-        let snap1_after_first = cache
-            .get_for_branch(SnapshotId::new(1), &branch)
-            .unwrap()
-            .total_bytes;
 
         for _ in 0..5 {
             assert!(cache.store_diagram_for_branch(
@@ -570,13 +647,6 @@ mod tests {
             ));
         }
         assert_eq!(cache.total_bytes, bytes_after_first);
-        assert_eq!(
-            cache
-                .get_for_branch(SnapshotId::new(1), &branch)
-                .unwrap()
-                .total_bytes,
-            snap1_after_first
-        );
 
         let larger = Diagram {
             source: "x".repeat(2048),
@@ -587,8 +657,10 @@ mod tests {
             key.clone(),
             larger.clone(),
         ));
-        let snap1 = cache.get_for_branch(SnapshotId::new(1), &branch).unwrap();
-        assert!(!snap1.viewed_files.contains_key("viewed.rs"));
-        assert_eq!(snap1.diagrams.get(&key).unwrap().source, larger.source);
+        assert!(cache.file_entry(SnapshotId::new(1), "viewed.rs").is_none());
+        assert_eq!(
+            cache.diagram(SnapshotId::new(1), &key).unwrap().source,
+            larger.source
+        );
     }
 }

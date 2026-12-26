@@ -22,16 +22,15 @@ use tokio::sync::{watch as tokio_watch, Notify};
 use tower::ServiceExt;
 
 use super::{
-    git::GitError,
     routes::router,
     snapshot::build_review_snapshot,
-    state::ReviewAppState,
-    store::StoreError,
+    state::{ReviewAppState, ReviewAppStateInit},
     types::{
         Anchor, BranchKey, ChangedFile, CommentBody, CommentId, CommentState, CommitSha,
-        FileStatus, LineRange, ReviewComment, ReviewRecord, Severity, SnapshotId, WorktreeRoot,
+        FileStatus, LineRange, ReviewComment, ReviewRecord, SectionKey, Severity, SnapshotId,
+        WorktreeRoot,
     },
-    ClockPort, GitPort, ReviewStorePort, WorktreeIdentity, WorktreeSnapshot,
+    ClockPort, GitError, GitPort, ReviewStorePort, StoreError, WorktreeIdentity, WorktreeSnapshot,
 };
 use crate::viewer::{content_security_policy, renderer_client};
 
@@ -436,8 +435,10 @@ impl CommentBuilder {
     pub(crate) fn section(mut self, path: &str, heading_path: &[&str], occurrence: usize) -> Self {
         self.anchor = Anchor::Section {
             path: path.to_owned(),
-            heading_path: heading_path.iter().map(|s| (*s).to_owned()).collect(),
-            occurrence,
+            key: SectionKey {
+                heading_path: heading_path.iter().map(|s| (*s).to_owned()).collect(),
+                occurrence,
+            },
         };
         self
     }
@@ -564,18 +565,18 @@ impl ReviewTestHarness {
         let store = Arc::new(InMemoryStore::new().with_record(record.clone()));
         let initial = build_review_snapshot(SnapshotId::new(1), snapshot);
         let (shutdown_tx, shutdown_rx) = tokio_watch::channel(false);
-        let state = Arc::new(ReviewAppState::new(
-            git.clone(),
-            store.clone(),
-            Arc::new(clock),
-            None,
-            initial,
+        let state = Arc::new(ReviewAppState::new(ReviewAppStateInit {
+            git: git.clone(),
+            store: store.clone(),
+            clock: Arc::new(clock),
+            explicit_base: None,
+            initial_snapshot: initial,
             record,
-            TEST_TOKEN.to_owned(),
-            renderer_client().expect("renderer client should initialize"),
-            plantuml_server.to_owned(),
+            session_token: TEST_TOKEN.to_owned(),
+            client: renderer_client().expect("renderer client should initialize"),
+            plantuml_server: plantuml_server.to_owned(),
             shutdown_rx,
-        ));
+        }));
         let router = router(state.clone());
         Self {
             state,
@@ -708,9 +709,8 @@ impl ReviewTestHarness {
     }
 
     pub(crate) fn push_snapshot(&self, ws: WorktreeSnapshot) -> SnapshotId {
-        let mut cache = self.state.snapshots.write().unwrap();
-        let id = cache.allocate_id();
-        cache.insert(build_review_snapshot(id, ws));
+        let id = self.state.allocate_snapshot_id();
+        self.state.insert_snapshot(build_review_snapshot(id, ws));
         id
     }
 

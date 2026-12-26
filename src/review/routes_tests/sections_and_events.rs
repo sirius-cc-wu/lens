@@ -9,6 +9,7 @@ use crate::review::{
     test_support::{
         mark_file_req, mark_section_req, ReviewTestHarness, SnapshotBuilder, TempWorktree,
     },
+    types::BranchKey,
 };
 
 fn mark_reviewed_fixture(prefix: &str) -> (TempWorktree, ReviewTestHarness) {
@@ -66,9 +67,7 @@ async fn mark_reviewed_section_and_file_then_update_counts_and_rollback_on_save_
     assert_eq!(
         harness
             .state()
-            .record
-            .read()
-            .unwrap()
+            .record_snapshot()
             .sections
             .get("docs/spec.md")
             .unwrap()
@@ -169,7 +168,9 @@ async fn mark_reviewed_invalid_requests_then_return_expected_status_and_error_co
     assert_eq!(malformed_status, StatusCode::BAD_REQUEST);
     assert_eq!(malformed_json["error"], "invalid_scope");
 
-    harness.state().context.write().unwrap().branch_frozen = true;
+    harness
+        .state()
+        .freeze_branch(0, BranchKey::named("refs/heads/other").unwrap());
     let (frozen_status, frozen_json) = harness
         .post_json(
             "/review/sections/reviewed",
@@ -241,8 +242,7 @@ async fn events_stream_then_emits_formatted_sse_frames_for_worktree_branch_and_s
     assert_eq!(response.status(), StatusCode::OK);
     let mut body = response.into_body();
 
-    let events_tx = &harness.state().events_tx;
-    let _ = events_tx.send(ReviewEvent::WorktreeUpdated {
+    harness.state().publish_event(ReviewEvent::WorktreeUpdated {
         snapshot_id: 2,
         head_sha: "b".repeat(40),
         short_head: "bbbbbbb".to_owned(),
@@ -250,11 +250,11 @@ async fn events_stream_then_emits_formatted_sse_frames_for_worktree_branch_and_s
         changed_file_count: 3,
         updated_section_count: 2,
     });
-    let _ = events_tx.send(ReviewEvent::BranchChanged {
+    harness.state().publish_event(ReviewEvent::BranchChanged {
         old_branch: "refs/heads/feat-a".to_owned(),
         new_branch: "refs/heads/feat-b".to_owned(),
     });
-    let _ = events_tx.send(ReviewEvent::StateSynced);
+    harness.state().publish_event(ReviewEvent::StateSynced);
 
     let mut collected = String::new();
     while !collected.contains("event:state_synced\n") {

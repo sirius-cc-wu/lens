@@ -12,6 +12,27 @@ use super::types::WorktreeRoot;
 
 pub(crate) const MAX_REVIEW_FILE_BYTES: u64 = 2_097_152;
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ContainedScope<'a> {
+    pub(crate) worktree: &'a WorktreeRoot,
+    pub(crate) tracked_paths: &'a HashSet<String>,
+    pub(crate) visible_untracked_paths: &'a HashSet<String>,
+}
+
+impl ContainedScope<'_> {
+    pub(crate) fn allows(self, relative_path: &str) -> bool {
+        is_path_allowed(
+            relative_path,
+            self.tracked_paths,
+            self.visible_untracked_paths,
+        )
+    }
+
+    pub(crate) fn open_and_read(self, relative_path: &str) -> ContainedFileResolution {
+        open_and_read_contained(self, relative_path)
+    }
+}
+
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum ContainedFileResolution {
     Text {
@@ -56,7 +77,7 @@ pub(crate) fn validate_relative_path(relative_path: &str) -> Option<Vec<&str>> {
         .then_some(segments)
 }
 
-pub(crate) fn has_hidden_segment(relative_path: &str) -> bool {
+fn has_hidden_segment(relative_path: &str) -> bool {
     relative_path.split('/').any(|s| s.starts_with('.'))
 }
 
@@ -69,7 +90,7 @@ fn is_authorized_member(
         || (visible_untracked_paths.contains(relative_path) && !has_hidden_segment(relative_path))
 }
 
-pub(crate) fn is_path_allowed(
+fn is_path_allowed(
     relative_path: &str,
     tracked_paths: &HashSet<String>,
     visible_untracked_paths: &HashSet<String>,
@@ -130,18 +151,20 @@ pub(crate) fn is_visible_untracked_regular_file(root: &WorktreeRoot, relative_pa
 }
 
 pub(crate) fn open_and_read_contained(
-    root: &WorktreeRoot,
+    scope: ContainedScope<'_>,
     relative_path: &str,
-    tracked_paths: &HashSet<String>,
-    visible_untracked_paths: &HashSet<String>,
 ) -> ContainedFileResolution {
     let Some(segments) = validate_relative_path(relative_path) else {
         return ContainedFileResolution::NotFoundOrUnauthorized;
     };
-    if !is_authorized_member(relative_path, tracked_paths, visible_untracked_paths) {
+    if !is_authorized_member(
+        relative_path,
+        scope.tracked_paths,
+        scope.visible_untracked_paths,
+    ) {
         return ContainedFileResolution::NotFoundOrUnauthorized;
     }
-    let candidate = match walk_contained_regular_file_result(root, &segments) {
+    let candidate = match walk_contained_regular_file_result(scope.worktree, &segments) {
         ContainedWalkResult::RegularFile(path) => path,
         ContainedWalkResult::NotFoundOrUnauthorized => {
             return ContainedFileResolution::NotFoundOrUnauthorized;
@@ -155,7 +178,7 @@ pub(crate) fn open_and_read_contained(
         Err(resolution) => return resolution,
     };
     if !fs::canonicalize(&candidate)
-        .map(|p| p.starts_with(root.as_path()))
+        .map(|p| p.starts_with(scope.worktree.as_path()))
         .unwrap_or(false)
     {
         return ContainedFileResolution::NotFoundOrUnauthorized;
@@ -258,6 +281,18 @@ mod tests {
         assert!(validate_relative_path("docs/report:section").is_some());
     }
 
+    fn scope<'a>(
+        root: &'a WorktreeRoot,
+        tracked: &'a HashSet<String>,
+        visible_untracked: &'a HashSet<String>,
+    ) -> ContainedScope<'a> {
+        ContainedScope {
+            worktree: root,
+            tracked_paths: tracked,
+            visible_untracked_paths: visible_untracked,
+        }
+    }
+
     #[test]
     fn tracked_dotfile_then_allowed_while_untracked_hidden_and_git_file_rejected() {
         let f = TempWorktree::new("containment-hidden-vs-tracked");
@@ -267,42 +302,26 @@ mod tests {
         f.write("docs/notes.md", b"visible");
         let tracked = HashSet::from([".github/workflows/ci.yml".into(), ".git".into()]);
         let visible_untracked = HashSet::from(["docs/notes.md".into()]);
+        let ctx = scope(f.root(), &tracked, &visible_untracked);
 
-        assert!(is_path_allowed(
-            ".github/workflows/ci.yml",
-            &tracked,
-            &visible_untracked
-        ));
-        assert!(!is_path_allowed(
-            ".hidden/secret.md",
-            &tracked,
-            &visible_untracked
-        ));
-        assert!(!is_path_allowed(".git", &tracked, &visible_untracked));
-        assert!(is_path_allowed(
-            "docs/notes.md",
-            &tracked,
-            &visible_untracked
-        ));
+        assert!(ctx.allows(".github/workflows/ci.yml"));
+        assert!(!ctx.allows(".hidden/secret.md"));
+        assert!(!ctx.allows(".git"));
+        assert!(ctx.allows("docs/notes.md"));
         assert!(matches!(
-            open_and_read_contained(
-                f.root(),
-                ".github/workflows/ci.yml",
-                &tracked,
-                &visible_untracked
-            ),
+            ctx.open_and_read(".github/workflows/ci.yml"),
             ContainedFileResolution::Text { .. }
         ));
         assert_eq!(
-            open_and_read_contained(f.root(), ".hidden/secret.md", &tracked, &visible_untracked),
+            ctx.open_and_read(".hidden/secret.md"),
             ContainedFileResolution::NotFoundOrUnauthorized
         );
         assert_eq!(
-            open_and_read_contained(f.root(), ".git", &tracked, &visible_untracked),
+            ctx.open_and_read(".git"),
             ContainedFileResolution::NotFoundOrUnauthorized
         );
         assert!(matches!(
-            open_and_read_contained(f.root(), "docs/notes.md", &tracked, &visible_untracked),
+            ctx.open_and_read("docs/notes.md"),
             ContainedFileResolution::Text { .. }
         ));
         assert!(!is_visible_untracked_regular_file(
@@ -318,14 +337,11 @@ mod tests {
         f.write(".hidden/secret.md", b"secret");
         let tracked = HashSet::new();
         let visible_untracked = HashSet::from([".hidden/secret.md".into()]);
+        let ctx = scope(f.root(), &tracked, &visible_untracked);
 
-        assert!(!is_path_allowed(
-            ".hidden/secret.md",
-            &tracked,
-            &visible_untracked
-        ));
+        assert!(!ctx.allows(".hidden/secret.md"));
         assert_eq!(
-            open_and_read_contained(f.root(), ".hidden/secret.md", &tracked, &visible_untracked),
+            ctx.open_and_read(".hidden/secret.md"),
             ContainedFileResolution::NotFoundOrUnauthorized
         );
     }
@@ -337,28 +353,15 @@ mod tests {
         f.write("ignored/tracked.log", b"tracked");
         let tracked = HashSet::from(["ignored/tracked.log".into()]);
         let visible_untracked = HashSet::new();
+        let ctx = scope(f.root(), &tracked, &visible_untracked);
 
-        assert!(!is_path_allowed(
-            "ignored/untracked.log",
-            &tracked,
-            &visible_untracked
-        ));
+        assert!(!ctx.allows("ignored/untracked.log"));
         assert_eq!(
-            open_and_read_contained(
-                f.root(),
-                "ignored/untracked.log",
-                &tracked,
-                &visible_untracked
-            ),
+            ctx.open_and_read("ignored/untracked.log"),
             ContainedFileResolution::NotFoundOrUnauthorized
         );
         assert!(matches!(
-            open_and_read_contained(
-                f.root(),
-                "ignored/tracked.log",
-                &tracked,
-                &visible_untracked
-            ),
+            ctx.open_and_read("ignored/tracked.log"),
             ContainedFileResolution::Text { .. }
         ));
     }
@@ -369,13 +372,14 @@ mod tests {
         f.write_mode("docs/unreadable.md", b"nope", 0o000);
         let tracked = HashSet::from(["docs/missing.md".into(), "docs/unreadable.md".into()]);
         let visible_untracked = HashSet::new();
+        let ctx = scope(f.root(), &tracked, &visible_untracked);
 
         assert_eq!(
-            open_and_read_contained(f.root(), "docs/missing.md", &tracked, &visible_untracked),
+            ctx.open_and_read("docs/missing.md"),
             ContainedFileResolution::NotFoundOrUnauthorized
         );
         assert_eq!(
-            open_and_read_contained(f.root(), "docs/unreadable.md", &tracked, &visible_untracked),
+            ctx.open_and_read("docs/unreadable.md"),
             ContainedFileResolution::UnreadableExisting
         );
     }
@@ -387,16 +391,17 @@ mod tests {
         f.write("over.txt", &vec![b'a'; MAX_REVIEW_FILE_BYTES as usize + 1]);
         let tracked = HashSet::new();
         let visible_untracked = HashSet::from(["exact.txt".into(), "over.txt".into()]);
+        let ctx = scope(f.root(), &tracked, &visible_untracked);
 
         assert!(matches!(
-            open_and_read_contained(f.root(), "exact.txt", &tracked, &visible_untracked),
+            ctx.open_and_read("exact.txt"),
             ContainedFileResolution::Text {
                 byte_size: MAX_REVIEW_FILE_BYTES,
                 ..
             }
         ));
         assert!(matches!(
-            open_and_read_contained(f.root(), "over.txt", &tracked, &visible_untracked),
+            ctx.open_and_read("over.txt"),
             ContainedFileResolution::Oversized {
                 byte_size,
                 max_allowed: MAX_REVIEW_FILE_BYTES,
@@ -418,12 +423,13 @@ mod tests {
         let tracked = HashSet::new();
         let visible_untracked =
             HashSet::from(["src/link.rs".into(), "src".into(), "src/pipe".into()]);
+        let ctx = scope(f.root(), &tracked, &visible_untracked);
 
         assert!(open_regular_file_nofollow(&link).is_none());
         assert!(open_regular_file_nofollow(&fifo).is_none());
         for rel in ["src/link.rs", "src", "src/pipe"] {
             assert_eq!(
-                open_and_read_contained(f.root(), rel, &tracked, &visible_untracked),
+                ctx.open_and_read(rel),
                 ContainedFileResolution::NotFoundOrUnauthorized
             );
         }
@@ -438,18 +444,19 @@ mod tests {
         let tracked = HashSet::new();
         let visible_untracked =
             HashSet::from(["big.bin".into(), "small.bin".into(), "bad.txt".into()]);
+        let ctx = scope(f.root(), &tracked, &visible_untracked);
 
         assert!(matches!(
-            open_and_read_contained(f.root(), "big.bin", &tracked, &visible_untracked),
+            ctx.open_and_read("big.bin"),
             ContainedFileResolution::Oversized { byte_size, max_allowed: MAX_REVIEW_FILE_BYTES, .. }
             if byte_size == MAX_REVIEW_FILE_BYTES + 64
         ));
         assert!(matches!(
-            open_and_read_contained(f.root(), "small.bin", &tracked, &visible_untracked),
+            ctx.open_and_read("small.bin"),
             ContainedFileResolution::Binary { .. }
         ));
         assert!(matches!(
-            open_and_read_contained(f.root(), "bad.txt", &tracked, &visible_untracked),
+            ctx.open_and_read("bad.txt"),
             ContainedFileResolution::Binary { .. }
         ));
     }

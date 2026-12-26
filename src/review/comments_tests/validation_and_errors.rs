@@ -7,7 +7,7 @@ use crate::review::{
         file_comment_req, lines_comment_req, section_comment_req, ReviewTestHarness,
         SnapshotBuilder, TempWorktree,
     },
-    types::MAX_SNIPPET_CHARS,
+    types::{BranchKey, MAX_SNIPPET_CHARS},
 };
 
 fn validation_fixture(prefix: &str) -> (TempWorktree, ReviewTestHarness) {
@@ -176,19 +176,22 @@ async fn invalid_comment_requests_then_return_expected_status_and_error_code() {
 async fn puml_line_comment_then_creates_draft() {
     let (_wt, harness) = validation_fixture("comments-puml");
 
-    let (created_status, _) = harness
+    let (created_status, created) = harness
         .post_json(
             "/review/comments",
             lines_comment_req("src/diagram.puml", 1, 2, "Question", "check sequence", 1),
         )
         .await;
     assert_eq!(created_status, StatusCode::CREATED);
+    assert_eq!(created["state"], "draft");
 }
 
 #[tokio::test]
 async fn frozen_branch_comment_creation_then_returns_409_branch_changed() {
     let (_wt, harness) = validation_fixture("comments-frozen");
-    harness.state().context.write().unwrap().branch_frozen = true;
+    harness
+        .state()
+        .freeze_branch(0, BranchKey::named("refs/heads/other").unwrap());
 
     let (frozen_status, frozen) = harness
         .post_json(
@@ -238,7 +241,7 @@ async fn utf8_section_snippet_then_truncates_on_char_boundary_and_rolls_back_on_
         )
         .await;
     assert_eq!(fail_status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(harness.state().record.read().unwrap().comments.len(), 1);
+    assert_eq!(harness.state().record_snapshot().comments.len(), 1);
     assert_eq!(harness.store().saved_records().len(), 1);
 }
 

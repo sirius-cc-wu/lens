@@ -1,13 +1,110 @@
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::Path,
+};
 
 use pulldown_cmark::{Event, HeadingLevel, Parser, Tag, TagEnd};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::types::{SectionKey, MAX_SNIPPET_CHARS};
-use crate::markdown::{
-    is_section_container_end, is_section_container_start, split_frontmatter_body, LENS_OPTIONS,
+use crate::{
+    markdown::{
+        escape_html, is_section_container_end, is_section_container_start, is_valid_source_suffix,
+        render_markdown_with_hooks, split_frontmatter_body, split_link_suffix, RenderedDocument,
+        LENS_OPTIONS,
+    },
+    source_link::{encode_route_path, normalize_relative_link},
 };
+
+#[derive(Clone, Debug)]
+pub(crate) struct SectionWrapper<'a> {
+    pub(crate) key_id: &'a str,
+    pub(crate) state: &'a str,
+    pub(crate) level: u8,
+}
+
+fn section_open_html(wrapper: &SectionWrapper<'_>) -> String {
+    format!(
+        r#"<section class="review-section" data-section-key="{}" data-section-state="{}" data-heading-level="{}">"#,
+        escape_html(wrapper.key_id),
+        escape_html(wrapper.state),
+        wrapper.level,
+    )
+}
+
+fn with_snapshot_query(suffix: &str, snapshot_id: u64) -> String {
+    let fragment = suffix.find('#').map_or("", |pos| &suffix[pos..]);
+    format!("?snapshot_id={snapshot_id}{fragment}")
+}
+
+fn resolve_review_link(
+    destination: &str,
+    current_path: &str,
+    snapshot_id: u64,
+    is_authorized_link: impl Fn(&str) -> bool,
+) -> String {
+    let (path, suffix) = split_link_suffix(destination);
+    if path.is_empty() {
+        return destination.to_owned();
+    }
+    let Some(candidate) = normalize_relative_link(current_path, path) else {
+        return destination.to_owned();
+    };
+    if !is_authorized_link(&candidate) {
+        return destination.to_owned();
+    }
+    let encoded = encode_route_path(&candidate);
+    if crate::target::document_kind(Path::new(&candidate)).is_some()
+        || is_valid_source_suffix(suffix)
+    {
+        return format!(
+            "/review/view/{encoded}{}",
+            with_snapshot_query(suffix, snapshot_id)
+        );
+    }
+    destination.to_owned()
+}
+
+pub(crate) struct ReviewMarkdownRender<'a> {
+    pub(crate) markdown: &'a str,
+    pub(crate) current_path: &'a str,
+    pub(crate) snapshot_id: u64,
+    pub(crate) diagram_url_prefix: &'a str,
+    pub(crate) preamble: Option<SectionWrapper<'a>>,
+    pub(crate) headings: &'a [SectionWrapper<'a>],
+}
+
+pub(crate) fn render_review_markdown_with_sections(
+    input: ReviewMarkdownRender<'_>,
+    diagram_key_for: impl Fn(usize) -> String,
+    is_authorized_link: impl Fn(&str) -> bool,
+) -> RenderedDocument {
+    let preamble_wrapper = input
+        .preamble
+        .as_ref()
+        .map(|wrapper| (section_open_html(wrapper), "</section>"));
+    let headings = input.headings;
+    render_markdown_with_hooks(
+        input.markdown,
+        diagram_key_for,
+        input.diagram_url_prefix,
+        |destination| {
+            resolve_review_link(
+                destination,
+                input.current_path,
+                input.snapshot_id,
+                &is_authorized_link,
+            )
+        },
+        preamble_wrapper,
+        |index| {
+            headings
+                .get(index)
+                .map(|wrapper| (section_open_html(wrapper), "</section>"))
+        },
+    )
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct MarkdownSection {
@@ -72,7 +169,7 @@ fn heading_level_u8(level: HeadingLevel) -> u8 {
     }
 }
 
-pub(crate) fn normalize_section_text(text: &str) -> String {
+fn normalize_section_text(text: &str) -> String {
     let lf = text.replace("\r\n", "\n");
     lf.split('\n')
         .map(|line| line.trim_end_matches([' ', '\t']))
@@ -80,26 +177,24 @@ pub(crate) fn normalize_section_text(text: &str) -> String {
         .join("\n")
 }
 
-pub(crate) fn hash_normalized_section(text: &str) -> String {
+fn hash_normalized_section(text: &str) -> String {
     let normalized = normalize_section_text(text);
     let mut hasher = Sha256::new();
     hasher.update(normalized.as_bytes());
     format!("{:x}", hasher.finalize())
 }
 
-pub(crate) fn truncate_chars(text: &str, max_chars: usize) -> String {
+fn truncate_chars(text: &str, max_chars: usize) -> String {
     text.chars().take(max_chars).collect()
 }
 
-pub(crate) fn build_section_snippet(raw_text: &str) -> String {
+fn build_section_snippet(raw_text: &str) -> String {
     let normalized = normalize_section_text(raw_text);
     truncate_chars(normalized.trim(), MAX_SNIPPET_CHARS)
 }
 
-pub(crate) fn partition_markdown_sections(markdown: &str) -> Vec<MarkdownSection> {
-    let (frontmatter_raw, body) = split_frontmatter_body(markdown);
+fn collect_top_level_headings(body: &str) -> Vec<(usize, u8, String)> {
     let parser = Parser::new_ext(body, LENS_OPTIONS).into_offset_iter();
-
     let mut container_depth: usize = 0;
     let mut active_heading: Option<PendingHeading> = None;
     let mut headings: Vec<(usize, u8, String)> = Vec::new();
@@ -144,39 +239,42 @@ pub(crate) fn partition_markdown_sections(markdown: &str) -> Vec<MarkdownSection
             _ => {}
         }
     }
+    headings
+}
 
-    let mut sections = Vec::new();
-    let first_heading_start = headings.first().map(|h| h.0).unwrap_or(body.len());
-    let leading_body = &body[..first_heading_start];
-
-    if !frontmatter_raw.trim().is_empty() || !leading_body.trim().is_empty() {
-        let key = SectionKey::preamble();
-        let (hash, snippet) = if frontmatter_raw.is_empty() {
-            (
-                hash_normalized_section(leading_body),
-                build_section_snippet(leading_body),
-            )
-        } else {
-            let mut combined = String::with_capacity(frontmatter_raw.len() + leading_body.len());
-            combined.push_str(frontmatter_raw);
-            combined.push_str(leading_body);
-            (
-                hash_normalized_section(&combined),
-                build_section_snippet(&combined),
-            )
-        };
-        sections.push(MarkdownSection {
-            key_id: key.section_key_id(),
-            key,
-            title: "Preamble".to_owned(),
-            level: 0,
-            hash,
-            snippet,
-        });
+fn build_preamble_section(frontmatter_raw: &str, leading_body: &str) -> Option<MarkdownSection> {
+    if frontmatter_raw.trim().is_empty() && leading_body.trim().is_empty() {
+        return None;
     }
+    let key = SectionKey::preamble();
+    let (hash, snippet) = if frontmatter_raw.is_empty() {
+        (
+            hash_normalized_section(leading_body),
+            build_section_snippet(leading_body),
+        )
+    } else {
+        let mut combined = String::with_capacity(frontmatter_raw.len() + leading_body.len());
+        combined.push_str(frontmatter_raw);
+        combined.push_str(leading_body);
+        (
+            hash_normalized_section(&combined),
+            build_section_snippet(&combined),
+        )
+    };
+    Some(MarkdownSection {
+        key_id: key.section_key_id(),
+        key,
+        title: "Preamble".to_owned(),
+        level: 0,
+        hash,
+        snippet,
+    })
+}
 
+fn build_heading_sections(body: &str, headings: &[(usize, u8, String)]) -> Vec<MarkdownSection> {
     let mut path_stack: Vec<(u8, String)> = Vec::new();
     let mut occurrences: HashMap<Vec<String>, usize> = HashMap::new();
+    let mut sections = Vec::with_capacity(headings.len());
 
     for (index, (start, level, title)) in headings.iter().enumerate() {
         let end = headings.get(index + 1).map(|h| h.0).unwrap_or(body.len());
@@ -204,7 +302,18 @@ pub(crate) fn partition_markdown_sections(markdown: &str) -> Vec<MarkdownSection
             snippet: build_section_snippet(&body[*start..end]),
         });
     }
+    sections
+}
 
+pub(crate) fn partition_markdown_sections(markdown: &str) -> Vec<MarkdownSection> {
+    let (frontmatter_raw, body) = split_frontmatter_body(markdown);
+    let headings = collect_top_level_headings(body);
+    let first_heading_start = headings.first().map(|h| h.0).unwrap_or(body.len());
+    let mut sections = Vec::new();
+    if let Some(preamble) = build_preamble_section(frontmatter_raw, &body[..first_heading_start]) {
+        sections.push(preamble);
+    }
+    sections.extend(build_heading_sections(body, &headings));
     sections
 }
 
@@ -407,5 +516,229 @@ mod tests {
                 unreviewed: 1,
             }
         );
+    }
+
+    fn render_review_links(md: &str, snap_id: u64, allowed: &[&str]) -> String {
+        let prefix = format!("/review/diagrams/{snap_id}");
+        render_review_markdown_with_sections(
+            ReviewMarkdownRender {
+                markdown: md,
+                current_path: "docs/spec.md",
+                snapshot_id: snap_id,
+                diagram_url_prefix: &prefix,
+                preamble: None,
+                headings: &[],
+            },
+            |idx| format!("key-{idx}"),
+            |path| allowed.contains(&path),
+        )
+        .html
+    }
+
+    #[test]
+    fn review_markdown_relative_links_then_rewrite_with_snapshot_id_before_fragment() {
+        let markdown = concat!(
+            "[Doc](other.md#sec-1) ",
+            "[Diagram](../diagrams/arch.puml#top) ",
+            "[Code](../src/lib.rs#L10-L20)"
+        );
+
+        let html = render_review_links(
+            markdown,
+            7,
+            &["docs/other.md", "diagrams/arch.puml", "src/lib.rs"],
+        );
+
+        assert!(html.contains(r#"href="/review/view/docs/other.md?snapshot_id=7#sec-1""#));
+        assert!(html.contains(r#"href="/review/view/diagrams/arch.puml?snapshot_id=7#top""#));
+        assert!(html.contains(r#"href="/review/view/src/lib.rs?snapshot_id=7#L10-L20""#));
+    }
+
+    #[test]
+    fn review_markdown_authored_query_parameters_then_strip_while_preserving_fragment() {
+        let markdown = concat!(
+            "[Token](other.md?token=fake#sec-1) ",
+            "[Format](other.md?format=json#sec-2) ",
+            "[Snapshot](other.md?snapshot_id=99&extra=1#sec-3) ",
+            "[Plain](other.md?snapshot_id=99)"
+        );
+
+        let html = render_review_links(markdown, 3, &["docs/other.md"]);
+
+        assert!(html.contains(r#"href="/review/view/docs/other.md?snapshot_id=3#sec-1""#));
+        assert!(html.contains(r#"href="/review/view/docs/other.md?snapshot_id=3#sec-2""#));
+        assert!(html.contains(r#"href="/review/view/docs/other.md?snapshot_id=3#sec-3""#));
+        assert!(html.contains(r#"href="/review/view/docs/other.md?snapshot_id=3""#));
+        assert!(!html.contains("token=fake"));
+        assert!(!html.contains("format=json"));
+        assert!(!html.contains("snapshot_id=99"));
+        assert!(!html.contains("extra=1"));
+    }
+
+    #[test]
+    fn review_markdown_authorized_dotfile_link_then_rewrites_to_review_view() {
+        let html = render_review_links(
+            "[Workflow](../.github/workflows/ci.yml#L12)",
+            4,
+            &[".github/workflows/ci.yml"],
+        );
+
+        assert!(html.contains(r#"href="/review/view/.github/workflows/ci.yml?snapshot_id=4#L12""#));
+    }
+
+    #[test]
+    fn review_markdown_unauthorized_external_and_invalid_source_links_then_stay_unrewritten() {
+        let markdown = concat!(
+            "[Secret](../secret.rs) ",
+            "[External](https://example.com/docs/a.md) ",
+            "[BadLine](../src/lib.rs#Lx) ",
+            "[Reversed](../src/lib.rs#L60-L42) ",
+            "[Zero](../src/lib.rs#L0)"
+        );
+
+        let html = render_review_links(markdown, 5, &["src/lib.rs"]);
+
+        assert!(html.contains(r#"href="../secret.rs""#));
+        assert!(html.contains(r#"href="https://example.com/docs/a.md""#));
+        assert!(html.contains(r#"href="../src/lib.rs#Lx""#));
+        assert!(html.contains(r#"href="../src/lib.rs#L60-L42""#));
+        assert!(html.contains(r#"href="../src/lib.rs#L0""#));
+        assert!(!html.contains("/review/view/"));
+    }
+
+    #[test]
+    fn review_markdown_plantuml_block_then_uses_configured_prefix_and_diagram_key() {
+        let markdown = concat!(
+            "```plantuml\n@startuml\nA -> B\n@enduml\n```\n\n",
+            "```plantuml\n@startuml\nB -> C\n@enduml\n```"
+        );
+
+        let document = render_review_markdown_with_sections(
+            ReviewMarkdownRender {
+                markdown,
+                current_path: "docs/spec.md",
+                snapshot_id: 9,
+                diagram_url_prefix: "/review/diagrams/9/",
+                preamble: None,
+                headings: &[],
+            },
+            |idx| format!("hash-{idx}"),
+            |_| false,
+        );
+
+        assert_eq!(document.diagrams.len(), 2);
+        assert!(document.html.contains(r#"src="/review/diagrams/9/hash-0""#));
+        assert!(document.html.contains(r#"src="/review/diagrams/9/hash-1""#));
+    }
+
+    #[test]
+    fn review_markdown_with_sections_then_preserves_cross_section_references_and_footnotes() {
+        let markdown = concat!(
+            "---\ntitle: Spec\n---\n\nIntro\n\n",
+            "# First\n\nSee [Guide][guide] and note[^1].\n\n",
+            "> ## Quoted\n\n",
+            "```bash\n# comment\n```\n\n",
+            "Second\n------\n\n[guide]: other.md\n\n[^1]: Cross-section note.\n"
+        );
+        let headings = [
+            SectionWrapper {
+                key_id: r#"[["First"],0]"#,
+                state: "reviewed",
+                level: 1,
+            },
+            SectionWrapper {
+                key_id: r#"[["First","Second"],0]"#,
+                state: "updated",
+                level: 2,
+            },
+        ];
+        let document = render_review_markdown_with_sections(
+            ReviewMarkdownRender {
+                markdown,
+                current_path: "docs/spec.md",
+                snapshot_id: 5,
+                diagram_url_prefix: "/review/diagrams/5",
+                preamble: Some(SectionWrapper {
+                    key_id: "[[],0]",
+                    state: "unreviewed",
+                    level: 0,
+                }),
+                headings: &headings,
+            },
+            |idx| format!("d-{idx}"),
+            |path| path == "docs/other.md",
+        );
+        assert!(document.html.contains(
+            r#"<section class="review-section" data-section-key="[[],0]" data-section-state="unreviewed" data-heading-level="0">"#
+        ));
+        assert!(document.html.contains(
+            r#"<section class="review-section" data-section-key="[[&quot;First&quot;],0]" data-section-state="reviewed" data-heading-level="1">"#
+        ));
+        assert!(document.html.contains(
+            r#"<section class="review-section" data-section-key="[[&quot;First&quot;,&quot;Second&quot;],0]" data-section-state="updated" data-heading-level="2">"#
+        ));
+        assert!(document
+            .html
+            .contains(r#"href="/review/view/docs/other.md?snapshot_id=5""#));
+        assert!(document.html.contains("Cross-section note."));
+        assert_eq!(
+            document
+                .html
+                .matches(r#"<section class="review-section""#)
+                .count(),
+            3
+        );
+        assert_eq!(document.html.matches("</section>").count(), 4);
+    }
+
+    #[test]
+    fn review_markdown_with_sections_then_does_not_split_heading_inside_footnote_definition() {
+        let markdown = concat!(
+            "# Top\n\n",
+            "Body with footnote[^1].\n\n",
+            "[^1]:\n\n    ## Note\n\n    Footnote body.\n\n",
+            "## Next\n\nDone.\n"
+        );
+        let headings = [
+            SectionWrapper {
+                key_id: r#"[["Top"],0]"#,
+                state: "unreviewed",
+                level: 1,
+            },
+            SectionWrapper {
+                key_id: r#"[["Top","Next"],0]"#,
+                state: "reviewed",
+                level: 2,
+            },
+        ];
+        let document = render_review_markdown_with_sections(
+            ReviewMarkdownRender {
+                markdown,
+                current_path: "docs/spec.md",
+                snapshot_id: 1,
+                diagram_url_prefix: "/review/diagrams/1",
+                preamble: None,
+                headings: &headings,
+            },
+            |idx| format!("d-{idx}"),
+            |_| false,
+        );
+        assert_eq!(
+            document
+                .html
+                .matches(r#"<section class="review-section""#)
+                .count(),
+            2
+        );
+        assert!(document.html.contains(
+            r#"<section class="review-section" data-section-key="[[&quot;Top&quot;,&quot;Next&quot;],0]" data-section-state="reviewed" data-heading-level="2">"#
+        ));
+        assert!(document.html.contains("<h2>Note</h2>"));
+        let note_pos = document.html.find("<h2>Note</h2>").unwrap();
+        let next_section_pos = document
+            .html
+            .find(r#"data-section-key="[[&quot;Top&quot;,&quot;Next&quot;],0]""#)
+            .unwrap();
+        assert!(note_pos < next_section_pos);
     }
 }

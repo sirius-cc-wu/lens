@@ -1,8 +1,4 @@
-use std::{
-    collections::{BTreeMap, HashMap, HashSet},
-    path::Path,
-    sync::Arc,
-};
+use std::{convert::Infallible, sync::Arc};
 
 use axum::{
     extract::{rejection::JsonRejection, Path as AxumPath, State},
@@ -10,24 +6,25 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 use super::{
+    anchors::{
+        cached_entry_anchor_state, compute_anchor_metadata, evaluate_comment_orphaned,
+        AnchorMetadataError,
+    },
     containment,
-    sections::MarkdownSection,
-    snapshot::{load_cached_file_entry, CachedFileEntry, ReviewSnapshot},
-    state::{ReviewAppState, ReviewEvent},
+    snapshot::{load_cached_file_entry, CachedFileEntry},
+    state::{RecordUpdateError, ReviewAppState},
     types::{
-        Anchor, CommentBody, CommentId, CommentState, CommitSha, LineRange, ReviewComment,
-        ReviewRecord, Severity, SnapshotId, WorktreeRoot,
+        Anchor, CommentBody, CommentId, CommentState, RecordMutationError, ReviewComment,
+        SectionKey, Severity, SnapshotId,
     },
     views::{
-        conflict_response, error_response, lookup_snapshot_for_view, resolve_entry_for_view,
-        ResolveEntryError, SnapshotLookup,
+        conflict_response, error_response, resolve_entry_for_view, resolve_view_snapshot,
+        ResolveEntryError,
     },
 };
-use crate::target::{document_kind, DocumentKind};
 
 #[derive(Debug, Deserialize)]
 pub(super) struct CreateCommentRequest {
@@ -58,212 +55,31 @@ struct PublishAllResponse {
     published: Vec<ReviewComment>,
 }
 
-pub(crate) enum FileAnchorState<'a> {
-    Text {
-        content: &'a str,
-        sections: Option<&'a [MarkdownSection]>,
-    },
-    Binary,
-    Oversized,
-    MissingOrUnauthorized,
-    UnreadableExisting,
+enum PublishCommentError {
+    SnapshotMismatch(String),
+    Record(RecordMutationError),
 }
 
-pub(crate) fn normalize_newlines(text: &str) -> String {
-    text.replace("\r\n", "\n")
+fn decode_comment_json<T: DeserializeOwned>(
+    payload: Result<Json<T>, JsonRejection>,
+) -> Result<T, Box<Response>> {
+    payload.map(|Json(value)| value).map_err(|rejection| {
+        Box::new(error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_comment",
+            rejection.body_text(),
+        ))
+    })
 }
 
-pub(crate) fn split_normalized_lines(normalized: &str) -> Vec<&str> {
-    let trimmed = normalized.strip_suffix('\n').unwrap_or(normalized);
-    if trimmed.is_empty() {
-        if normalized.is_empty() {
-            Vec::new()
-        } else {
-            vec![""]
-        }
-    } else {
-        trimmed.split('\n').collect()
-    }
-}
-
-pub(crate) fn hash_sha256_hex(text: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(text.as_bytes());
-    format!("{:x}", hasher.finalize())
-}
-
-fn line_slice_hash_and_snippet(
-    content: &str,
-    range: LineRange,
-) -> Result<(String, String), String> {
-    let normalized = normalize_newlines(content);
-    let lines = split_normalized_lines(&normalized);
-    range
-        .check_bounds(lines.len())
-        .map_err(|err| err.to_string())?;
-    let start = range.start_line().get() - 1;
-    let end = range.end_line().get();
-    let snippet = lines[start..end].join("\n");
-    let hash = hash_sha256_hex(&snippet);
-    Ok((hash, snippet))
-}
-
-pub(crate) fn evaluate_comment_orphaned(
-    comment: &ReviewComment,
-    file_state: FileAnchorState<'_>,
-) -> bool {
-    match file_state {
-        FileAnchorState::UnreadableExisting => comment.orphaned,
-        FileAnchorState::MissingOrUnauthorized => true,
-        FileAnchorState::Binary | FileAnchorState::Oversized => {
-            !matches!(comment.anchor, Anchor::File { .. })
-        }
-        FileAnchorState::Text { content, sections } => match &comment.anchor {
-            Anchor::File { .. } => false,
-            Anchor::Section {
-                heading_path,
-                occurrence,
-                ..
-            } => {
-                let Some(sections) = sections else {
-                    return true;
-                };
-                let Some(section) = sections.iter().find(|section| {
-                    &section.key.heading_path == heading_path
-                        && section.key.occurrence == *occurrence
-                }) else {
-                    return true;
-                };
-                comment.anchor_hash.as_deref() != Some(section.hash.as_str())
-            }
-            Anchor::Lines { range, .. } => match line_slice_hash_and_snippet(content, *range) {
-                Ok((hash, _)) => comment.anchor_hash.as_deref() != Some(hash.as_str()),
-                Err(_) => true,
-            },
-        },
-    }
-}
-
-pub(crate) fn collect_uncached_comment_paths(
-    record: &ReviewRecord,
-    snapshot: &ReviewSnapshot,
-) -> Vec<String> {
-    let mut paths: Vec<String> = record
-        .comments
-        .iter()
-        .map(|comment| comment.anchor.path())
-        .filter(|path| {
-            !snapshot.deleted_paths.contains(*path) && snapshot.file_entry(path).is_none()
-        })
-        .map(str::to_owned)
-        .collect();
-    paths.sort();
-    paths.dedup();
-    paths
-}
-
-fn load_comment_entries_for_paths(
-    worktree: &WorktreeRoot,
-    tracked_paths: &HashSet<String>,
-    visible_untracked_paths: &HashSet<String>,
-    paths: &[String],
-) -> HashMap<String, Option<CachedFileEntry>> {
-    paths
-        .iter()
-        .map(|path| {
-            let entry =
-                load_cached_file_entry(worktree, path, tracked_paths, visible_untracked_paths);
-            (path.clone(), entry)
-        })
-        .collect()
-}
-
-pub(crate) fn load_uncached_comment_entries(
-    snapshot: &ReviewSnapshot,
-    paths: &[String],
-) -> HashMap<String, Option<CachedFileEntry>> {
-    load_comment_entries_for_paths(
-        &snapshot.worktree,
-        &snapshot.tracked_paths,
-        &snapshot.visible_untracked_paths,
-        paths,
-    )
-}
-
-fn cached_entry_anchor_state(entry: Option<&CachedFileEntry>) -> FileAnchorState<'_> {
-    match entry {
-        None | Some(CachedFileEntry::Deleted) => FileAnchorState::MissingOrUnauthorized,
-        Some(CachedFileEntry::Binary { .. }) => FileAnchorState::Binary,
-        Some(CachedFileEntry::Oversized { .. }) => FileAnchorState::Oversized,
-        Some(CachedFileEntry::Text {
-            content, sections, ..
-        }) => FileAnchorState::Text {
-            content,
-            sections: sections.as_deref(),
-        },
-    }
-}
-
-pub(crate) fn recompute_orphaned_comments_with_extra(
-    record: &mut ReviewRecord,
-    snapshot: &ReviewSnapshot,
-    extra: &HashMap<String, Option<CachedFileEntry>>,
-) -> bool {
-    let mut changed = false;
-    let mut updated_orders: BTreeMap<String, Vec<super::types::SectionKey>> = BTreeMap::new();
-
-    for comment in &mut record.comments {
-        let path = comment.anchor.path();
-        let entry = if snapshot.deleted_paths.contains(path) {
-            None
-        } else if let Some(cached) = snapshot.file_entry(path) {
-            Some(cached)
-        } else {
-            extra.get(path).and_then(Option::as_ref)
-        };
-        if let Some(CachedFileEntry::Text {
-            sections: Some(sections),
-            ..
-        }) = entry
-        {
-            if !snapshot.changed_contents.contains_key(path) {
-                updated_orders
-                    .entry(path.to_owned())
-                    .or_insert_with(|| sections.iter().map(|s| s.key.clone()).collect());
-            }
-        }
-        let next_orphaned = evaluate_comment_orphaned(comment, cached_entry_anchor_state(entry));
-        if comment.orphaned != next_orphaned {
-            comment.orphaned = next_orphaned;
-            changed = true;
-        }
-    }
-
-    for (path, order) in updated_orders {
-        if record.section_orders.get(&path) != Some(&order) {
-            record.section_orders.insert(path, order);
-            changed = true;
-        }
-    }
-
-    changed
-}
-
-pub(crate) fn recompute_orphaned_comments_for_snapshot(
-    record: &mut ReviewRecord,
-    snapshot: &ReviewSnapshot,
-) -> bool {
-    let missing_paths = collect_uncached_comment_paths(record, snapshot);
-    let extra = load_uncached_comment_entries(snapshot, &missing_paths);
-    recompute_orphaned_comments_with_extra(record, snapshot, &extra)
-}
-
-fn is_branch_frozen(state: &ReviewAppState) -> bool {
-    state
-        .context
-        .read()
-        .expect("context state lock should not poison")
-        .branch_frozen
+fn parse_comment_id(raw: String) -> Result<CommentId, Box<Response>> {
+    CommentId::new(raw).map_err(|_| {
+        Box::new(error_response(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "Comment not found.".to_owned(),
+        ))
+    })
 }
 
 fn branch_frozen_response() -> Response {
@@ -273,122 +89,97 @@ fn branch_frozen_response() -> Response {
     )
 }
 
-fn lookup_snapshot_head_sha(
-    state: &ReviewAppState,
-    snapshot_id: u64,
-) -> Result<CommitSha, Box<Response>> {
-    let cache = state
-        .snapshots
-        .read()
-        .expect("snapshot cache lock should not poison");
-    let active_branch = cache.head().branch.clone();
-    let requested = SnapshotId::new(snapshot_id);
-    cache
-        .get_for_branch(requested, &active_branch)
-        .map(|snapshot| snapshot.head_sha.clone())
-        .ok_or_else(|| {
-            Box::new(conflict_response(
-                "snapshot_mismatch",
-                format!("Requested snapshot_id '{snapshot_id}' is unavailable for branch '{active_branch}'."),
-            ))
-        })
-}
-
-fn compute_anchor_metadata(
-    path: &str,
-    anchor: &Anchor,
-    entry: &CachedFileEntry,
-) -> Result<(Option<String>, Option<String>), Box<Response>> {
-    let is_markdown = matches!(document_kind(Path::new(path)), Some(DocumentKind::Markdown));
-    match (is_markdown, anchor, entry) {
-        (
-            true,
-            Anchor::Section {
-                heading_path,
-                occurrence,
-                ..
-            },
-            CachedFileEntry::Text {
-                sections: Some(sections),
-                ..
-            },
-        ) => {
-            let Some(section) = sections.iter().find(|section| {
-                &section.key.heading_path == heading_path && section.key.occurrence == *occurrence
-            }) else {
-                return Err(Box::new(error_response(
-                    StatusCode::BAD_REQUEST,
-                    "unknown_section",
-                    "Requested section key does not exist in this snapshot.".to_owned(),
-                )));
-            };
-            Ok((Some(section.hash.clone()), Some(section.snippet.clone())))
+fn record_mutation_response(err: RecordMutationError, published_message: &str) -> Response {
+    match err {
+        RecordMutationError::NotFound => error_response(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "Comment not found.".to_owned(),
+        ),
+        RecordMutationError::AlreadyPublished => {
+            conflict_response("comment_published", published_message.to_owned())
         }
-        (true, Anchor::Section { .. }, _) => Err(Box::new(error_response(
-            StatusCode::BAD_REQUEST,
-            "invalid_anchor",
-            "Deleted, oversized, or binary files cannot be commented on.".to_owned(),
-        ))),
-        (true, Anchor::Lines { .. } | Anchor::File { .. }, _) => Err(Box::new(error_response(
-            StatusCode::BAD_REQUEST,
-            "invalid_anchor",
-            "Markdown files only support section anchors.".to_owned(),
-        ))),
-        (false, Anchor::Section { .. }, _) => Err(Box::new(error_response(
-            StatusCode::BAD_REQUEST,
-            "invalid_anchor",
-            "Section anchors are only supported on Markdown files.".to_owned(),
-        ))),
-        (false, Anchor::Lines { range, .. }, CachedFileEntry::Text { content, .. }) => {
-            match line_slice_hash_and_snippet(content, *range) {
-                Ok((hash, snippet)) => Ok((Some(hash), Some(snippet))),
-                Err(message) => Err(Box::new(error_response(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_line_range",
-                    message,
-                ))),
-            }
+        RecordMutationError::EmptyUpdate => {
+            error_response(StatusCode::BAD_REQUEST, "empty_update", err.to_string())
         }
-        (false, Anchor::Lines { .. }, _) => Err(Box::new(error_response(
-            StatusCode::BAD_REQUEST,
-            "invalid_anchor",
-            "Line comments require a non-deleted, non-oversized UTF-8 text file.".to_owned(),
-        ))),
-        (false, Anchor::File { .. }, CachedFileEntry::Text { .. }) => Ok((None, None)),
-        (false, Anchor::File { .. }, _) => Err(Box::new(error_response(
-            StatusCode::BAD_REQUEST,
-            "invalid_anchor",
-            "File comments require a non-deleted, non-oversized UTF-8 text file.".to_owned(),
-        ))),
+        RecordMutationError::InvalidBody(message) => {
+            error_response(StatusCode::BAD_REQUEST, "invalid_body", message)
+        }
     }
 }
 
+fn anchor_metadata_response(err: AnchorMetadataError) -> Response {
+    match err {
+        AnchorMetadataError::UnknownSection => error_response(
+            StatusCode::BAD_REQUEST,
+            "unknown_section",
+            "Requested section key does not exist in this snapshot.".to_owned(),
+        ),
+        AnchorMetadataError::InvalidAnchor(message) => error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_anchor",
+            message.to_owned(),
+        ),
+        AnchorMetadataError::InvalidLineRange(message) => {
+            error_response(StatusCode::BAD_REQUEST, "invalid_line_range", message)
+        }
+    }
+}
+
+fn section_order_from_entry(entry: Option<&CachedFileEntry>) -> Option<Vec<SectionKey>> {
+    match entry {
+        Some(CachedFileEntry::Text {
+            sections: Some(sections),
+            ..
+        }) => Some(sections.iter().map(|section| section.key.clone()).collect()),
+        _ => None,
+    }
+}
+
+async fn resolve_head_orphan_and_order(
+    state: &ReviewAppState,
+    is_head: bool,
+    source_entry: &CachedFileEntry,
+    path: &str,
+    comment: &ReviewComment,
+) -> (bool, Option<Vec<SectionKey>>) {
+    if is_head {
+        return (false, section_order_from_entry(Some(source_entry)));
+    }
+    let head = state.head_snapshot();
+    let head_entry = if head.deleted_paths.contains(path) {
+        None
+    } else if let Some(cached) = state.cached_file_entry(head.id, path) {
+        Some(cached)
+    } else {
+        let path_owned = path.to_owned();
+        let head_for_load = head.clone();
+        tokio::task::spawn_blocking(move || {
+            load_cached_file_entry(head_for_load.contained_scope(), &path_owned)
+        })
+        .await
+        .ok()
+        .flatten()
+    };
+    let orphaned =
+        evaluate_comment_orphaned(comment, &cached_entry_anchor_state(head_entry.as_ref()));
+    (orphaned, section_order_from_entry(head_entry.as_ref()))
+}
+
 pub(super) async fn list_comments(State(state): State<Arc<ReviewAppState>>) -> Response {
-    let comments = state
-        .record
-        .read()
-        .expect("record lock should not poison")
-        .comments
-        .clone();
-    Json(comments).into_response()
+    Json(state.record_snapshot().comments).into_response()
 }
 
 pub(super) async fn create_comment(
     State(state): State<Arc<ReviewAppState>>,
     payload: Result<Json<CreateCommentRequest>, JsonRejection>,
 ) -> Response {
-    let Json(payload) = match payload {
-        Ok(json) => json,
-        Err(rejection) => {
-            return error_response(
-                StatusCode::BAD_REQUEST,
-                "invalid_comment",
-                rejection.body_text(),
-            );
-        }
+    let payload = match decode_comment_json(payload) {
+        Ok(value) => value,
+        Err(response) => return *response,
     };
-    let _guard = state.record_lock.lock().await;
-    if is_branch_frozen(&state) {
+    let guard = state.lock_record().await;
+    if state.is_branch_frozen() {
         return branch_frozen_response();
     }
     let body = match CommentBody::new(&payload.body) {
@@ -405,17 +196,15 @@ pub(super) async fn create_comment(
             "Requested file is not available in this review session.".to_owned(),
         );
     }
-    let raw_id = payload.snapshot_id.to_string();
-    let meta = match lookup_snapshot_for_view(&state, Some(&raw_id), &path) {
-        SnapshotLookup::Found(meta) => meta,
-        SnapshotLookup::Missing(message) => {
-            return conflict_response("snapshot_mismatch", message);
-        }
+    let requested = Some(SnapshotId::new(payload.snapshot_id));
+    let resolved = match resolve_view_snapshot(&state, requested, &path) {
+        Ok(resolved) => resolved,
+        Err(message) => return conflict_response("snapshot_mismatch", message),
     };
-    let entry = if meta.deleted {
+    let entry = if resolved.deleted {
         CachedFileEntry::Deleted
     } else {
-        match resolve_entry_for_view(&state, &meta, &path).await {
+        match resolve_entry_for_view(&state, &resolved, &path).await {
             Ok(entry) => entry,
             Err(ResolveEntryError::NotFound) => {
                 return error_response(
@@ -431,7 +220,7 @@ pub(super) async fn create_comment(
     };
     let (anchor_hash, snippet) = match compute_anchor_metadata(&path, &payload.anchor, &entry) {
         Ok(pair) => pair,
-        Err(response) => return *response,
+        Err(err) => return anchor_metadata_response(err),
     };
     let id = match CommentId::generate() {
         Ok(id) => id,
@@ -454,99 +243,27 @@ pub(super) async fn create_comment(
         snippet,
         orphaned: false,
     };
-
-    let head_section_order = if meta.is_head {
-        match &entry {
-            CachedFileEntry::Text {
-                sections: Some(sections),
-                ..
-            } => Some(sections.iter().map(|s| s.key.clone()).collect()),
-            _ => None,
-        }
-    } else {
-        enum HeadLookup {
-            Deleted,
-            Cached(CachedFileEntry),
-            Uncached {
-                worktree: WorktreeRoot,
-                tracked_paths: HashSet<String>,
-                visible_untracked_paths: HashSet<String>,
-            },
-        }
-        let head_lookup = {
-            let cache = state
-                .snapshots
-                .read()
-                .expect("snapshot cache lock should not poison");
-            let head = cache.head();
-            if head.deleted_paths.contains(&path) {
-                HeadLookup::Deleted
-            } else if let Some(cached) = head.file_entry(&path) {
-                HeadLookup::Cached(cached.clone())
-            } else {
-                HeadLookup::Uncached {
-                    worktree: head.worktree.clone(),
-                    tracked_paths: head.tracked_paths.clone(),
-                    visible_untracked_paths: head.visible_untracked_paths.clone(),
-                }
+    let (orphaned, head_section_order) =
+        resolve_head_orphan_and_order(&state, resolved.is_head, &entry, &path, &comment).await;
+    comment.orphaned = orphaned;
+    let saved_comment = comment.clone();
+    match guard
+        .update_record_locked(move |record| {
+            record.add_draft(saved_comment);
+            if let Some(order) = head_section_order {
+                record.section_orders.insert(path, order);
             }
-        };
-        let head_entry = match head_lookup {
-            HeadLookup::Deleted => None,
-            HeadLookup::Cached(cached) => Some(cached),
-            HeadLookup::Uncached {
-                worktree,
-                tracked_paths,
-                visible_untracked_paths,
-            } => {
-                let path_for_load = path.clone();
-                tokio::task::spawn_blocking(move || {
-                    let paths = [path_for_load.clone()];
-                    load_comment_entries_for_paths(
-                        &worktree,
-                        &tracked_paths,
-                        &visible_untracked_paths,
-                        &paths,
-                    )
-                    .remove(&path_for_load)
-                    .flatten()
-                })
-                .await
-                .ok()
-                .flatten()
-            }
-        };
-        comment.orphaned =
-            evaluate_comment_orphaned(&comment, cached_entry_anchor_state(head_entry.as_ref()));
-        match &head_entry {
-            Some(CachedFileEntry::Text {
-                sections: Some(sections),
-                ..
-            }) => Some(sections.iter().map(|s| s.key.clone()).collect()),
-            _ => None,
+            Ok::<_, Infallible>(((), true))
+        })
+        .await
+    {
+        Ok(()) => (StatusCode::CREATED, Json(comment)).into_response(),
+        Err(RecordUpdateError::BranchFrozen) => branch_frozen_response(),
+        Err(RecordUpdateError::Store(message)) => {
+            error_response(StatusCode::INTERNAL_SERVER_ERROR, "store_error", message)
         }
-    };
-
-    let mut next_record = state
-        .record
-        .read()
-        .expect("record lock should not poison")
-        .clone();
-    next_record.comments.push(comment.clone());
-    if let Some(order) = head_section_order {
-        next_record.section_orders.insert(path, order);
+        Err(RecordUpdateError::Mutation(never)) => match never {},
     }
-    if let Err(err) = state.store.save(&state.worktree, &next_record).await {
-        return error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            err.to_string(),
-        );
-    }
-    *state.record.write().expect("record lock should not poison") = next_record;
-    let _ = state.events_tx.send(ReviewEvent::StateSynced);
-
-    (StatusCode::CREATED, Json(comment)).into_response()
 }
 
 pub(super) async fn update_comment(
@@ -554,133 +271,61 @@ pub(super) async fn update_comment(
     AxumPath(id): AxumPath<String>,
     payload: Result<Json<UpdateCommentRequest>, JsonRejection>,
 ) -> Response {
-    let Json(payload) = match payload {
-        Ok(json) => json,
-        Err(rejection) => {
-            return error_response(
-                StatusCode::BAD_REQUEST,
-                "invalid_comment",
-                rejection.body_text(),
-            );
+    let payload = match decode_comment_json(payload) {
+        Ok(value) => value,
+        Err(response) => return *response,
+    };
+    let comment_id = match parse_comment_id(id) {
+        Ok(id) => id,
+        Err(response) => return *response,
+    };
+    let result = state
+        .update_record_if_unfrozen(move |record| {
+            let updated =
+                record.edit_draft(&comment_id, payload.body.as_deref(), payload.severity)?;
+            Ok((updated, true))
+        })
+        .await;
+    match result {
+        Ok(updated) => Json(updated).into_response(),
+        Err(RecordUpdateError::BranchFrozen) => branch_frozen_response(),
+        Err(RecordUpdateError::Store(message)) => {
+            error_response(StatusCode::INTERNAL_SERVER_ERROR, "store_error", message)
         }
-    };
-    let _guard = state.record_lock.lock().await;
-    if is_branch_frozen(&state) {
-        return branch_frozen_response();
-    }
-    let Ok(comment_id) = CommentId::new(id) else {
-        return error_response(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Comment not found.".to_owned(),
-        );
-    };
-    let mut next_record = state
-        .record
-        .read()
-        .expect("record lock should not poison")
-        .clone();
-    let Some(comment) = next_record
-        .comments
-        .iter_mut()
-        .find(|comment| comment.id == comment_id)
-    else {
-        return error_response(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Comment not found.".to_owned(),
-        );
-    };
-    if !matches!(comment.state, CommentState::Draft) {
-        return conflict_response(
-            "comment_published",
-            "Published comments cannot be edited.".to_owned(),
-        );
-    }
-    if payload.body.is_none() && payload.severity.is_none() {
-        return error_response(
-            StatusCode::BAD_REQUEST,
-            "empty_update",
-            "Provide at least one of body or severity to update.".to_owned(),
-        );
-    }
-    if let Some(raw_body) = payload.body {
-        match CommentBody::new(&raw_body) {
-            Ok(body) => comment.body = body,
-            Err(err) => {
-                return error_response(StatusCode::BAD_REQUEST, "invalid_body", err.to_string());
-            }
+        Err(RecordUpdateError::Mutation(err)) => {
+            record_mutation_response(err, "Published comments cannot be edited.")
         }
     }
-    if let Some(severity) = payload.severity {
-        comment.severity = severity;
-    }
-    let updated = comment.clone();
-    if let Err(err) = state.store.save(&state.worktree, &next_record).await {
-        return error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            err.to_string(),
-        );
-    }
-    *state.record.write().expect("record lock should not poison") = next_record;
-    let _ = state.events_tx.send(ReviewEvent::StateSynced);
-
-    Json(updated).into_response()
 }
 
 pub(super) async fn delete_comment(
     State(state): State<Arc<ReviewAppState>>,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    let _guard = state.record_lock.lock().await;
-    if is_branch_frozen(&state) {
-        return branch_frozen_response();
-    }
-    let Ok(comment_id) = CommentId::new(id) else {
-        return error_response(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Comment not found.".to_owned(),
-        );
+    let comment_id = match parse_comment_id(id) {
+        Ok(id) => id,
+        Err(response) => return *response,
     };
-    let mut next_record = state
-        .record
-        .read()
-        .expect("record lock should not poison")
-        .clone();
-    let Some(index) = next_record
-        .comments
-        .iter()
-        .position(|comment| comment.id == comment_id)
-    else {
-        return error_response(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Comment not found.".to_owned(),
-        );
-    };
-    if !matches!(next_record.comments[index].state, CommentState::Draft) {
-        return conflict_response(
-            "comment_published",
-            "Published comments cannot be deleted.".to_owned(),
-        );
+    let deleted_id = comment_id.as_str().to_owned();
+    let result = state
+        .update_record_if_unfrozen(move |record| {
+            record.delete_draft(&comment_id)?;
+            Ok(((), true))
+        })
+        .await;
+    match result {
+        Ok(()) => Json(DeleteCommentResponse {
+            deleted: deleted_id,
+        })
+        .into_response(),
+        Err(RecordUpdateError::BranchFrozen) => branch_frozen_response(),
+        Err(RecordUpdateError::Store(message)) => {
+            error_response(StatusCode::INTERNAL_SERVER_ERROR, "store_error", message)
+        }
+        Err(RecordUpdateError::Mutation(err)) => {
+            record_mutation_response(err, "Published comments cannot be deleted.")
+        }
     }
-    next_record.comments.remove(index);
-    if let Err(err) = state.store.save(&state.worktree, &next_record).await {
-        return error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            err.to_string(),
-        );
-    }
-    *state.record.write().expect("record lock should not poison") = next_record;
-    let _ = state.events_tx.send(ReviewEvent::StateSynced);
-
-    Json(DeleteCommentResponse {
-        deleted: comment_id.as_str().to_owned(),
-    })
-    .into_response()
 }
 
 pub(super) async fn publish_comment(
@@ -688,114 +333,76 @@ pub(super) async fn publish_comment(
     AxumPath(id): AxumPath<String>,
     payload: Result<Json<PublishCommentRequest>, JsonRejection>,
 ) -> Response {
-    let Json(payload) = match payload {
-        Ok(json) => json,
-        Err(rejection) => {
-            return error_response(
-                StatusCode::BAD_REQUEST,
-                "invalid_comment",
-                rejection.body_text(),
-            );
-        }
-    };
-    let _guard = state.record_lock.lock().await;
-    if is_branch_frozen(&state) {
-        return branch_frozen_response();
-    }
-    let Ok(comment_id) = CommentId::new(id) else {
-        return error_response(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Comment not found.".to_owned(),
-        );
-    };
-    let snapshot_sha = match lookup_snapshot_head_sha(&state, payload.snapshot_id) {
-        Ok(sha) => sha,
+    let payload = match decode_comment_json(payload) {
+        Ok(value) => value,
         Err(response) => return *response,
     };
-    let mut next_record = state
-        .record
-        .read()
-        .expect("record lock should not poison")
-        .clone();
-    let Some(comment) = next_record
-        .comments
-        .iter_mut()
-        .find(|comment| comment.id == comment_id)
-    else {
-        return error_response(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Comment not found.".to_owned(),
-        );
+    let comment_id = match parse_comment_id(id) {
+        Ok(id) => id,
+        Err(response) => return *response,
     };
-    if matches!(comment.state, CommentState::Published { .. }) {
-        return Json(comment.clone()).into_response();
+    let state_for_resolve = state.clone();
+    let requested_snapshot = SnapshotId::new(payload.snapshot_id);
+    let result = state
+        .update_record_if_unfrozen(move |record| {
+            let snapshot_sha = state_for_resolve
+                .resolve_snapshot(Some(requested_snapshot))
+                .map_err(|mismatch| PublishCommentError::SnapshotMismatch(mismatch.message))?
+                .0
+                .head_sha
+                .clone();
+            record
+                .publish(&comment_id, snapshot_sha)
+                .map_err(PublishCommentError::Record)
+        })
+        .await;
+    match result {
+        Ok(published) => Json(published).into_response(),
+        Err(RecordUpdateError::BranchFrozen) => branch_frozen_response(),
+        Err(RecordUpdateError::Store(message)) => {
+            error_response(StatusCode::INTERNAL_SERVER_ERROR, "store_error", message)
+        }
+        Err(RecordUpdateError::Mutation(PublishCommentError::SnapshotMismatch(message))) => {
+            conflict_response("snapshot_mismatch", message)
+        }
+        Err(RecordUpdateError::Mutation(PublishCommentError::Record(err))) => {
+            record_mutation_response(err, "Published comments cannot be modified.")
+        }
     }
-    comment.state = CommentState::Published { snapshot_sha };
-    let published = comment.clone();
-    if let Err(err) = state.store.save(&state.worktree, &next_record).await {
-        return error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            err.to_string(),
-        );
-    }
-    *state.record.write().expect("record lock should not poison") = next_record;
-    let _ = state.events_tx.send(ReviewEvent::StateSynced);
-
-    Json(published).into_response()
 }
 
 pub(super) async fn publish_all_comments(
     State(state): State<Arc<ReviewAppState>>,
     payload: Result<Json<PublishCommentRequest>, JsonRejection>,
 ) -> Response {
-    let Json(payload) = match payload {
-        Ok(json) => json,
-        Err(rejection) => {
-            return error_response(
-                StatusCode::BAD_REQUEST,
-                "invalid_comment",
-                rejection.body_text(),
-            );
-        }
-    };
-    let _guard = state.record_lock.lock().await;
-    if is_branch_frozen(&state) {
-        return branch_frozen_response();
-    }
-    let snapshot_sha = match lookup_snapshot_head_sha(&state, payload.snapshot_id) {
-        Ok(sha) => sha,
+    let payload = match decode_comment_json(payload) {
+        Ok(value) => value,
         Err(response) => return *response,
     };
-    let mut next_record = state
-        .record
-        .read()
-        .expect("record lock should not poison")
-        .clone();
-    let mut published = Vec::new();
-    for comment in &mut next_record.comments {
-        if matches!(comment.state, CommentState::Draft) {
-            comment.state = CommentState::Published {
-                snapshot_sha: snapshot_sha.clone(),
+    let state_for_resolve = state.clone();
+    let requested_snapshot = SnapshotId::new(payload.snapshot_id);
+    let result = state
+        .update_record_if_unfrozen(move |record| {
+            let outcome = match state_for_resolve.resolve_snapshot(Some(requested_snapshot)) {
+                Ok((snapshot, _)) => {
+                    let published = record.publish_all(snapshot.head_sha.clone());
+                    let should_persist = !published.is_empty();
+                    (Ok(published), should_persist)
+                }
+                Err(mismatch) => (Err(mismatch.message), false),
             };
-            published.push(comment.clone());
+            Ok::<_, Infallible>(outcome)
+        })
+        .await;
+    match result {
+        Ok(Ok(published)) => Json(PublishAllResponse { published }).into_response(),
+        Ok(Err(message)) => conflict_response("snapshot_mismatch", message),
+        Err(RecordUpdateError::BranchFrozen) => branch_frozen_response(),
+        Err(RecordUpdateError::Store(message)) => {
+            error_response(StatusCode::INTERNAL_SERVER_ERROR, "store_error", message)
         }
+        Err(RecordUpdateError::Mutation(never)) => match never {},
     }
-    if !published.is_empty() {
-        if let Err(err) = state.store.save(&state.worktree, &next_record).await {
-            return error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                err.to_string(),
-            );
-        }
-        *state.record.write().expect("record lock should not poison") = next_record;
-        let _ = state.events_tx.send(ReviewEvent::StateSynced);
-    }
-
-    Json(PublishAllResponse { published }).into_response()
 }
 
 #[cfg(test)]

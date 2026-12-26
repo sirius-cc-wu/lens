@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use indexmap::{map::Entry, IndexMap};
 use thiserror::Error;
 use tokio::{
@@ -14,7 +12,10 @@ use super::{
         ReviewRequest, ServiceRequest, ServiceResponse, StopRequest,
     },
 };
-use crate::{review::ReviewSession, viewer::ViewerSession};
+use crate::{
+    review::{ReviewSession, SHUTDOWN_DRAIN_TIMEOUT},
+    viewer::ViewerSession,
+};
 
 enum ManagedSession {
     Document(ViewerSession),
@@ -31,7 +32,6 @@ impl ManagedSession {
 }
 
 const CONTROLLER_CAPACITY: usize = 32;
-const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_millis(1000);
 
 #[derive(Debug, Error)]
 enum ConnectionError {

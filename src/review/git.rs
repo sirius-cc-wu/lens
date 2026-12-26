@@ -9,13 +9,12 @@ use std::{
     process::Output,
 };
 
-use thiserror::Error;
 use tokio::process::Command;
 
 use super::{
     containment::is_visible_untracked_regular_file,
     types::{BranchKey, ChangedFile, CommitSha, FileStatus, WorktreeRoot},
-    GitPort, WorktreeIdentity, WorktreeSnapshot,
+    GitError, GitPort, WorktreeIdentity, WorktreeSnapshot,
 };
 
 const SYMLINK_MODE: &str = "120000";
@@ -26,28 +25,6 @@ const DEFAULT_BASE_CANDIDATES: [(&str, &str); 4] = [
     ("refs/remotes/origin/master", "origin/master"),
     ("refs/heads/master", "master"),
 ];
-
-#[derive(Debug, Error)]
-pub(crate) enum GitError {
-    #[error("Path '{path}' does not exist or is unreadable: {reason}")]
-    InvalidPath { path: String, reason: String },
-    #[error("Path '{0}' is not inside a Git worktree")]
-    NotAWorktree(String),
-    #[error("Repository at '{0}' is a bare repository; a Git worktree is required")]
-    BareRepository(String),
-    #[error("Repository at '{0}' has an unborn HEAD; at least one commit is required")]
-    UnbornHead(String),
-    #[error("Base ref '{0}' could not be resolved to a commit")]
-    UnresolvableBase(String),
-    #[error("No default base ref found (checked origin/HEAD, origin/main, main, origin/master, master); pass --base <REF>")]
-    NoDefaultBase,
-    #[error("Base '{base}' shares no common ancestor with HEAD '{head}'")]
-    NoMergeBase { base: String, head: String },
-    #[error("Git command failed: {0}")]
-    CommandFailed(String),
-    #[error("Git produced invalid metadata: {0}")]
-    InvalidOutput(String),
-}
 
 pub(crate) struct GitCliAdapter;
 
@@ -393,85 +370,74 @@ async fn collect_changed_files(
     Ok((files, visible_untracked_paths))
 }
 
+fn parse_diff_entry<'a, P: FnMut(&u8) -> bool>(
+    header: &[u8],
+    fields: &mut std::slice::Split<'a, u8, P>,
+) -> Option<ChangedFile> {
+    let rest = std::str::from_utf8(header).ok()?.strip_prefix(':')?;
+    let mut parts = rest.split_whitespace();
+    let (old_mode, new_mode, _, _, status) = (
+        parts.next()?,
+        parts.next()?,
+        parts.next()?,
+        parts.next()?,
+        parts.next()?,
+    );
+    match status.as_bytes().first().copied() {
+        Some(b'A') => {
+            let path = next_utf8(fields)?;
+            (!is_special_mode(new_mode)).then(|| ChangedFile {
+                path: path.into(),
+                status: FileStatus::Added,
+            })
+        }
+        Some(b'D') => {
+            let path = next_utf8(fields)?;
+            (!is_special_mode(old_mode)).then(|| ChangedFile {
+                path: path.into(),
+                status: FileStatus::Deleted,
+            })
+        }
+        Some(b'M' | b'T' | b'U') => {
+            let path = next_utf8(fields)?;
+            (!is_special_mode(new_mode)).then(|| ChangedFile {
+                path: path.into(),
+                status: FileStatus::Modified,
+            })
+        }
+        Some(b'R') => {
+            let (old_path, new_path) = (next_utf8(fields), next_utf8(fields));
+            let (Some(old_path), Some(new_path)) = (old_path, new_path) else {
+                return None;
+            };
+            (!is_special_mode(old_mode) && !is_special_mode(new_mode)).then(|| ChangedFile {
+                path: new_path.into(),
+                status: FileStatus::Renamed {
+                    old_path: old_path.into(),
+                },
+            })
+        }
+        Some(b'C') => {
+            let _ = fields.next();
+            let new_path = next_utf8(fields)?;
+            (!is_special_mode(new_mode)).then(|| ChangedFile {
+                path: new_path.into(),
+                status: FileStatus::Added,
+            })
+        }
+        _ => {
+            let _ = fields.next();
+            None
+        }
+    }
+}
+
 fn parse_raw_diff_z(bytes: &[u8]) -> Vec<ChangedFile> {
     let mut fields = bytes.split(|b| *b == 0);
     let mut result = Vec::new();
     while let Some(header) = fields.next() {
-        let Some(rest) = std::str::from_utf8(header)
-            .ok()
-            .and_then(|s| s.strip_prefix(':'))
-        else {
-            continue;
-        };
-        let mut parts = rest.split_whitespace();
-        let (Some(old_mode), Some(new_mode), Some(_), Some(_), Some(status)) = (
-            parts.next(),
-            parts.next(),
-            parts.next(),
-            parts.next(),
-            parts.next(),
-        ) else {
-            continue;
-        };
-        match status.as_bytes().first().copied() {
-            Some(b'A') => {
-                if let Some(p) = next_utf8(&mut fields) {
-                    if !is_special_mode(new_mode) {
-                        result.push(ChangedFile {
-                            path: p.into(),
-                            status: FileStatus::Added,
-                        });
-                    }
-                }
-            }
-            Some(b'D') => {
-                if let Some(p) = next_utf8(&mut fields) {
-                    if !is_special_mode(old_mode) {
-                        result.push(ChangedFile {
-                            path: p.into(),
-                            status: FileStatus::Deleted,
-                        });
-                    }
-                }
-            }
-            Some(b'M' | b'T' | b'U') => {
-                if let Some(p) = next_utf8(&mut fields) {
-                    if !is_special_mode(new_mode) {
-                        result.push(ChangedFile {
-                            path: p.into(),
-                            status: FileStatus::Modified,
-                        });
-                    }
-                }
-            }
-            Some(b'R') => {
-                if let (Some(old_path), Some(new_path)) =
-                    (next_utf8(&mut fields), next_utf8(&mut fields))
-                {
-                    if !is_special_mode(old_mode) && !is_special_mode(new_mode) {
-                        result.push(ChangedFile {
-                            path: new_path.into(),
-                            status: FileStatus::Renamed {
-                                old_path: old_path.into(),
-                            },
-                        });
-                    }
-                }
-            }
-            Some(b'C') => {
-                let _ = fields.next();
-                if let Some(new_path) = next_utf8(&mut fields) {
-                    if !is_special_mode(new_mode) {
-                        result.push(ChangedFile {
-                            path: new_path.into(),
-                            status: FileStatus::Added,
-                        });
-                    }
-                }
-            }
-            _ => {
-                let _ = fields.next();
-            }
+        if let Some(entry) = parse_diff_entry(header, &mut fields) {
+            result.push(entry);
         }
     }
     result
@@ -789,6 +755,25 @@ mod tests {
                     old_path: "old.md".into()
                 }
             )
+        );
+    }
+
+    #[test]
+    fn rename_with_non_utf8_old_path_then_skips_rename_and_parses_following_entry() {
+        let mut payload = Vec::new();
+        payload.extend_from_slice(b":100644 100644 1111111 2222222 R100\0");
+        payload.extend_from_slice(&[0xff, 0xfe]);
+        payload.extend_from_slice(b"\0new.md\0");
+        payload.extend_from_slice(b":100644 100644 3333333 4444444 M\0after.md\0");
+
+        let files = parse_raw_diff_z(&payload);
+
+        assert_eq!(
+            files,
+            vec![ChangedFile {
+                path: "after.md".into(),
+                status: FileStatus::Modified,
+            }]
         );
     }
 

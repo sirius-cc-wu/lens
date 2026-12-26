@@ -1,64 +1,9 @@
 use axum::http::StatusCode;
 use serde_json::json;
 
-use crate::review::{
-    comments::{hash_sha256_hex, recompute_orphaned_comments_for_snapshot},
-    snapshot::build_review_snapshot,
-    test_support::{
-        lines_comment_req, section_comment_req, CommentBuilder, ReviewTestHarness, SnapshotBuilder,
-        TempWorktree,
-    },
-    types::{ReviewRecord, Severity, SnapshotId},
+use crate::review::test_support::{
+    lines_comment_req, section_comment_req, ReviewTestHarness, SnapshotBuilder, TempWorktree,
 };
-
-#[test]
-fn recompute_orphaned_comments_then_keeps_file_comments_active_on_binary_and_orphans_on_delete() {
-    let wt = TempWorktree::new("comments-orphan-rules");
-    wt.write("lib/a.rs", &[0u8, 1, 2]);
-    let snap = build_review_snapshot(
-        SnapshotId::new(1),
-        SnapshotBuilder::new()
-            .tracked(["lib/a.rs"])
-            .modified("lib/a.rs")
-            .build(wt.root()),
-    );
-    let mut record = ReviewRecord::new(&snap.worktree, snap.branch.clone());
-    record.comments = vec![
-        CommentBuilder::new("01")
-            .severity(Severity::Blocker)
-            .published("a".repeat(40))
-            .body("file note")
-            .file("lib/a.rs")
-            .build(),
-        CommentBuilder::new("02")
-            .severity(Severity::Question)
-            .published("a".repeat(40))
-            .body("line note")
-            .lines("lib/a.rs", 1, 1)
-            .anchor_hash(&hash_sha256_hex("fn x() {}"))
-            .snippet("fn x() {}")
-            .build(),
-    ];
-
-    assert!(recompute_orphaned_comments_for_snapshot(&mut record, &snap));
-    assert!(!record.comments[0].orphaned);
-    assert!(record.comments[1].orphaned);
-
-    let deleted_snap = build_review_snapshot(
-        SnapshotId::new(2),
-        SnapshotBuilder::new()
-            .head_sha("b".repeat(40))
-            .tracked(["lib/a.rs"])
-            .deleted("lib/a.rs")
-            .build(wt.root()),
-    );
-    assert!(recompute_orphaned_comments_for_snapshot(
-        &mut record,
-        &deleted_snap
-    ));
-    assert!(record.comments[0].orphaned);
-    assert!(record.comments[1].orphaned);
-}
 
 #[tokio::test]
 async fn non_head_comments_then_mark_orphaned_against_head_and_propagate_to_sidebar_and_export() {
@@ -112,9 +57,7 @@ async fn non_head_comments_then_mark_orphaned_against_head_and_propagate_to_side
 
     let section_order = harness
         .state()
-        .record
-        .read()
-        .unwrap()
+        .record_snapshot()
         .section_orders
         .get("docs/spec.md")
         .cloned()
