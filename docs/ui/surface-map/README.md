@@ -45,4 +45,4 @@ Optional flags:
 - Evidence survives teardown under `target/verification/artifacts/<surface-id>/`:
   - `*.png` — `1440x900` visual screenshots of key states
   - `aria-snapshot.yaml` — Playwright `ariaSnapshot()` accessibility tree
-  - `proof.json` — CLI invocations, exit codes, stdout/stderr, HTTP checks, `console.error`/`pageerror` counts, and verified artifact sizes (Chromium's automatic unauthenticated `/favicon.ico` `401` responses are tracked separately in `favicon401s`; all other errors fail the run)
+  - `proof.json` — CLI invocations, exit codes, stdout/stderr, HTTP checks, `console.error`/`pageerror` counts, and verified artifact sizes

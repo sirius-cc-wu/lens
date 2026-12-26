@@ -35,7 +35,6 @@ generated: { by: "agent/thinker", at: "2026-12-26T14:23:00+08:00" }
 ## Gotchas
 - Raw HTML `<details>` in Markdown is escaped by Lens; preservation is exercised using the rendered `<details class="diagram-source">` disclosure block.
 - Only previously `reviewed` sections transition to `updated` when edited; mark both Overview and Rules `Reviewed` before modifying Rules.
-- `POST /review/context/reload` currently broadcasts SSE before its HTTP response resets client `activePath`/`activeSnapshotId`, which can trigger a transient `HTTP 409` on the old view URL; the harness tracks this separately under `contextReload409s` in `proof.json`.
 - The watcher polls every `500ms` with a `250ms`–`1000ms` coalesce window; wait up to `10s` for SSE banners instead of using fixed sleeps.
 - `applyLatestUpdate` awaits `refreshCommentsSafe()` before restoring preservation state; verify unsaved draft text *after* the banner clears so assertions test the settled DOM.
 - The branch switch test modifies `HEAD` of the temp repo, so keep it strictly inside the per-run isolated worktree.
