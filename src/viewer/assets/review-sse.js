@@ -1,6 +1,9 @@
 (function () {
   'use strict';
 
+  const INITIAL_DELAY_MS = 500;
+  const MAX_DELAY_MS = 10000;
+
   function parseJsonEvent(event) {
     try {
       return JSON.parse(event.data);
@@ -11,23 +14,19 @@
 
   function connect(options) {
     if (typeof EventSource === 'undefined') {
-      return { close() {} };
+      return;
     }
     const token = options && options.token ? options.token : '';
     const onEvent = options && options.onEvent ? options.onEvent : () => {};
     const onReconnect = options && options.onReconnect ? options.onReconnect : () => {};
-    const initialDelayMs = options && options.initialDelayMs ? options.initialDelayMs : 500;
-    const maxDelayMs = options && options.maxDelayMs ? options.maxDelayMs : 10000;
 
     let eventSource = null;
-    let reconnectDelayMs = initialDelayMs;
+    let reconnectDelayMs = INITIAL_DELAY_MS;
     let reconnectTimer = null;
     let hasConnectedOnce = false;
     let disconnected = false;
-    let closed = false;
 
     function openStream() {
-      if (closed) return;
       if (eventSource) {
         eventSource.close();
         eventSource = null;
@@ -36,7 +35,7 @@
       eventSource = source;
 
       source.addEventListener('open', () => {
-        reconnectDelayMs = initialDelayMs;
+        reconnectDelayMs = INITIAL_DELAY_MS;
         if (hasConnectedOnce && disconnected) {
           disconnected = false;
           onReconnect();
@@ -63,13 +62,12 @@
       });
 
       source.addEventListener('error', () => {
-        if (closed) return;
         disconnected = true;
         source.close();
         if (eventSource === source) eventSource = null;
         if (reconnectTimer) return;
         const delay = reconnectDelayMs;
-        reconnectDelayMs = Math.min(reconnectDelayMs * 2, maxDelayMs);
+        reconnectDelayMs = Math.min(reconnectDelayMs * 2, MAX_DELAY_MS);
         reconnectTimer = window.setTimeout(() => {
           reconnectTimer = null;
           openStream();
@@ -78,20 +76,6 @@
     }
 
     openStream();
-
-    return {
-      close() {
-        closed = true;
-        if (reconnectTimer) {
-          window.clearTimeout(reconnectTimer);
-          reconnectTimer = null;
-        }
-        if (eventSource) {
-          eventSource.close();
-          eventSource = null;
-        }
-      },
-    };
   }
 
   window.LensReviewSse = {

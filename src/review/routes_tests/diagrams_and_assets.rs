@@ -175,6 +175,33 @@ async fn workbench_shell_and_view_then_escape_untrusted_strings_and_avoid_cdns()
     ] {
         assert!(shell_html.contains(&format!(r#"{asset}?token={TEST_TOKEN}"#)));
     }
+    for ordered in [
+        &["/document-content.css", "/review.css"][..],
+        &[
+            "/katex.js",
+            "/mermaid.js",
+            "/viewer-media.js",
+            "/review-preservation.js",
+            "/review-sse.js",
+            "/review-comments.js",
+            "/review.js",
+        ][..],
+    ] {
+        for pair in ordered.windows(2) {
+            let first = shell_html
+                .find(&format!(r#"{}?token={TEST_TOKEN}"#, pair[0]))
+                .unwrap_or_else(|| panic!("missing asset {}", pair[0]));
+            let second = shell_html
+                .find(&format!(r#"{}?token={TEST_TOKEN}"#, pair[1]))
+                .unwrap_or_else(|| panic!("missing asset {}", pair[1]));
+            assert!(
+                first < second,
+                "expected {} before {} in shell HTML",
+                pair[0],
+                pair[1]
+            );
+        }
+    }
 
     let view = harness.get("/review/view/docs/%3Cxss%3E.md").await;
     assert_eq!(view.status(), StatusCode::OK);

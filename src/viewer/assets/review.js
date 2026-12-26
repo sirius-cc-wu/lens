@@ -194,7 +194,7 @@
       base = data.base;
       shell.dataset.branch = activeBranch;
       shell.dataset.base = base;
-      commitActiveSnapshot(data.snapshot_id, data.head_sha || '');
+      commitActiveSnapshot(data.snapshot_id, data.head_sha);
       if (clearActiveView) {
         if (commentsUI) commentsUI.resetDraftContext();
         renderEmptyState();

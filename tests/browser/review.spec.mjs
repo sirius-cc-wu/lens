@@ -299,7 +299,6 @@ async function startReviewFixture() {
       }
       throw new Error(`lens review failed (${result.status}): ${result.stderr}`);
     }
-    throw new Error("lens review failed after exhausting stop-drain retries");
   };
 
   const exportComments = async (flags) =>

@@ -609,6 +609,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn authenticated_viewer_media_script_request_then_returns_javascript_content() {
+        let app = test_router();
+        let request = authed_request("/viewer-media.js");
+
+        let response = app.oneshot(request).await.expect("router should respond");
+
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .expect("content type should be set"),
+            "text/javascript; charset=utf-8"
+        );
+    }
+
+    #[tokio::test]
+    async fn authenticated_document_content_stylesheet_request_then_returns_css_content() {
+        let app = test_router();
+        let request = authed_request("/document-content.css");
+
+        let response = app.oneshot(request).await.expect("router should respond");
+
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .expect("content type should be set"),
+            "text/css; charset=utf-8"
+        );
+    }
+
+    #[tokio::test]
     async fn unauthenticated_katex_asset_request_then_returns_unauthorized() {
         // Arrange
         let app = test_router();
