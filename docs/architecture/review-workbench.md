@@ -11,7 +11,7 @@ generated: { by: "agent/thinker", at: "2026-12-26T00:25:00+08:00" }
 
 # Live Spec and PR Review Workbench Architecture
 
-Provenance: [REQ-REVIEW-WORKBENCH](../requirements/review-workbench.md) · [VISION](../../VISION.md) · Accepted ADRs: [ADR-002](../decisions/adr-002-loopback-viewer-scope.md), [ADR-007](../decisions/adr-007-poll-known-document-paths.md), [ADR-017](../decisions/adr-017-session-plantuml-server.md), [ADR-022](../decisions/adr-022-per-user-background-service.md), [ADR-024](../decisions/adr-024-background-service-stop-command.md), [ADR-025](../decisions/adr-025-in-browser-source-code-rendering.md), [ADR-027](../decisions/adr-027-native-parser-math-pulldown-cmark-013.md), [ADR-028](../decisions/adr-028-unix-only-platform-scope.md).
+Provenance: [REQ-REVIEW-WORKBENCH](../requirements/review-workbench.md) · [VISION](../../VISION.md) · Accepted ADRs: [ADR-002](../decisions/adr-002-loopback-viewer-scope.md), [ADR-007](../decisions/adr-007-poll-known-document-paths.md), [ADR-017](../decisions/adr-017-session-plantuml-server.md), [ADR-022](../decisions/adr-022-per-user-background-service.md), [ADR-024](../decisions/adr-024-background-service-stop-command.md), [ADR-025](../decisions/adr-025-in-browser-source-code-rendering.md), [ADR-027](../decisions/adr-027-native-parser-math-pulldown-cmark-013.md), [ADR-028](../decisions/adr-028-unix-only-platform-scope.md), [ADR-029](../decisions/adr-029-review-workbench-boundaries.md).
 
 ## 1. Logical Topology & Module Layout
 
