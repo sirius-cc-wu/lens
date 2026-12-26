@@ -565,7 +565,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_stale_socket_removals_then_all_contenders_succeed() {
-        let (root, path) = endpoint_fixture("concurrent-stale-remove");
+        let (root, path) = endpoint_fixture("stale-rm");
         let stale = StdUnixListener::bind(&path).expect("stale socket should bind");
         drop(stale);
 
