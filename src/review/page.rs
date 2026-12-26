@@ -303,6 +303,7 @@ pub(super) fn render_workbench_shell(
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
+  <link rel="icon" href="data:,">
   <title>{title}</title>
   <link rel="stylesheet" href="/katex.css?token={token}">
   <link rel="stylesheet" href="/document-content.css?token={token}">

@@ -1,6 +1,6 @@
 * { box-sizing: border-box; }
 body { margin: 0; background: #f4f1ea; color: #1d2826; font-family: Georgia, serif; line-height: 1.55; }
-.review-shell { display: grid; grid-template-columns: minmax(250px, 310px) minmax(0, 1fr); min-height: 100vh; }
+.review-shell { display: grid; grid-template-columns: minmax(280px, 340px) minmax(0, 1fr); min-height: 100vh; }
 .review-sidebar { position: sticky; top: 0; height: 100vh; overflow-y: auto; border-right: 1px solid #b6b0a4; background: #ebe6dc; padding: 1rem; font-family: system-ui, sans-serif; }
 .review-sidebar-header { margin-bottom: 1rem; padding-bottom: .75rem; border-bottom: 2px solid #1d2826; }
 .eyebrow { margin: 0; color: #8b3f21; font-size: .75rem; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; }
@@ -14,7 +14,7 @@ body { margin: 0; background: #f4f1ea; color: #1d2826; font-family: Georgia, ser
 .review-file-link:hover { background: #dfd9cd; }
 .review-file-link.is-active { background: #fffdf8; border-color: #8b3f21; font-weight: 600; }
 .review-file-row { display: flex; justify-content: space-between; gap: .45rem; align-items: baseline; }
-.review-file-name { min-width: 0; overflow-wrap: anywhere; }
+.review-file-name { min-width: 0; overflow-wrap: break-word; }
 .review-renamed-from { display: block; margin-top: .15rem; font-size: .72rem; color: #5c5a54; overflow-wrap: anywhere; }
 .review-status { flex: none; padding: .08rem .35rem; border-radius: 3px; font-family: system-ui, sans-serif; font-size: .68rem; font-weight: 700; letter-spacing: .03em; text-transform: uppercase; }
 .review-status-added { background: #dceee2; color: #1a5430; }

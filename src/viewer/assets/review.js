@@ -128,6 +128,19 @@
     return from;
   }
 
+  function appendBreakablePath(target, pathText) {
+    const segments = pathText.split('/');
+    segments.forEach((segment, index) => {
+      if (index > 0) {
+        target.appendChild(document.createTextNode('/'));
+        target.appendChild(document.createElement('wbr'));
+      }
+      if (segment) {
+        target.appendChild(document.createTextNode(segment));
+      }
+    });
+  }
+
   function init() {
     const shell = document.querySelector('.review-shell');
     if (!shell) return;
@@ -151,6 +164,7 @@
     const headEl = document.getElementById('review-head');
     let navigationId = 0;
     let activeNavigationController = null;
+    let reloadInFlight = false;
 
     const commentsUI = window.LensReviewComments || null;
 
@@ -482,26 +496,31 @@
     }
 
     async function reloadContext() {
-      const response = await fetch('/review/context/reload', {
-        method: 'POST',
-        cache: 'no-store',
-        headers: authHeaders({ 'Content-Type': 'application/json' }),
-        body: '{}',
-      });
-      if (!response.ok) {
-        const message = await preservation.readErrorMessage(
-          response,
-          'Base branch is incompatible with the new branch.',
-        );
-        renderBanners(message);
-        return;
+      reloadInFlight = true;
+      try {
+        const response = await fetch('/review/context/reload', {
+          method: 'POST',
+          cache: 'no-store',
+          headers: authHeaders({ 'Content-Type': 'application/json' }),
+          body: '{}',
+        });
+        if (!response.ok) {
+          const message = await preservation.readErrorMessage(
+            response,
+            'Base branch is incompatible with the new branch.',
+          );
+          renderBanners(message);
+          return;
+        }
+        const filesData = await response.json();
+        syncBranchFreezeState(false, '');
+        resetContextToSnapshot(filesData, true);
+        renderBanners();
+        applySidebarData(filesData);
+        refreshCommentsSafe();
+      } finally {
+        reloadInFlight = false;
       }
-      const filesData = await response.json();
-      syncBranchFreezeState(false, '');
-      resetContextToSnapshot(filesData, true);
-      renderBanners();
-      applySidebarData(filesData);
-      refreshCommentsSafe();
     }
 
     async function refreshSectionStatusesInPlace() {
@@ -611,7 +630,7 @@
         row.className = 'review-file-row';
         const name = document.createElement('span');
         name.className = 'review-file-name';
-        name.textContent = entry.path;
+        appendBreakablePath(name, entry.path);
         row.appendChild(name);
         row.appendChild(buildStatusBadge(entry.status));
         link.appendChild(row);
@@ -697,12 +716,12 @@
     async function loadSidebar() {
       if (!sidebarList) return null;
       if (branchFrozen) {
-        reconcileFromHead();
+        await reconcileFromHead();
         return null;
       }
       const response = await fetchFiles(activeSnapshotId);
       if (response.status === 409) {
-        reconcileFromHead();
+        await reconcileFromHead();
         return null;
       }
       if (!response.ok) return null;
@@ -832,6 +851,16 @@
       }
     }
 
+    async function handleStateSynced() {
+      if (reloadInFlight) return;
+      const data = await loadSidebar();
+      if (reloadInFlight || !data) return;
+      refreshSectionStatusesInPlace().catch(() => {
+        return;
+      });
+      refreshCommentsSafe();
+    }
+
     function handleSseEvent(type, data) {
       if (type === 'worktree_updated') {
         if (Number(data.snapshot_id) <= Number(activeSnapshotId)) return;
@@ -847,13 +876,9 @@
         return;
       }
       if (type === 'state_synced') {
-        loadSidebar().catch(() => {
+        handleStateSynced().catch(() => {
           return;
         });
-        refreshSectionStatusesInPlace().catch(() => {
-          return;
-        });
-        refreshCommentsSafe();
         return;
       }
       if (type === 'resync') {

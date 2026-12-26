@@ -446,42 +446,12 @@ function createReceipt(surfaceId, binaryPath) {
     commands: [],
     httpChecks: [],
     consoleErrors: [],
-    favicon401s: [],
-    contextReload409s: [],
+    unexpectedHttpResponses: [],
     pageErrors: [],
     openedUrls: [],
     sandboxCleaned: false,
     artifacts: [],
   };
-}
-
-function isLoopbackFavicon401(message) {
-  if (message.text() !== "Failed to load resource: the server responded with a status of 401 (Unauthorized)") {
-    return false;
-  }
-  const locationUrl = message.location()?.url || "";
-  try {
-    const parsed = new URL(locationUrl);
-    return parsed.hostname === "127.0.0.1" && parsed.pathname === "/favicon.ico";
-  } catch {
-    return false;
-  }
-}
-
-function isContextReloadStaleView409(message, contextState) {
-  if (!contextState.allowStaleView409) {
-    return false;
-  }
-  if (message.text() !== "Failed to load resource: the server responded with a status of 409 (Conflict)") {
-    return false;
-  }
-  const locationUrl = message.location()?.url || "";
-  try {
-    const parsed = new URL(locationUrl);
-    return parsed.hostname === "127.0.0.1" && parsed.pathname.startsWith("/review/view/");
-  } catch {
-    return false;
-  }
 }
 
 async function launchPage(chromium, receipt) {
@@ -491,24 +461,18 @@ async function launchPage(chromium, receipt) {
   });
   const context = await browser.newContext({ viewport: VIEWPORT });
   const page = await context.newPage();
-  const contextState = { allowStaleView409: false };
 
+  page.on("response", (response) => {
+    const status = response.status();
+    if (status === 401 || status === 409) {
+      receipt.unexpectedHttpResponses.push({
+        url: response.url(),
+        status,
+      });
+    }
+  });
   page.on("console", (message) => {
     if (message.type() === "error") {
-      if (isLoopbackFavicon401(message)) {
-        receipt.favicon401s.push({
-          url: message.location()?.url || "",
-          text: message.text(),
-        });
-        return;
-      }
-      if (isContextReloadStaleView409(message, contextState)) {
-        receipt.contextReload409s.push({
-          url: message.location()?.url || "",
-          text: message.text(),
-        });
-        return;
-      }
       receipt.consoleErrors.push(message.text());
     }
   });
@@ -516,7 +480,7 @@ async function launchPage(chromium, receipt) {
     receipt.pageErrors.push(error.message || String(error));
   });
 
-  return { browser, context, page, contextState };
+  return { browser, context, page };
 }
 
 async function waitForRichDocument(page, options = {}) {
@@ -603,6 +567,12 @@ async function finalizeSurface(surfaceDir, receipt, artifactPaths) {
 
 function assertCleanErrors(receipt) {
   assert(
+    receipt.unexpectedHttpResponses.length === 0,
+    `Unexpected HTTP 401/409 responses detected: ${receipt.unexpectedHttpResponses
+      .map((entry) => `${entry.status} ${entry.url}`)
+      .join(" | ")}`,
+  );
+  assert(
     receipt.consoleErrors.length === 0,
     `Console errors detected: ${receipt.consoleErrors.join(" | ")}`,
   );
@@ -635,7 +605,6 @@ async function executeSurface(surfaceId, options, runner) {
       sandbox,
       browser,
       page: launched.page,
-      contextState: launched.contextState,
     });
     assertCleanErrors(receipt);
     receipt.status = "passed";
@@ -791,7 +760,7 @@ async function runProveWorkbench(options) {
 }
 
 async function runProveLiveUpdates(options) {
-  return executeSurface("review-live-updates", options, async ({ surfaceDir, receipt, artifactPaths, sandbox, page, contextState }) => {
+  return executeSurface("review-live-updates", options, async ({ surfaceDir, receipt, artifactPaths, sandbox, page }) => {
     const url = await sandbox.openReview(receipt);
     const response = await page.goto(url, { waitUntil: "load" });
     assert(response !== null, "Expected navigation response from lens review");
@@ -868,21 +837,16 @@ async function runProveLiveUpdates(options) {
     await saveScreenshot(page, surfaceDir, "branch-freeze-banner.png", artifactPaths);
     await saveAriaSnapshot(page, surfaceDir, artifactPaths);
 
-    contextState.allowStaleView409 = true;
-    try {
-      await branchBanner.getByRole("button", { name: "Switch Review Context" }).click();
-      await waitForCondition(
-        async () => (await branchBanner.count()) === 0,
-        "branch banner cleared after context switch",
-      );
-      await waitForCondition(
-        async () => (await page.locator("#review-branch").textContent()) === "refs/heads/other-branch",
-        "branch header updated to refs/heads/other-branch",
-      );
-      await delay(200);
-    } finally {
-      contextState.allowStaleView409 = false;
-    }
+    await branchBanner.getByRole("button", { name: "Switch Review Context" }).click();
+    await waitForCondition(
+      async () => (await branchBanner.count()) === 0,
+      "branch banner cleared after context switch",
+    );
+    await waitForCondition(
+      async () => (await page.locator("#review-branch").textContent()) === "refs/heads/other-branch",
+      "branch header updated to refs/heads/other-branch",
+    );
+    await delay(200);
     await saveScreenshot(page, surfaceDir, "after-switch-context.png", artifactPaths);
   });
 }

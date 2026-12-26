@@ -156,6 +156,7 @@ async fn workbench_shell_and_view_then_escape_untrusted_strings_and_avoid_cdns()
     let shell = harness.get("/").await;
     assert_eq!(shell.status(), StatusCode::OK);
     let shell_html = response_text(shell).await;
+    assert!(shell_html.contains(r#"<link rel="icon" href="data:,">"#));
     assert!(shell_html.contains("&lt;base&gt;"));
     assert!(shell_html.contains("&lt;branch&gt;"));
     assert!(!shell_html.contains("<base>"));
