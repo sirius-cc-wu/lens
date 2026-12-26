@@ -32,4 +32,5 @@ tokio = { version = "=1.35.1", features = ["io-util", "macros", "net", "process"
 libc = "=0.2.186"
 
 [dev-dependencies]
+tokio = { version = "=1.35.1", features = ["test-util"] }
 tower = { version = "=0.4.13", features = ["util"] }

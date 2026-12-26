@@ -499,141 +499,21 @@ pub(super) async fn export_handler(
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, future::Future, os::unix::fs::PermissionsExt, pin::Pin};
-
-    use axum::{
-        body::{Body, HttpBody},
-        http::Request,
-    };
     use serde_json::Value;
-    use tokio::sync::watch as tokio_watch;
-    use tower::ServiceExt;
 
     use super::*;
-    use crate::{
-        review::{
-            comments::hash_sha256_hex,
-            git::GitError,
-            routes::router,
-            snapshot::build_review_snapshot,
-            store::StoreError,
-            types::{
-                ChangedFile, CommentBody, CommentId, CommentState, CommitSha, FileStatus,
-                LineRange, ReviewComment, SnapshotId,
-            },
-            ClockPort, ReviewStorePort, WorktreeIdentity, WorktreeSnapshot,
+    use crate::review::{
+        comments::hash_sha256_hex,
+        test_support::{
+            response_text, CommentBuilder, ReviewTestHarness, SnapshotBuilder, TempWorktree,
         },
-        viewer::renderer_client,
     };
-
-    const TEST_TOKEN: &str = "deadbeef01234567deadbeef01234567";
-
-    struct FakeGit {
-        snapshot: WorktreeSnapshot,
-    }
-
-    impl GitPort for FakeGit {
-        fn inspect_worktree<'a>(
-            &'a self,
-            _invocation_directory: &'a Path,
-            _target: Option<&'a Path>,
-            _explicit_base: Option<&'a str>,
-        ) -> Pin<Box<dyn Future<Output = Result<WorktreeSnapshot, GitError>> + Send + 'a>> {
-            let snapshot = self.snapshot.clone();
-            Box::pin(async move { Ok(snapshot) })
-        }
-
-        fn inspect_worktree_identity<'a>(
-            &'a self,
-            _invocation_directory: &'a Path,
-            _target: Option<&'a Path>,
-        ) -> Pin<Box<dyn Future<Output = Result<WorktreeIdentity, GitError>> + Send + 'a>> {
-            let identity = WorktreeIdentity {
-                worktree: self.snapshot.worktree.clone(),
-                git_common_dir: self.snapshot.git_common_dir.clone(),
-                branch: self.snapshot.branch.clone(),
-                tracked_paths: self.snapshot.tracked_paths.clone(),
-                visible_untracked_paths: self.snapshot.visible_untracked_paths.clone(),
-            };
-            Box::pin(async move { Ok(identity) })
-        }
-
-        fn current_branch<'a>(
-            &'a self,
-            _worktree: &'a Path,
-        ) -> Pin<Box<dyn Future<Output = Result<BranchKey, GitError>> + Send + 'a>> {
-            let branch = self.snapshot.branch.clone();
-            Box::pin(async move { Ok(branch) })
-        }
-    }
-
-    struct NullStore;
-
-    impl ReviewStorePort for NullStore {
-        fn load<'a>(
-            &'a self,
-            worktree: &'a WorktreeRoot,
-            branch: &'a BranchKey,
-        ) -> Pin<Box<dyn Future<Output = Result<ReviewRecord, StoreError>> + Send + 'a>> {
-            let record = ReviewRecord::new(worktree, branch.clone());
-            Box::pin(async move { Ok(record) })
-        }
-
-        fn save<'a>(
-            &'a self,
-            _worktree: &'a WorktreeRoot,
-            _record: &'a ReviewRecord,
-        ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
-            Box::pin(async move { Ok(()) })
-        }
-    }
-
-    struct FixedClock;
-
-    impl ClockPort for FixedClock {
-        fn now_rfc3339(&self) -> String {
-            "2026-12-26T00:00:00Z".to_owned()
-        }
-    }
-
-    async fn response_text(response: Response) -> String {
-        let mut body = response.into_body();
-        let mut bytes = Vec::new();
-        while let Some(chunk) = body.data().await {
-            bytes.extend_from_slice(&chunk.unwrap());
-        }
-        String::from_utf8(bytes).unwrap()
-    }
-
-    fn published_comment(
-        id: &str,
-        severity: Severity,
-        anchor: Anchor,
-        anchor_hash: Option<&str>,
-        snippet: Option<&str>,
-        orphaned: bool,
-        created_at: &str,
-    ) -> ReviewComment {
-        ReviewComment {
-            id: CommentId::new(id).unwrap(),
-            created_at: created_at.to_owned(),
-            severity,
-            state: CommentState::Published {
-                snapshot_sha: CommitSha::new("a".repeat(40)).unwrap(),
-            },
-            body: CommentBody::new(&format!("body {id}")).unwrap(),
-            anchor,
-            anchor_hash: anchor_hash.map(str::to_owned),
-            snippet: snippet.map(str::to_owned),
-            orphaned,
-        }
-    }
 
     #[test]
     fn export_ordering_and_draft_exclusion_then_matches_exact_schema_and_order() {
-        let worktree = WorktreeRoot::new(std::env::temp_dir()).unwrap();
+        let wt = TempWorktree::new("export-order");
         let branch = BranchKey::named("refs/heads/feat").unwrap();
-        let mut record = ReviewRecord::new(&worktree, branch);
+        let mut record = ReviewRecord::new(wt.root(), branch);
         record.section_orders.insert(
             "docs/a.md".into(),
             vec![
@@ -647,123 +527,90 @@ mod tests {
                 },
             ],
         );
+        let sha = "a".repeat(40);
         record.comments = vec![
-            ReviewComment {
-                id: CommentId::new("d1").unwrap(),
-                created_at: "2026-12-26T00:00:01Z".into(),
-                severity: Severity::Blocker,
-                state: CommentState::Draft,
-                body: CommentBody::new("draft 1").unwrap(),
-                anchor: Anchor::File {
-                    path: "docs/a.md".into(),
-                },
-                anchor_hash: None,
-                snippet: None,
-                orphaned: false,
-            },
-            published_comment(
-                "05",
-                Severity::Nit,
-                Anchor::Section {
-                    path: "docs/a.md".into(),
-                    heading_path: vec!["Two".into()],
-                    occurrence: 0,
-                },
-                Some("h2"),
-                Some("two"),
-                false,
-                "2026-12-26T00:00:05Z",
-            ),
-            published_comment(
-                "04",
-                Severity::Blocker,
-                Anchor::File {
-                    path: "lib/auth.rs".into(),
-                },
-                None,
-                None,
-                false,
-                "2026-12-26T00:00:04Z",
-            ),
-            published_comment(
-                "03",
-                Severity::Blocker,
-                Anchor::Lines {
-                    path: "lib/auth.rs".into(),
-                    range: LineRange::new(10, 10).unwrap(),
-                },
-                Some("hl"),
-                Some("line 10"),
-                false,
-                "2026-12-26T00:00:03Z",
-            ),
-            published_comment(
-                "02",
-                Severity::Blocker,
-                Anchor::Section {
-                    path: "docs/a.md".into(),
-                    heading_path: vec!["Old".into()],
-                    occurrence: 0,
-                },
-                Some("ho"),
-                Some("old"),
-                true,
-                "2026-12-26T00:00:02Z",
-            ),
-            published_comment(
-                "01",
-                Severity::Blocker,
-                Anchor::Section {
-                    path: "docs/a.md".into(),
-                    heading_path: vec!["One".into()],
-                    occurrence: 0,
-                },
-                Some("h1"),
-                Some("one"),
-                false,
-                "2026-12-26T00:00:01Z",
-            ),
+            CommentBuilder::new("d1")
+                .created_at("2026-12-26T00:00:01Z")
+                .body("draft 1")
+                .file("docs/a.md")
+                .build(),
+            CommentBuilder::new("05")
+                .severity(Severity::Nit)
+                .published(&sha)
+                .section("docs/a.md", &["Two"], 0)
+                .anchor_hash("h2")
+                .snippet("two")
+                .created_at("2026-12-26T00:00:05Z")
+                .build(),
+            CommentBuilder::new("04")
+                .severity(Severity::Blocker)
+                .published(&sha)
+                .file("lib/auth.rs")
+                .created_at("2026-12-26T00:00:04Z")
+                .build(),
+            CommentBuilder::new("03")
+                .severity(Severity::Blocker)
+                .published(&sha)
+                .lines("lib/auth.rs", 10, 10)
+                .anchor_hash("hl")
+                .snippet("line 10")
+                .created_at("2026-12-26T00:00:03Z")
+                .build(),
+            CommentBuilder::new("02")
+                .severity(Severity::Blocker)
+                .published(&sha)
+                .section("docs/a.md", &["Old"], 0)
+                .anchor_hash("ho")
+                .snippet("old")
+                .orphaned(true)
+                .created_at("2026-12-26T00:00:02Z")
+                .build(),
+            CommentBuilder::new("01")
+                .severity(Severity::Blocker)
+                .published(&sha)
+                .section("docs/a.md", &["One"], 0)
+                .anchor_hash("h1")
+                .snippet("one")
+                .created_at("2026-12-26T00:00:01Z")
+                .build(),
         ];
 
         let payload = build_export_payload(&record, &record.section_orders, &HashMap::new());
         let ids: Vec<&str> = payload.comments.iter().map(|c| c.id.as_str()).collect();
         assert_eq!(ids, vec!["01", "02", "03", "04", "05"]);
 
-        let json_text = render_export(&payload, ReviewExportFormat::Json).unwrap();
-        let value: Value = serde_json::from_str(&json_text).unwrap();
+        let value: Value =
+            serde_json::from_str(&render_export(&payload, ReviewExportFormat::Json).unwrap())
+                .unwrap();
         assert_eq!(value["schema_version"], 1);
         assert_eq!(value["branch"], "refs/heads/feat");
-        let first = &value["comments"][0];
-        assert_eq!(first["path"], "docs/a.md");
-        assert!(first["anchor"].get("path").is_none());
-        assert_eq!(first["anchor"]["kind"], "section");
-        assert_eq!(first["anchor"]["heading_path"][0], "One");
-        assert_eq!(first["anchor"]["occurrence"], 0);
-        assert_eq!(first["state"], "published");
-
-        let lines = &value["comments"][2];
-        assert_eq!(lines["path"], "lib/auth.rs");
-        assert!(lines["anchor"].get("path").is_none());
-        assert_eq!(lines["anchor"]["kind"], "lines");
-        assert_eq!(lines["anchor"]["start_line"], 10);
-        assert_eq!(lines["anchor"]["end_line"], 10);
-
-        let file = &value["comments"][3];
-        assert_eq!(file["path"], "lib/auth.rs");
-        assert!(file["anchor"].get("path").is_none());
-        assert_eq!(file["anchor"]["kind"], "file");
-        assert!(file["snippet"].is_null());
+        assert_eq!(value["comments"][0]["path"], "docs/a.md");
+        assert!(value["comments"][0]["anchor"].get("path").is_none());
+        assert_eq!(value["comments"][0]["anchor"]["kind"], "section");
+        assert_eq!(value["comments"][0]["anchor"]["heading_path"][0], "One");
+        assert_eq!(value["comments"][0]["anchor"]["occurrence"], 0);
+        assert_eq!(value["comments"][0]["state"], "published");
+        assert_eq!(value["comments"][2]["path"], "lib/auth.rs");
+        assert!(value["comments"][2]["anchor"].get("path").is_none());
+        assert_eq!(value["comments"][2]["anchor"]["kind"], "lines");
+        assert_eq!(value["comments"][2]["anchor"]["start_line"], 10);
+        assert_eq!(value["comments"][2]["anchor"]["end_line"], 10);
+        assert_eq!(value["comments"][3]["path"], "lib/auth.rs");
+        assert!(value["comments"][3]["anchor"].get("path").is_none());
+        assert_eq!(value["comments"][3]["anchor"]["kind"], "file");
+        assert!(value["comments"][3]["snippet"].is_null());
     }
 
     #[test]
     fn empty_export_then_renders_empty_comments_array_and_markdown_notice() {
-        let worktree = WorktreeRoot::new(std::env::temp_dir()).unwrap();
-        let record = ReviewRecord::new(&worktree, BranchKey::detached());
+        let wt = TempWorktree::new("export-empty");
+        let record = ReviewRecord::new(wt.root(), BranchKey::detached());
         let payload = build_export_payload(&record, &record.section_orders, &HashMap::new());
 
-        let md = render_export(&payload, ReviewExportFormat::Markdown).unwrap();
-        assert_eq!(md, "No published review comments.\n");
-
+        assert_eq!(
+            render_export(&payload, ReviewExportFormat::Markdown).unwrap(),
+            "No published review comments.\n"
+        );
         let json: Value =
             serde_json::from_str(&render_export(&payload, ReviewExportFormat::Json).unwrap())
                 .unwrap();
@@ -773,80 +620,48 @@ mod tests {
 
     #[test]
     fn offline_export_evaluation_then_marks_missing_orphaned_and_retains_persisted_on_unreadable() {
-        let dir =
-            std::env::temp_dir().join(format!("lens-review-export-eval-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(dir.join("src")).unwrap();
-        let unreadable = dir.join("src/secret.rs");
-        fs::write(&unreadable, "fn secret() {}\n").unwrap();
-        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
-
-        let root = WorktreeRoot::new(dir.clone()).unwrap();
-        let mut record = ReviewRecord::new(&root, BranchKey::named("refs/heads/main").unwrap());
+        let wt = TempWorktree::new("export-eval");
+        wt.write_mode("src/secret.rs", b"fn secret() {}\n", 0o000);
+        let sha = "a".repeat(40);
+        let mut record = ReviewRecord::new(wt.root(), BranchKey::named("refs/heads/main").unwrap());
         record.comments = vec![
-            published_comment(
-                "01",
-                Severity::Blocker,
-                Anchor::Lines {
-                    path: "src/secret.rs".into(),
-                    range: LineRange::new(1, 1).unwrap(),
-                },
-                Some(&hash_sha256_hex("fn secret() {}")),
-                Some("fn secret() {}"),
-                false,
-                "2026-12-26T00:00:01Z",
-            ),
-            published_comment(
-                "02",
-                Severity::Question,
-                Anchor::File {
-                    path: "src/missing.rs".into(),
-                },
-                None,
-                None,
-                false,
-                "2026-12-26T00:00:02Z",
-            ),
+            CommentBuilder::new("01")
+                .severity(Severity::Blocker)
+                .published(&sha)
+                .lines("src/secret.rs", 1, 1)
+                .anchor_hash(&hash_sha256_hex("fn secret() {}"))
+                .snippet("fn secret() {}")
+                .created_at("2026-12-26T00:00:01Z")
+                .build(),
+            CommentBuilder::new("02")
+                .severity(Severity::Question)
+                .published(&sha)
+                .file("src/missing.rs")
+                .created_at("2026-12-26T00:00:02Z")
+                .build(),
         ];
         let tracked = HashSet::from(["src/secret.rs".to_owned(), "src/missing.rs".to_owned()]);
         let (orders, overrides) =
-            evaluate_record_for_offline_export(&root, &tracked, &HashSet::new(), &record);
+            evaluate_record_for_offline_export(wt.root(), &tracked, &HashSet::new(), &record);
         let payload = build_export_payload(&record, &orders, &overrides);
-
-        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o600)).unwrap();
-        let _ = fs::remove_dir_all(&dir);
 
         assert!(!payload.comments[0].orphaned);
         assert!(payload.comments[1].orphaned);
     }
 
-    #[tokio::test]
-    async fn export_http_route_then_enforces_auth_formats_and_live_section_order() {
-        let dir =
-            std::env::temp_dir().join(format!("lens-review-export-http-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(dir.join("docs")).unwrap();
-        fs::write(
-            dir.join("docs/guide.md"),
-            "# First\nfirst body\n# Second\nsecond body\n",
-        )
-        .unwrap();
-        let worktree = WorktreeRoot::new(dir.clone()).unwrap();
-        let branch = BranchKey::named("refs/heads/feat").unwrap();
-        let ws = WorktreeSnapshot {
-            worktree: worktree.clone(),
-            git_common_dir: dir.join(".git"),
-            branch: branch.clone(),
-            base: "origin/main".to_owned(),
-            head_sha: CommitSha::new("a".repeat(40)).unwrap(),
-            tracked_paths: HashSet::from(["docs/guide.md".to_owned()]),
-            visible_untracked_paths: HashSet::new(),
-            changed_files: vec![ChangedFile {
-                path: "docs/guide.md".to_owned(),
-                status: FileStatus::Modified,
-            }],
-        };
-        let mut record = ReviewRecord::new(&worktree, branch.clone());
+    fn export_http_fixture(prefix: &str) -> (TempWorktree, ReviewTestHarness) {
+        let wt = TempWorktree::new(prefix);
+        wt.write(
+            "docs/guide.md",
+            b"# First\nfirst body\n# Second\nsecond body\n",
+        );
+        let ws = SnapshotBuilder::new()
+            .branch("refs/heads/feat")
+            .tracked(["docs/guide.md"])
+            .modified("docs/guide.md")
+            .build(wt.root());
+        let sha = "a".repeat(40);
+        let mut record = ReviewRecord::new(wt.root(), ws.branch.clone());
         record.section_orders.insert(
             "docs/guide.md".to_owned(),
             vec![
@@ -861,165 +676,84 @@ mod tests {
             ],
         );
         record.comments = vec![
-            ReviewComment {
-                id: CommentId::new("d1").unwrap(),
-                created_at: "2026-12-26T00:00:01Z".into(),
-                severity: Severity::Blocker,
-                state: CommentState::Draft,
-                body: CommentBody::new("draft hidden").unwrap(),
-                anchor: Anchor::Section {
-                    path: "docs/guide.md".into(),
-                    heading_path: vec!["First".into()],
-                    occurrence: 0,
-                },
-                anchor_hash: Some("hd".into()),
-                snippet: Some("draft".into()),
-                orphaned: false,
-            },
-            published_comment(
-                "02",
-                Severity::Blocker,
-                Anchor::Section {
-                    path: "docs/guide.md".into(),
-                    heading_path: vec!["Second".into()],
-                    occurrence: 0,
-                },
-                Some("h2"),
-                Some("second body"),
-                false,
-                "2026-12-26T00:00:02Z",
-            ),
-            published_comment(
-                "01",
-                Severity::Blocker,
-                Anchor::Section {
-                    path: "docs/guide.md".into(),
-                    heading_path: vec!["First".into()],
-                    occurrence: 0,
-                },
-                Some("h1"),
-                Some("first body"),
-                false,
-                "2026-12-26T00:00:03Z",
-            ),
+            CommentBuilder::new("d1")
+                .severity(Severity::Blocker)
+                .body("draft hidden")
+                .section("docs/guide.md", &["First"], 0)
+                .anchor_hash("hd")
+                .snippet("draft")
+                .created_at("2026-12-26T00:00:01Z")
+                .build(),
+            CommentBuilder::new("02")
+                .severity(Severity::Blocker)
+                .published(&sha)
+                .section("docs/guide.md", &["Second"], 0)
+                .anchor_hash("h2")
+                .snippet("second body")
+                .created_at("2026-12-26T00:00:02Z")
+                .build(),
+            CommentBuilder::new("01")
+                .severity(Severity::Blocker)
+                .published(&sha)
+                .section("docs/guide.md", &["First"], 0)
+                .anchor_hash("h1")
+                .snippet("first body")
+                .created_at("2026-12-26T00:00:03Z")
+                .build(),
         ];
-        let initial = build_review_snapshot(SnapshotId::new(1), ws.clone());
-        let (_shutdown_tx, shutdown_rx) = tokio_watch::channel(false);
-        let state = Arc::new(ReviewAppState::new(
-            Arc::new(FakeGit { snapshot: ws }),
-            Arc::new(NullStore),
-            Arc::new(FixedClock),
-            None,
-            initial,
-            record,
-            TEST_TOKEN.to_owned(),
-            renderer_client().unwrap(),
-            "http://127.0.0.1:1".to_owned(),
-            shutdown_rx,
-        ));
-        let app = router(state);
+        let harness = ReviewTestHarness::with_record(ws, record);
+        (wt, harness)
+    }
 
-        let unauthorized = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("GET")
-                    .uri("/review/export")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+    #[tokio::test]
+    async fn export_http_route_then_rejects_unauthenticated_and_invalid_format() {
+        let (_wt, harness) = export_http_fixture("export-http-errors");
 
-        let default_res = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("GET")
-                    .uri("/review/export")
-                    .header("X-Lens-Token", TEST_TOKEN)
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(default_res.status(), StatusCode::OK);
-        assert_eq!(
-            default_res
-                .headers()
-                .get(header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok()),
-            Some("text/markdown; charset=utf-8")
-        );
-        let default_body = response_text(default_res).await;
-        assert!(default_body.starts_with("# Review Comments\n"));
-        assert!(!default_body.contains("draft hidden"));
-        assert!(default_body.find("§ First").unwrap() < default_body.find("§ Second").unwrap());
+        let unauth = harness.unauthed_get("/review/export").await;
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
 
-        let md_res = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("GET")
-                    .uri("/review/export?format=markdown")
-                    .header("X-Lens-Token", TEST_TOKEN)
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(md_res.status(), StatusCode::OK);
-        assert_eq!(
-            md_res
-                .headers()
-                .get(header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok()),
-            Some("text/markdown; charset=utf-8")
-        );
-        assert_eq!(response_text(md_res).await, default_body);
+        let (bad_status, bad_json) = harness.get_json("/review/export?format=yaml").await;
+        assert_eq!(bad_status, StatusCode::BAD_REQUEST);
+        assert_eq!(bad_json["error"], "invalid_format");
+    }
 
-        let json_res = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("GET")
-                    .uri("/review/export?format=json")
-                    .header("X-Lens-Token", TEST_TOKEN)
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(json_res.status(), StatusCode::OK);
-        assert_eq!(
-            json_res
-                .headers()
-                .get(header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok()),
-            Some("application/json")
-        );
-        let json_value: Value = serde_json::from_str(&response_text(json_res).await).unwrap();
-        assert_eq!(json_value["schema_version"], 1);
-        let comments = json_value["comments"].as_array().unwrap();
-        let ids: Vec<&str> = comments
-            .iter()
-            .map(|comment| comment["id"].as_str().unwrap())
-            .collect();
-        assert_eq!(ids, vec!["01", "02"]);
+    #[tokio::test]
+    async fn export_http_route_then_serves_markdown_and_json_in_live_section_order() {
+        let (_wt, harness) = export_http_fixture("export-http-formats");
 
-        let invalid_res = app
-            .oneshot(
-                Request::builder()
-                    .method("GET")
-                    .uri("/review/export?format=yaml")
-                    .header("X-Lens-Token", TEST_TOKEN)
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(invalid_res.status(), StatusCode::BAD_REQUEST);
-        let _ = fs::remove_dir_all(&dir);
+        for (uri, expected_ct) in [
+            ("/review/export", "text/markdown; charset=utf-8"),
+            (
+                "/review/export?format=markdown",
+                "text/markdown; charset=utf-8",
+            ),
+            ("/review/export?format=json", "application/json"),
+        ] {
+            let res = harness.get(uri).await;
+            assert_eq!(res.status(), StatusCode::OK, "uri {uri}");
+            assert_eq!(
+                res.headers()
+                    .get(header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok()),
+                Some(expected_ct),
+                "uri {uri}"
+            );
+            let body = response_text(res).await;
+            if expected_ct == "application/json" {
+                let json: Value = serde_json::from_str(&body).unwrap();
+                assert_eq!(json["schema_version"], 1);
+                let ids: Vec<&str> = json["comments"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|c| c["id"].as_str().unwrap())
+                    .collect();
+                assert_eq!(ids, vec!["01", "02"]);
+            } else {
+                assert!(body.starts_with("# Review Comments\n"));
+                assert!(!body.contains("draft hidden"));
+                assert!(body.find("§ First").unwrap() < body.find("§ Second").unwrap());
+            }
+        }
     }
 }

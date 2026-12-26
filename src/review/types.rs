@@ -525,6 +525,8 @@ mod tests {
         assert!(CommentId::new("UPPER").is_err());
     }
 
+    const _: () = assert!(MAX_SNIPPET_CHARS == 240);
+
     #[test]
     fn section_key_and_line_range_then_enforce_canonical_and_bound_rules() {
         let preamble = SectionKey::preamble();
@@ -538,7 +540,6 @@ mod tests {
         };
         assert_eq!(preamble.section_key_id(), "[[],0]");
         assert_ne!(a.section_key_id(), b.section_key_id());
-        assert_eq!(MAX_SNIPPET_CHARS, 240);
 
         assert!(LineRange::new(0, 1).is_err());
         assert!(LineRange::new(5, 4).is_err());
@@ -551,23 +552,17 @@ mod tests {
 
     #[test]
     fn review_comment_serialization_then_enforces_state_and_snapshot_sha_pairing() {
+        use crate::review::test_support::CommentBuilder;
+
         let sha = CommitSha::new("0".repeat(40)).unwrap();
-        let published = ReviewComment {
-            id: CommentId::new("deadbeef").unwrap(),
-            created_at: "2026-12-26T00:00:00Z".into(),
-            severity: Severity::Blocker,
-            state: CommentState::Published {
-                snapshot_sha: sha.clone(),
-            },
-            body: CommentBody::new("fix this").unwrap(),
-            anchor: Anchor::Lines {
-                path: "src/lib.rs".into(),
-                range: LineRange::new(1, 3).unwrap(),
-            },
-            anchor_hash: Some("abc".into()),
-            snippet: Some("fn x()".into()),
-            orphaned: false,
-        };
+        let published = CommentBuilder::new("deadbeef")
+            .severity(Severity::Blocker)
+            .published(sha.as_str())
+            .body("fix this")
+            .lines("src/lib.rs", 1, 3)
+            .anchor_hash("abc")
+            .snippet("fn x()")
+            .build();
         let json = serde_json::to_value(&published).unwrap();
         assert_eq!(json["state"], "published");
         assert_eq!(json["snapshot_sha"], sha.as_str());
@@ -583,21 +578,15 @@ mod tests {
 
     #[test]
     fn draft_comment_and_anchor_variants_then_enforce_metadata_and_round_trip() {
-        let section = ReviewComment {
-            id: CommentId::new("0123abcd").unwrap(),
-            created_at: "2026-12-26T00:00:00Z".into(),
-            severity: Severity::Question,
-            state: CommentState::Draft,
-            body: CommentBody::new("why?").unwrap(),
-            anchor: Anchor::Section {
-                path: "docs/a.md".into(),
-                heading_path: vec!["Overview".into()],
-                occurrence: 0,
-            },
-            anchor_hash: Some("sec-hash".into()),
-            snippet: Some("Overview".into()),
-            orphaned: false,
-        };
+        use crate::review::test_support::CommentBuilder;
+
+        let section = CommentBuilder::new("0123abcd")
+            .severity(Severity::Question)
+            .body("why?")
+            .section("docs/a.md", &["Overview"], 0)
+            .anchor_hash("sec-hash")
+            .snippet("Overview")
+            .build();
         let section_json = serde_json::to_value(&section).unwrap();
         assert_eq!(section_json["state"], "draft");
         assert!(section_json["snapshot_sha"].is_null());
@@ -614,19 +603,11 @@ mod tests {
             .to_string()
             .contains(&TypeError::UnexpectedDraftSnapshotSha.to_string()));
 
-        let file_comment = ReviewComment {
-            id: CommentId::new("89ef0123").unwrap(),
-            created_at: "2026-12-26T00:00:00Z".into(),
-            severity: Severity::Nit,
-            state: CommentState::Draft,
-            body: CommentBody::new("file note").unwrap(),
-            anchor: Anchor::File {
-                path: "docs/a.md".into(),
-            },
-            anchor_hash: None,
-            snippet: None,
-            orphaned: false,
-        };
+        let file_comment = CommentBuilder::new("89ef0123")
+            .severity(Severity::Nit)
+            .body("file note")
+            .file("docs/a.md")
+            .build();
         let file_json = serde_json::to_value(&file_comment).unwrap();
         assert_eq!(
             serde_json::from_value::<ReviewComment>(file_json.clone()).unwrap(),

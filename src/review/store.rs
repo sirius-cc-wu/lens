@@ -440,10 +440,10 @@ fn save_record_file(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::review::types::SectionKey;
+    use crate::review::{test_support::TempWorktree, types::SectionKey};
 
     struct StoreFixture {
-        base: PathBuf,
+        base: TempWorktree,
         worktree: WorktreeRoot,
         common_dir: PathBuf,
         state_dir: PathBuf,
@@ -451,11 +451,12 @@ mod tests {
 
     impl StoreFixture {
         fn new(name: &str) -> Self {
-            let base = std::env::temp_dir()
-                .join(format!("lens-review-store-{}-{name}", std::process::id()));
-            let _ = fs::remove_dir_all(&base);
-            let (wt, common, state_dir) =
-                (base.join("wt"), base.join("common"), base.join("state"));
+            let base = TempWorktree::new(&format!("store-{name}"));
+            let (wt, common, state_dir) = (
+                base.path().join("wt"),
+                base.path().join("common"),
+                base.path().join("state"),
+            );
             fs::create_dir_all(&wt).unwrap();
             fs::create_dir_all(&common).unwrap();
             Self {
@@ -467,61 +468,50 @@ mod tests {
         }
     }
 
-    impl Drop for StoreFixture {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.base);
-        }
-    }
-
     #[test]
     fn resolve_state_dir_then_follows_override_xdg_home_precedence() {
         let inv = Path::new("/work/repo");
-        assert_eq!(
-            resolve_state_dir(
-                inv,
-                Some(Path::new("/o")),
-                Some(Path::new("/x")),
-                Some(Path::new("/h"))
-            )
-            .unwrap(),
-            PathBuf::from("/o")
-        );
-        assert_eq!(
-            resolve_state_dir(
-                inv,
-                Some(Path::new("../state")),
-                Some(Path::new("/x")),
-                Some(Path::new("/h"))
-            )
-            .unwrap(),
-            PathBuf::from("/work/repo/../state")
-        );
-        assert_eq!(
-            resolve_state_dir(inv, None, Some(Path::new("/x")), Some(Path::new("/h"))).unwrap(),
-            PathBuf::from("/x/lens/review")
-        );
-        assert_eq!(
-            resolve_state_dir(
-                inv,
+        let cases = [
+            (Some("/o"), Some("/x"), Some("/h"), Ok(PathBuf::from("/o"))),
+            (
+                Some("../state"),
+                Some("/x"),
+                Some("/h"),
+                Ok(PathBuf::from("/work/repo/../state")),
+            ),
+            (
                 None,
-                Some(Path::new("relative/xdg")),
-                Some(Path::new("/h"))
-            )
-            .unwrap(),
-            PathBuf::from("/h/.local/state/lens/review")
-        );
-        assert!(matches!(
-            resolve_state_dir(inv, None, Some(Path::new("relative/xdg")), None),
-            Err(StoreError::MissingStateDirectory)
-        ));
-        assert_eq!(
-            resolve_state_dir(inv, None, None, Some(Path::new("/h"))).unwrap(),
-            PathBuf::from("/h/.local/state/lens/review")
-        );
-        assert!(matches!(
-            resolve_state_dir(inv, None, None, None),
-            Err(StoreError::MissingStateDirectory)
-        ));
+                Some("/x"),
+                Some("/h"),
+                Ok(PathBuf::from("/x/lens/review")),
+            ),
+            (
+                None,
+                Some("relative/xdg"),
+                Some("/h"),
+                Ok(PathBuf::from("/h/.local/state/lens/review")),
+            ),
+            (None, Some("relative/xdg"), None, Err("missing")),
+            (
+                None,
+                None,
+                Some("/h"),
+                Ok(PathBuf::from("/h/.local/state/lens/review")),
+            ),
+            (None, None, None, Err("missing")),
+        ];
+        for (override_dir, xdg, home, expected) in cases {
+            let actual = resolve_state_dir(
+                inv,
+                override_dir.map(Path::new),
+                xdg.map(Path::new),
+                home.map(Path::new),
+            );
+            match expected {
+                Ok(path) => assert_eq!(actual.unwrap(), path),
+                Err(_) => assert!(matches!(actual, Err(StoreError::MissingStateDirectory))),
+            }
+        }
     }
 
     #[tokio::test]
@@ -562,17 +552,19 @@ mod tests {
     async fn traversal_through_nonexistent_segments_into_repo_then_rejected_without_creating_dirs()
     {
         let f = StoreFixture::new("dotdot-nonexistent");
-        let base_name = f.base.file_name().unwrap();
+        let base_name = f.base.path().file_name().unwrap();
         let wt_cases = [
-            f.base.join("nonexistent/../wt/polluted"),
+            f.base.path().join("nonexistent/../wt/polluted"),
             f.base
+                .path()
                 .join("nonexistent/../../")
                 .join(base_name)
                 .join("wt/polluted"),
         ];
         let common_cases = [
-            f.base.join("nonexistent/../common/polluted"),
+            f.base.path().join("nonexistent/../common/polluted"),
             f.base
+                .path()
                 .join("nonexistent/../../")
                 .join(base_name)
                 .join("common/polluted"),
@@ -584,7 +576,7 @@ mod tests {
                 Err(StoreError::StateDirInsideRepository(_))
             ));
         }
-        assert!(!f.base.join("nonexistent").exists());
+        assert!(!f.base.path().join("nonexistent").exists());
         assert!(!f.worktree.as_path().join("polluted").exists());
         assert!(!f.common_dir.join("polluted").exists());
     }
@@ -599,8 +591,8 @@ mod tests {
         let common_sub = f.common_dir.join("sub");
         fs::create_dir_all(&wt_sub).unwrap();
         fs::create_dir_all(&common_sub).unwrap();
-        let wt_link = f.base.join("wt-link");
-        let common_link = f.base.join("common-link");
+        let wt_link = f.base.path().join("wt-link");
+        let common_link = f.base.path().join("common-link");
         symlink(&wt_sub, &wt_link).unwrap();
         symlink(&common_sub, &common_link).unwrap();
 
@@ -629,8 +621,8 @@ mod tests {
         let common_sub = f.common_dir.join("sub");
         fs::create_dir_all(&wt_sub).unwrap();
         fs::create_dir_all(&common_sub).unwrap();
-        let wt_link = f.base.join("wt-link");
-        let common_link = f.base.join("common-link");
+        let wt_link = f.base.path().join("wt-link");
+        let common_link = f.base.path().join("common-link");
         symlink(&wt_sub, &wt_link).unwrap();
         symlink(&common_sub, &common_link).unwrap();
 
@@ -664,7 +656,7 @@ mod tests {
     async fn read_only_state_dir_then_fails_and_preserves_mode_0500() {
         let f = StoreFixture::new("readonly-dir");
         fs::create_dir_all(&f.state_dir).unwrap();
-        fs::set_permissions(&f.state_dir, Permissions::from_mode(0o500)).unwrap();
+        f.base.chmod_guarded(&f.state_dir, 0o500);
 
         let err = AtomicJsonReviewStore::new(f.state_dir.clone(), &f.worktree, &f.common_dir).await;
         assert!(matches!(err, Err(StoreError::PermissionError { .. })));
@@ -676,7 +668,6 @@ mod tests {
                 & 0o777,
             0o500
         );
-        fs::set_permissions(&f.state_dir, Permissions::from_mode(0o700)).unwrap();
     }
 
     #[tokio::test]
@@ -684,7 +675,7 @@ mod tests {
         use std::os::unix::fs::symlink;
 
         let f = StoreFixture::new("symlink-state");
-        let real_dir = f.base.join("real-state");
+        let real_dir = f.base.path().join("real-state");
         fs::create_dir_all(&real_dir).unwrap();
         symlink(&real_dir, &f.state_dir).unwrap();
 
@@ -698,7 +689,7 @@ mod tests {
         use std::os::unix::fs::symlink;
 
         let f = StoreFixture::new("symlink-trailing-slash-dot");
-        let real_dir = f.base.join("real-state");
+        let real_dir = f.base.path().join("real-state");
         fs::create_dir_all(&real_dir).unwrap();
         fs::set_permissions(&real_dir, Permissions::from_mode(0o755)).unwrap();
         symlink(&real_dir, &f.state_dir).unwrap();
@@ -726,15 +717,15 @@ mod tests {
         use std::os::unix::fs::symlink;
 
         let f = StoreFixture::new("symlink-nonexistent-dotdot");
-        let real_dir = f.base.join("real-state");
+        let real_dir = f.base.path().join("real-state");
         fs::create_dir_all(&real_dir).unwrap();
         fs::set_permissions(&real_dir, Permissions::from_mode(0o755)).unwrap();
         symlink(&real_dir, &f.state_dir).unwrap();
 
-        let candidate = f.base.join("nonexistent/../state");
+        let candidate = f.base.path().join("nonexistent/../state");
         let err = AtomicJsonReviewStore::new(candidate, &f.worktree, &f.common_dir).await;
         assert!(matches!(err, Err(StoreError::UnsafeStatePath(_))));
-        assert!(!f.base.join("nonexistent").exists());
+        assert!(!f.base.path().join("nonexistent").exists());
         assert_eq!(
             fs::symlink_metadata(&real_dir)
                 .unwrap()
@@ -814,10 +805,10 @@ mod tests {
 
         let content = r#"{"schema_version":1,"sentinel":"keep"}"#;
         fs::write(&path, content).unwrap();
-        fs::set_permissions(&path, Permissions::from_mode(0o000)).unwrap();
+        f.base.chmod_guarded(&path, 0o000);
 
         let result = store.load(&f.worktree, &branch).await;
-        fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
+        f.base.chmod_guarded(&path, 0o600);
 
         assert!(matches!(result, Err(StoreError::PermissionError { .. })));
         assert_eq!(fs::read_to_string(&path).unwrap(), content);
@@ -833,7 +824,7 @@ mod tests {
             .unwrap();
         let branch = BranchKey::named("refs/heads/symlink").unwrap();
         let path = store.record_path(&f.worktree, &branch);
-        let target = f.base.join("outside.json");
+        let target = f.base.path().join("outside.json");
         fs::write(&target, "{}").unwrap();
         symlink(&target, &path).unwrap();
 

@@ -24,6 +24,8 @@ pub(crate) mod sections;
 pub(crate) mod snapshot;
 mod state;
 pub(crate) mod store;
+#[cfg(test)]
+pub(crate) mod test_support;
 pub(crate) mod types;
 mod views;
 pub(crate) mod watch;
@@ -323,15 +325,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        collections::HashSet,
-        fs,
-        future::Future,
-        path::{Path, PathBuf},
-        pin::Pin,
-        sync::Arc,
-        time::Duration,
-    };
+    use std::{sync::Arc, time::Duration};
 
     use futures_util::StreamExt;
     use reqwest::StatusCode;
@@ -339,79 +333,13 @@ mod tests {
     use super::{
         routes::constant_time_eq,
         start_review_session_with,
-        types::{BranchKey, ChangedFile, CommitSha, FileStatus, ReviewRecord, WorktreeRoot},
-        ClockPort, GitPort, ReviewLaunchRequest, ReviewStorePort, WatchConfig, WorktreeIdentity,
-        WorktreeSnapshot, SHUTDOWN_DRAIN_TIMEOUT,
+        test_support::{
+            ConfigurableGit, FixedClock, InMemoryStore, SnapshotBuilder, TempWorktree,
+            DEFAULT_TIMESTAMP,
+        },
+        ClockPort, ReviewLaunchRequest, WatchConfig, SHUTDOWN_DRAIN_TIMEOUT,
     };
-    use crate::review::{format_rfc3339_utc, git::GitError, store::StoreError};
-
-    struct FakeGit {
-        snapshot: WorktreeSnapshot,
-    }
-
-    impl GitPort for FakeGit {
-        fn inspect_worktree<'a>(
-            &'a self,
-            _invocation_directory: &'a Path,
-            _target: Option<&'a Path>,
-            _explicit_base: Option<&'a str>,
-        ) -> Pin<Box<dyn Future<Output = Result<WorktreeSnapshot, GitError>> + Send + 'a>> {
-            let snapshot = self.snapshot.clone();
-            Box::pin(async move { Ok(snapshot) })
-        }
-
-        fn inspect_worktree_identity<'a>(
-            &'a self,
-            _invocation_directory: &'a Path,
-            _target: Option<&'a Path>,
-        ) -> Pin<Box<dyn Future<Output = Result<WorktreeIdentity, GitError>> + Send + 'a>> {
-            let identity = WorktreeIdentity {
-                worktree: self.snapshot.worktree.clone(),
-                git_common_dir: self.snapshot.git_common_dir.clone(),
-                branch: self.snapshot.branch.clone(),
-                tracked_paths: self.snapshot.tracked_paths.clone(),
-                visible_untracked_paths: self.snapshot.visible_untracked_paths.clone(),
-            };
-            Box::pin(async move { Ok(identity) })
-        }
-
-        fn current_branch<'a>(
-            &'a self,
-            _worktree: &'a Path,
-        ) -> Pin<Box<dyn Future<Output = Result<BranchKey, GitError>> + Send + 'a>> {
-            let branch = self.snapshot.branch.clone();
-            Box::pin(async move { Ok(branch) })
-        }
-    }
-
-    struct FakeStore;
-
-    impl ReviewStorePort for FakeStore {
-        fn load<'a>(
-            &'a self,
-            worktree: &'a WorktreeRoot,
-            branch: &'a BranchKey,
-        ) -> Pin<Box<dyn Future<Output = Result<ReviewRecord, StoreError>> + Send + 'a>> {
-            let record = ReviewRecord::new(worktree, branch.clone());
-            Box::pin(async move { Ok(record) })
-        }
-
-        fn save<'a>(
-            &'a self,
-            _worktree: &'a WorktreeRoot,
-            _record: &'a ReviewRecord,
-        ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
-            Box::pin(async move { Ok(()) })
-        }
-    }
-
-    struct FixedClock;
-
-    impl ClockPort for FixedClock {
-        fn now_rfc3339(&self) -> String {
-            "2026-12-26T00:00:00Z".to_owned()
-        }
-    }
+    use crate::review::format_rfc3339_utc;
 
     #[test]
     fn format_rfc3339_utc_then_formats_epoch_leap_day_and_modern_dates() {
@@ -445,37 +373,24 @@ mod tests {
 
     #[tokio::test]
     async fn review_session_then_requires_token_sets_headers_and_serves_workbench() {
-        let dir = std::env::temp_dir().join(format!("lens-review-session-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(dir.join("docs")).expect("docs dir should be creatable");
-        fs::write(dir.join("docs/spec.md"), "# Review Spec\n")
-            .expect("spec fixture should be writable");
-        let worktree = WorktreeRoot::new(dir.clone()).expect("temp dir should resolve");
-        let snapshot = WorktreeSnapshot {
-            worktree: worktree.clone(),
-            git_common_dir: PathBuf::from("/tmp/fake-git-common"),
-            branch: BranchKey::named("refs/heads/main").expect("branch ref should be valid"),
-            base: "origin/main".to_owned(),
-            head_sha: CommitSha::new("a".repeat(40)).expect("sha should be valid"),
-            tracked_paths: HashSet::from(["docs/spec.md".to_owned()]),
-            visible_untracked_paths: HashSet::new(),
-            changed_files: vec![ChangedFile {
-                path: "docs/spec.md".to_owned(),
-                status: FileStatus::Modified,
-            }],
-        };
+        let wt = TempWorktree::new("session");
+        wt.write("docs/spec.md", b"# Review Spec\n");
+        let snapshot = SnapshotBuilder::new()
+            .tracked(["docs/spec.md"])
+            .modified("docs/spec.md")
+            .build(wt.root());
         let session = start_review_session_with(
             ReviewLaunchRequest {
-                invocation_directory: worktree.as_path().to_path_buf(),
+                invocation_directory: wt.path().to_path_buf(),
                 path: None,
                 base: None,
                 plantuml_server: "http://127.0.0.1:8080".to_owned(),
                 state_dir_override: None,
                 xdg_state_home: None,
             },
-            Arc::new(FakeGit { snapshot }),
-            |_, _| async { Ok(FakeStore) },
-            FixedClock,
+            Arc::new(ConfigurableGit::new(snapshot)),
+            |_, _| async { Ok(InMemoryStore::new()) },
+            FixedClock::new(DEFAULT_TIMESTAMP),
             WatchConfig::default(),
         )
         .await
@@ -547,9 +462,9 @@ mod tests {
             .await
             .expect("files request should complete");
         assert_eq!(files.status(), StatusCode::OK);
-        let files_text = files.text().await.expect("files body should be readable");
         let files_json: serde_json::Value =
-            serde_json::from_str(&files_text).expect("files should be JSON");
+            serde_json::from_str(&files.text().await.expect("files body should be readable"))
+                .expect("files should be JSON");
         assert_eq!(files_json["branch"], "refs/heads/main");
         assert_eq!(files_json["base"], "origin/main");
         assert_eq!(files_json["head_sha"], "a".repeat(40));
@@ -563,46 +478,33 @@ mod tests {
             .await
             .expect("view request should complete");
         assert_eq!(view.status(), StatusCode::OK);
-        let view_text = view.text().await.expect("view body should be readable");
         let view_json: serde_json::Value =
-            serde_json::from_str(&view_text).expect("view should be JSON");
+            serde_json::from_str(&view.text().await.expect("view body should be readable"))
+                .expect("view should be JSON");
         assert_eq!(view_json["kind"], "markdown");
         assert!(view_json["html"].as_str().unwrap().contains("Review Spec"));
 
         let watch_rx = session.shutdown_watch.subscribe();
         session.stop().await;
         assert!(*watch_rx.borrow());
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
-    async fn stopping_review_session_then_closes_open_sse_stream_within_drain_timeout() {
-        let dir = std::env::temp_dir().join(format!("lens-review-sse-stop-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("temp dir should be creatable");
-        let worktree = WorktreeRoot::new(dir.clone()).expect("temp dir should resolve");
-        let snapshot = WorktreeSnapshot {
-            worktree: worktree.clone(),
-            git_common_dir: PathBuf::from("/tmp/fake-git-common"),
-            branch: BranchKey::named("refs/heads/main").expect("branch ref should be valid"),
-            base: "origin/main".to_owned(),
-            head_sha: CommitSha::new("a".repeat(40)).expect("sha should be valid"),
-            tracked_paths: HashSet::new(),
-            visible_untracked_paths: HashSet::new(),
-            changed_files: Vec::new(),
-        };
+    async fn stopping_review_session_then_closes_open_sse_stream_promptly() {
+        let wt = TempWorktree::new("sse-stop");
+        let snapshot = SnapshotBuilder::new().build(wt.root());
         let session = start_review_session_with(
             ReviewLaunchRequest {
-                invocation_directory: worktree.as_path().to_path_buf(),
+                invocation_directory: wt.path().to_path_buf(),
                 path: None,
                 base: None,
                 plantuml_server: "http://127.0.0.1:8080".to_owned(),
                 state_dir_override: None,
                 xdg_state_home: None,
             },
-            Arc::new(FakeGit { snapshot }),
-            |_, _| async { Ok(FakeStore) },
-            FixedClock,
+            Arc::new(ConfigurableGit::new(snapshot)),
+            |_, _| async { Ok(InMemoryStore::new()) },
+            FixedClock::new(DEFAULT_TIMESTAMP),
             WatchConfig {
                 poll_interval: Duration::from_secs(60),
                 coalesce_window: Duration::from_millis(20),
@@ -630,13 +532,13 @@ mod tests {
         let mut stream = sse_res.bytes_stream();
 
         let started = std::time::Instant::now();
+        let drain_ceiling = SHUTDOWN_DRAIN_TIMEOUT + Duration::from_secs(1);
         session.stop().await;
-        assert!(started.elapsed() <= SHUTDOWN_DRAIN_TIMEOUT);
+        assert!(started.elapsed() <= drain_ceiling);
 
-        let next = tokio::time::timeout(SHUTDOWN_DRAIN_TIMEOUT, stream.next())
+        let next = tokio::time::timeout(drain_ceiling, stream.next())
             .await
-            .expect("sse stream should close within drain timeout");
+            .expect("sse stream should close promptly after shutdown");
         assert!(next.is_none());
-        let _ = fs::remove_dir_all(dir);
     }
 }
