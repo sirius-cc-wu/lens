@@ -224,43 +224,11 @@ mod tests {
     use std::{
         collections::HashSet,
         ffi::CString,
-        fs,
         os::unix::{ffi::OsStrExt, fs::symlink},
-        path::PathBuf,
     };
 
     use super::*;
-
-    struct Fixture {
-        dir: PathBuf,
-        root: WorktreeRoot,
-    }
-
-    impl Fixture {
-        fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!(
-                "lens-review-containment-{}-{name}",
-                std::process::id()
-            ));
-            let _ = fs::remove_dir_all(&dir);
-            fs::create_dir_all(&dir).unwrap();
-            let root = WorktreeRoot::new(dir.clone()).unwrap();
-            Self { dir, root }
-        }
-
-        fn write(&self, rel: &str, data: &[u8]) -> PathBuf {
-            let path = self.dir.join(rel);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(&path, data).unwrap();
-            path
-        }
-    }
-
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.dir);
-        }
-    }
+    use crate::review::test_support::TempWorktree;
 
     #[test]
     fn invalid_segments_and_case_insensitive_git_then_rejected() {
@@ -292,7 +260,7 @@ mod tests {
 
     #[test]
     fn tracked_dotfile_then_allowed_while_untracked_hidden_and_git_file_rejected() {
-        let f = Fixture::new("hidden-vs-tracked");
+        let f = TempWorktree::new("containment-hidden-vs-tracked");
         f.write(".github/workflows/ci.yml", b"name: ci\n");
         f.write(".hidden/secret.md", b"secret");
         f.write(".git", b"gitdir: /elsewhere\n");
@@ -318,7 +286,7 @@ mod tests {
         ));
         assert!(matches!(
             open_and_read_contained(
-                &f.root,
+                f.root(),
                 ".github/workflows/ci.yml",
                 &tracked,
                 &visible_untracked
@@ -326,27 +294,27 @@ mod tests {
             ContainedFileResolution::Text { .. }
         ));
         assert_eq!(
-            open_and_read_contained(&f.root, ".hidden/secret.md", &tracked, &visible_untracked),
+            open_and_read_contained(f.root(), ".hidden/secret.md", &tracked, &visible_untracked),
             ContainedFileResolution::NotFoundOrUnauthorized
         );
         assert_eq!(
-            open_and_read_contained(&f.root, ".git", &tracked, &visible_untracked),
+            open_and_read_contained(f.root(), ".git", &tracked, &visible_untracked),
             ContainedFileResolution::NotFoundOrUnauthorized
         );
         assert!(matches!(
-            open_and_read_contained(&f.root, "docs/notes.md", &tracked, &visible_untracked),
+            open_and_read_contained(f.root(), "docs/notes.md", &tracked, &visible_untracked),
             ContainedFileResolution::Text { .. }
         ));
         assert!(!is_visible_untracked_regular_file(
-            &f.root,
+            f.root(),
             ".hidden/secret.md"
         ));
-        assert!(is_visible_untracked_regular_file(&f.root, "docs/notes.md"));
+        assert!(is_visible_untracked_regular_file(f.root(), "docs/notes.md"));
     }
 
     #[test]
     fn hidden_path_in_visible_untracked_set_then_rejected_by_containment() {
-        let f = Fixture::new("unvalidated-visible-untracked");
+        let f = TempWorktree::new("containment-unvalidated-visible-untracked");
         f.write(".hidden/secret.md", b"secret");
         let tracked = HashSet::new();
         let visible_untracked = HashSet::from([".hidden/secret.md".into()]);
@@ -357,14 +325,14 @@ mod tests {
             &visible_untracked
         ));
         assert_eq!(
-            open_and_read_contained(&f.root, ".hidden/secret.md", &tracked, &visible_untracked),
+            open_and_read_contained(f.root(), ".hidden/secret.md", &tracked, &visible_untracked),
             ContainedFileResolution::NotFoundOrUnauthorized
         );
     }
 
     #[test]
     fn untracked_ignored_file_then_rejected_while_tracked_ignored_file_allowed() {
-        let f = Fixture::new("gitignore-containment");
+        let f = TempWorktree::new("containment-gitignore");
         f.write("ignored/untracked.log", b"secret");
         f.write("ignored/tracked.log", b"tracked");
         let tracked = HashSet::from(["ignored/tracked.log".into()]);
@@ -377,7 +345,7 @@ mod tests {
         ));
         assert_eq!(
             open_and_read_contained(
-                &f.root,
+                f.root(),
                 "ignored/untracked.log",
                 &tracked,
                 &visible_untracked
@@ -385,49 +353,50 @@ mod tests {
             ContainedFileResolution::NotFoundOrUnauthorized
         );
         assert!(matches!(
-            open_and_read_contained(&f.root, "ignored/tracked.log", &tracked, &visible_untracked),
+            open_and_read_contained(
+                f.root(),
+                "ignored/tracked.log",
+                &tracked,
+                &visible_untracked
+            ),
             ContainedFileResolution::Text { .. }
         ));
     }
 
     #[test]
     fn missing_and_unreadable_authorized_files_then_distinguish_unreadable_existing() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let f = Fixture::new("missing-or-unreadable");
-        let secret = f.write("docs/unreadable.md", b"nope");
-        fs::set_permissions(&secret, fs::Permissions::from_mode(0o000)).unwrap();
+        let f = TempWorktree::new("containment-missing-or-unreadable");
+        f.write_mode("docs/unreadable.md", b"nope", 0o000);
         let tracked = HashSet::from(["docs/missing.md".into(), "docs/unreadable.md".into()]);
         let visible_untracked = HashSet::new();
 
         assert_eq!(
-            open_and_read_contained(&f.root, "docs/missing.md", &tracked, &visible_untracked),
+            open_and_read_contained(f.root(), "docs/missing.md", &tracked, &visible_untracked),
             ContainedFileResolution::NotFoundOrUnauthorized
         );
         assert_eq!(
-            open_and_read_contained(&f.root, "docs/unreadable.md", &tracked, &visible_untracked),
+            open_and_read_contained(f.root(), "docs/unreadable.md", &tracked, &visible_untracked),
             ContainedFileResolution::UnreadableExisting
         );
-        fs::set_permissions(&secret, fs::Permissions::from_mode(0o600)).unwrap();
     }
 
     #[test]
     fn file_at_size_limit_then_allowed_while_one_byte_over_reports_oversized() {
-        let f = Fixture::new("exact-size-limit");
+        let f = TempWorktree::new("containment-exact-size-limit");
         f.write("exact.txt", &vec![b'a'; MAX_REVIEW_FILE_BYTES as usize]);
         f.write("over.txt", &vec![b'a'; MAX_REVIEW_FILE_BYTES as usize + 1]);
         let tracked = HashSet::new();
         let visible_untracked = HashSet::from(["exact.txt".into(), "over.txt".into()]);
 
         assert!(matches!(
-            open_and_read_contained(&f.root, "exact.txt", &tracked, &visible_untracked),
+            open_and_read_contained(f.root(), "exact.txt", &tracked, &visible_untracked),
             ContainedFileResolution::Text {
                 byte_size: MAX_REVIEW_FILE_BYTES,
                 ..
             }
         ));
         assert!(matches!(
-            open_and_read_contained(&f.root, "over.txt", &tracked, &visible_untracked),
+            open_and_read_contained(f.root(), "over.txt", &tracked, &visible_untracked),
             ContainedFileResolution::Oversized {
                 byte_size,
                 max_allowed: MAX_REVIEW_FILE_BYTES,
@@ -438,11 +407,11 @@ mod tests {
 
     #[test]
     fn symlink_directory_and_fifo_then_rejected_without_blocking() {
-        let f = Fixture::new("special-files");
+        let f = TempWorktree::new("containment-special-files");
         let real = f.write("src/real.rs", b"fn main() {}\n");
-        let link = f.dir.join("src/link.rs");
+        let link = f.path().join("src/link.rs");
         symlink(&real, &link).unwrap();
-        let fifo = f.dir.join("src/pipe");
+        let fifo = f.path().join("src/pipe");
         let fifo_c = CString::new(fifo.as_os_str().as_bytes()).unwrap();
         // SAFETY: fifo_c is a valid NUL-terminated path inside the test temp directory.
         assert_eq!(unsafe { libc::mkfifo(fifo_c.as_ptr(), 0o600) }, 0);
@@ -454,7 +423,7 @@ mod tests {
         assert!(open_regular_file_nofollow(&fifo).is_none());
         for rel in ["src/link.rs", "src", "src/pipe"] {
             assert_eq!(
-                open_and_read_contained(&f.root, rel, &tracked, &visible_untracked),
+                open_and_read_contained(f.root(), rel, &tracked, &visible_untracked),
                 ContainedFileResolution::NotFoundOrUnauthorized
             );
         }
@@ -462,7 +431,7 @@ mod tests {
 
     #[test]
     fn oversized_binary_then_reports_oversized_before_binary_check() {
-        let f = Fixture::new("size-before-binary");
+        let f = TempWorktree::new("containment-size-before-binary");
         f.write("big.bin", &vec![0u8; MAX_REVIEW_FILE_BYTES as usize + 64]);
         f.write("small.bin", &[0u8, 1, 2]);
         f.write("bad.txt", &[0xff, 0xfe]);
@@ -471,16 +440,16 @@ mod tests {
             HashSet::from(["big.bin".into(), "small.bin".into(), "bad.txt".into()]);
 
         assert!(matches!(
-            open_and_read_contained(&f.root, "big.bin", &tracked, &visible_untracked),
+            open_and_read_contained(f.root(), "big.bin", &tracked, &visible_untracked),
             ContainedFileResolution::Oversized { byte_size, max_allowed: MAX_REVIEW_FILE_BYTES, .. }
             if byte_size == MAX_REVIEW_FILE_BYTES + 64
         ));
         assert!(matches!(
-            open_and_read_contained(&f.root, "small.bin", &tracked, &visible_untracked),
+            open_and_read_contained(f.root(), "small.bin", &tracked, &visible_untracked),
             ContainedFileResolution::Binary { .. }
         ));
         assert!(matches!(
-            open_and_read_contained(&f.root, "bad.txt", &tracked, &visible_untracked),
+            open_and_read_contained(f.root(), "bad.txt", &tracked, &visible_untracked),
             ContainedFileResolution::Binary { .. }
         ));
     }

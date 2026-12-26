@@ -5,215 +5,212 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { expect, test } from "@playwright/test";
+import { expect, test as base } from "@playwright/test";
 
-test("docs_first_sidebar_relative_link_plantuml_toggle_and_mark_reviewed_persist_across_reload", async ({
-  page,
-}) => {
-  const fixture = await startReviewFixture();
-  try {
-    await page.goto(fixture.session.url);
-    const sidebarLinks = page.locator(".review-sidebar .review-file-link");
-    await expect(sidebarLinks).toHaveCount(4);
-
-    const orderedPaths = await sidebarLinks.evaluateAll((links) =>
-      links.map((link) => link.dataset.filePath),
-    );
-    expect(orderedPaths).toEqual([
-      "docs/requirements/auth.md",
-      "docs/architecture/diagram.puml",
-      "README.md",
-      "src/service.rs",
-    ]);
-
-    await sidebarLinks.filter({ hasText: "docs/requirements/auth.md" }).click();
-    await expect(page.locator("#review-file-title")).toHaveText("docs/requirements/auth.md");
-
-    await page.getByRole("link", { name: "Glossary" }).click();
-    await expect(page.locator("#review-file-title")).toHaveText("docs/glossary.md");
-    await expect(sidebarLinks).toHaveCount(4);
-
-    await sidebarLinks.filter({ hasText: "docs/architecture/diagram.puml" }).click();
-    await expect(page.locator("#review-file-title")).toHaveText("docs/architecture/diagram.puml");
-    await expect(page.getByRole("tab", { name: "Diagram" })).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
-    await page.getByRole("tab", { name: "Source" }).click();
-    await expect(page.getByRole("tab", { name: "Source" })).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
-    await expect(page.locator('.puml-panel[data-puml-panel="source"] .source-table')).toBeVisible();
-
-    await sidebarLinks.filter({ hasText: "docs/requirements/auth.md" }).click();
-    const firstSection = page.locator('section.review-section[data-section-key*="Overview"]');
-    await firstSection.getByRole("button", { name: "Mark Reviewed" }).click();
-    await expect(firstSection).toHaveAttribute("data-section-state", "reviewed");
-
-    await page.reload();
-    const reloadedSection = page.locator('section.review-section[data-section-key*="Overview"]');
-    await expect(reloadedSection).toHaveAttribute("data-section-state", "reviewed");
-  } finally {
-    await fixture.stop();
-  }
+const test = base.extend({
+  reviewFixture: async ({}, use) => {
+    const fixture = await startReviewFixture();
+    try {
+      await use(fixture);
+    } finally {
+      await fixture.stop();
+    }
+  },
 });
 
-test("mid_review_commit_and_apply_preserves_open_details_and_unsaved_draft_while_flipping_section_updated", async ({
+test("docs_first_sidebar_relative_link_plantuml_toggle_and_mark_reviewed_then_persist_across_reload", async ({
   page,
+  reviewFixture,
 }) => {
-  const fixture = await startReviewFixture();
-  try {
-    await page.goto(fixture.session.url);
-    await page.locator('.review-file-link[data-file-path="docs/requirements/auth.md"]').click();
+  await page.goto(reviewFixture.session.url);
+  const sidebarLinks = page.locator(".review-sidebar .review-file-link");
+  await expect(sidebarLinks).toHaveCount(4);
 
-    const overviewSection = page.locator('section.review-section[data-section-key*="Overview"]');
-    const rulesSection = page.locator('section.review-section[data-section-key*="Rules"]');
-    await overviewSection.getByRole("button", { name: "Mark Reviewed" }).click();
-    await expect(overviewSection).toHaveAttribute("data-section-state", "reviewed");
+  const orderedPaths = await sidebarLinks.evaluateAll((links) =>
+    links.map((link) => link.dataset.filePath),
+  );
+  expect(orderedPaths).toEqual([
+    "docs/requirements/auth.md",
+    "docs/architecture/diagram.puml",
+    "README.md",
+    "src/service.rs",
+  ]);
 
-    const disclosure = rulesSection.locator("details");
-    await disclosure.locator("summary").click();
-    await expect(disclosure).toHaveJSProperty("open", true);
+  await sidebarLinks.filter({ hasText: "docs/requirements/auth.md" }).click();
+  await expect(page.locator("#review-file-title")).toHaveText("docs/requirements/auth.md");
 
-    await rulesSection.getByRole("button", { name: "Add Comment" }).click();
-    const draftBox = rulesSection.locator("textarea[data-draft-key]");
-    await draftBox.fill("Unsaved draft thought on rules");
+  await page.getByRole("link", { name: "Glossary" }).click();
+  await expect(page.locator("#review-file-title")).toHaveText("docs/glossary.md");
+  await expect(sidebarLinks).toHaveCount(4);
 
-    await writeFile(
-      join(fixture.repoDir, "docs/requirements/auth.md"),
-      [
-        "# Overview",
-        "",
-        "Updated overview text committed mid-review.",
-        "",
-        "See [Glossary](../glossary.md).",
-        "",
-        "# Rules",
-        "",
-        "```plantuml",
-        "@startuml",
-        "Alice -> Bob: rule check",
-        "@enduml",
-        "```",
-        "",
-      ].join("\n"),
-    );
-    await runGit(fixture.repoDir, ["add", "docs/requirements/auth.md"]);
-    await runGit(fixture.repoDir, ["commit", "-m", "update overview"]);
+  await sidebarLinks.filter({ hasText: "docs/architecture/diagram.puml" }).click();
+  await expect(page.locator("#review-file-title")).toHaveText("docs/architecture/diagram.puml");
+  await expect(page.getByRole("tab", { name: "Diagram" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await page.getByRole("tab", { name: "Source" }).click();
+  await expect(page.getByRole("tab", { name: "Source" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await expect(page.locator('.puml-panel[data-puml-panel="source"] .source-table')).toBeVisible();
 
-    const updateBanner = page.locator('.review-banner[data-banner-kind="update"]');
-    await expect(updateBanner).toBeVisible();
-    await expect(updateBanner).toContainText("New commit");
-    await expect(disclosure).toHaveJSProperty("open", true);
-    await expect(draftBox).toHaveValue("Unsaved draft thought on rules");
+  await sidebarLinks.filter({ hasText: "docs/requirements/auth.md" }).click();
+  const firstSection = page.locator('section.review-section[data-section-key*="Overview"]');
+  await firstSection.getByRole("button", { name: "Mark Reviewed" }).click();
+  await expect(firstSection).toHaveAttribute("data-section-state", "reviewed");
 
-    await updateBanner.getByRole("button", { name: "Apply & Stay Here" }).click();
-    await expect(updateBanner).toHaveCount(0);
-    await expect(overviewSection).toHaveAttribute("data-section-state", "updated");
-    await expect(rulesSection.locator("details")).toHaveJSProperty("open", true);
-    await expect(rulesSection.locator("textarea[data-draft-key]")).toHaveValue(
-      "Unsaved draft thought on rules",
-    );
-  } finally {
-    await fixture.stop();
-  }
+  await page.reload();
+  const reloadedSection = page.locator('section.review-section[data-section-key*="Overview"]');
+  await expect(reloadedSection).toHaveAttribute("data-section-state", "reviewed");
 });
 
-test("comments_publish_offline_export_orphan_detection_and_stop_reopen_persistence", async ({
+test("mid_review_commit_and_apply_then_preserves_open_details_and_unsaved_draft_and_flips_section_updated", async ({
   page,
+  reviewFixture,
 }) => {
-  const fixture = await startReviewFixture();
-  try {
-    await page.goto(fixture.session.url);
+  await page.goto(reviewFixture.session.url);
+  await page.locator('.review-file-link[data-file-path="docs/requirements/auth.md"]').click();
 
-    await page.locator('.review-file-link[data-file-path="docs/requirements/auth.md"]').click();
-    const rulesSection = page.locator('section.review-section[data-section-key*="Rules"]');
-    await rulesSection.getByRole("button", { name: "Add Comment" }).click();
-    await rulesSection.locator("select[data-severity-select]").selectOption("Blocker");
-    await rulesSection.locator("textarea[data-draft-key]").fill("Clarify token rotation.");
-    await rulesSection.getByRole("button", { name: "Save Draft" }).click();
-    await expect(rulesSection.locator(".review-comment-card")).toContainText(
-      "Clarify token rotation.",
-    );
+  const overviewSection = page.locator('section.review-section[data-section-key*="Overview"]');
+  const rulesSection = page.locator('section.review-section[data-section-key*="Rules"]');
+  await overviewSection.getByRole("button", { name: "Mark Reviewed" }).click();
+  await expect(overviewSection).toHaveAttribute("data-section-state", "reviewed");
 
-    await page.locator('.review-file-link[data-file-path="src/service.rs"]').click();
-    await page.locator('tr#L2 td.line-num a').click();
-    const lineForm = page.locator(".review-line-comments-row form");
-    await lineForm.locator("select[data-severity-select]").selectOption("Question");
-    await lineForm.locator("textarea[data-draft-key]").fill("Check error handling on line 2.");
-    await lineForm.getByRole("button", { name: "Save Draft" }).click();
-    await expect(page.locator(".review-comment-card")).toContainText(
-      "Check error handling on line 2.",
-    );
+  const disclosure = rulesSection.locator("details");
+  await disclosure.locator("summary").click();
+  await expect(disclosure).toHaveJSProperty("open", true);
 
-    const draftOnlyExport = await fixture.exportComments(["--json"]);
-    expect(draftOnlyExport.status).toBe(0);
-    expect(JSON.parse(draftOnlyExport.stdout).comments).toEqual([]);
+  await rulesSection.getByRole("button", { name: "Add Comment" }).click();
+  const draftBox = rulesSection.locator("textarea[data-draft-key]");
+  await draftBox.fill("Unsaved draft thought on rules");
 
-    await page.getByRole("button", { name: "Publish All Drafts" }).click();
-    await expect(page.locator(".review-comment-state-published")).toBeVisible();
+  await writeFile(
+    join(reviewFixture.repoDir, "docs/requirements/auth.md"),
+    [
+      "# Overview",
+      "",
+      "Updated overview text committed mid-review.",
+      "",
+      "See [Glossary](../glossary.md).",
+      "",
+      "# Rules",
+      "",
+      "```plantuml",
+      "@startuml",
+      "Alice -> Bob: rule check",
+      "@enduml",
+      "```",
+      "",
+    ].join("\n"),
+  );
+  await runGit(reviewFixture.repoDir, ["add", "docs/requirements/auth.md"]);
+  await runGit(reviewFixture.repoDir, ["commit", "-m", "update overview"]);
 
-    const jsonExport = await fixture.exportComments(["--json"]);
-    expect(jsonExport.status).toBe(0);
-    const exported = JSON.parse(jsonExport.stdout);
-    expect(exported.schema_version).toBe(1);
-    expect(exported.comments).toHaveLength(2);
-    expect(exported.comments[0].severity).toBe("Blocker");
-    expect(exported.comments[0].path).toBe("docs/requirements/auth.md");
-    expect(exported.comments[0].anchor.path).toBeUndefined();
-    expect(exported.comments[1].severity).toBe("Question");
-    expect(exported.comments[1].path).toBe("src/service.rs");
-    expect(exported.comments[1].anchor).toEqual({ kind: "lines", start_line: 2, end_line: 2 });
+  const updateBanner = page.locator('.review-banner[data-banner-kind="update"]');
+  await expect(updateBanner).toBeVisible();
+  await expect(updateBanner).toContainText("New commit");
+  await expect(disclosure).toHaveJSProperty("open", true);
+  await expect(draftBox).toHaveValue("Unsaved draft thought on rules");
 
-    const mdExport = await fixture.exportComments(["--markdown"]);
-    expect(mdExport.status).toBe(0);
-    expect(mdExport.stdout).toContain("Clarify token rotation.");
-    expect(mdExport.stdout).toContain("Check error handling on line 2.");
+  await updateBanner.getByRole("button", { name: "Apply & Stay Here" }).click();
+  await expect(updateBanner).toHaveCount(0);
+  await expect(overviewSection).toHaveAttribute("data-section-state", "updated");
+  await expect(rulesSection.locator("details")).toHaveJSProperty("open", true);
+  await expect(rulesSection.locator("textarea[data-draft-key]")).toHaveValue(
+    "Unsaved draft thought on rules",
+  );
+});
 
-    await writeFile(
-      join(fixture.repoDir, "src/service.rs"),
-      "pub fn start() {}\npub fn changed_line() {}\npub fn stop() {}\n",
-    );
-    await expect(page.locator('.review-banner[data-banner-kind="update"]')).toBeVisible();
-    await page.getByRole("button", { name: "Apply & Stay Here" }).click();
-    await expect(page.locator(".review-orphaned-panel")).toBeVisible();
-    await expect(page.locator(".review-comment-orphaned-badge")).toHaveText("orphaned");
+test("comments_publish_export_and_stop_reopen_then_detect_orphans_and_persist_state", async ({
+  page,
+  reviewFixture,
+}) => {
+  await page.goto(reviewFixture.session.url);
 
-    await fixture.stopService();
-    const reopenedUrl = await fixture.openReview();
-    await page.goto(reopenedUrl);
-    await page.locator('.review-file-link[data-file-path="src/service.rs"]').click();
-    await expect(page.locator(".review-orphaned-panel")).toContainText(
-      "Check error handling on line 2.",
-    );
+  await page.locator('.review-file-link[data-file-path="docs/requirements/auth.md"]').click();
+  const rulesSection = page.locator('section.review-section[data-section-key*="Rules"]');
+  await rulesSection.getByRole("button", { name: "Add Comment" }).click();
+  await rulesSection.locator("select[data-severity-select]").selectOption("Blocker");
+  await rulesSection.locator("textarea[data-draft-key]").fill("Clarify token rotation.");
+  await rulesSection.getByRole("button", { name: "Save Draft" }).click();
+  await expect(rulesSection.locator(".review-comment-card")).toContainText(
+    "Clarify token rotation.",
+  );
 
-    const gitStatus = await runGit(fixture.repoDir, ["status", "--porcelain"]);
-    expect(gitStatus.trim()).toBe("M src/service.rs");
-  } finally {
-    await fixture.stop();
-  }
+  await page.locator('.review-file-link[data-file-path="src/service.rs"]').click();
+  await page.locator("tr#L2 td.line-num a").click();
+  const lineForm = page.locator(".review-line-comments-row form");
+  await lineForm.locator("select[data-severity-select]").selectOption("Question");
+  await lineForm.locator("textarea[data-draft-key]").fill("Check error handling on line 2.");
+  await lineForm.getByRole("button", { name: "Save Draft" }).click();
+  await expect(page.locator(".review-comment-card")).toContainText(
+    "Check error handling on line 2.",
+  );
+
+  const draftOnlyExport = await reviewFixture.exportComments(["--json"]);
+  expect(draftOnlyExport.status).toBe(0);
+  expect(JSON.parse(draftOnlyExport.stdout).comments).toEqual([]);
+
+  await page.getByRole("button", { name: "Publish All Drafts" }).click();
+  await expect(page.locator(".review-comment-state-published")).toBeVisible();
+
+  const jsonExport = await reviewFixture.exportComments(["--json"]);
+  expect(jsonExport.status).toBe(0);
+  const exported = JSON.parse(jsonExport.stdout);
+  expect(exported.schema_version).toBe(1);
+  expect(exported.comments).toHaveLength(2);
+  expect(exported.comments[0].severity).toBe("Blocker");
+  expect(exported.comments[0].path).toBe("docs/requirements/auth.md");
+  expect(exported.comments[0].anchor.path).toBeUndefined();
+  expect(exported.comments[1].severity).toBe("Question");
+  expect(exported.comments[1].path).toBe("src/service.rs");
+  expect(exported.comments[1].anchor).toEqual({ kind: "lines", start_line: 2, end_line: 2 });
+
+  const mdExport = await reviewFixture.exportComments(["--markdown"]);
+  expect(mdExport.status).toBe(0);
+  expect(mdExport.stdout).toContain("Clarify token rotation.");
+  expect(mdExport.stdout).toContain("Check error handling on line 2.");
+
+  await writeFile(
+    join(reviewFixture.repoDir, "src/service.rs"),
+    "pub fn start() {}\npub fn changed_line() {}\npub fn stop() {}\n",
+  );
+  await expect(page.locator('.review-banner[data-banner-kind="update"]')).toBeVisible();
+  await page.getByRole("button", { name: "Apply & Stay Here" }).click();
+  await expect(page.locator(".review-orphaned-panel")).toBeVisible();
+  await expect(page.locator(".review-comment-orphaned-badge")).toHaveText("orphaned");
+
+  await reviewFixture.stopService();
+  const reopenedUrl = await reviewFixture.openReview();
+  await page.goto(reopenedUrl);
+  await page.locator('.review-file-link[data-file-path="src/service.rs"]').click();
+  await expect(page.locator(".review-orphaned-panel")).toContainText(
+    "Check error handling on line 2.",
+  );
+
+  const gitStatus = await runGit(reviewFixture.repoDir, ["status", "--porcelain"]);
+  expect(gitStatus.trim()).toBe("M src/service.rs");
 });
 
 test("branch_switch_mid_session_then_shows_sticky_banner_and_switches_context_on_reload", async ({
   page,
+  reviewFixture,
 }) => {
-  const fixture = await startReviewFixture();
-  try {
-    await page.goto(fixture.session.url);
-    await expect(page.locator("#review-branch")).toHaveText("refs/heads/feat");
+  await page.goto(reviewFixture.session.url);
+  await expect(page.locator("#review-branch")).toHaveText("refs/heads/feat");
 
-    await runGit(fixture.repoDir, ["checkout", "-b", "other-branch"]);
-    const branchBanner = page.locator('.review-banner[data-banner-kind="branch"]');
-    await expect(branchBanner).toBeVisible();
-    await expect(branchBanner).toContainText("Branch changed from refs/heads/feat to refs/heads/other-branch");
+  await runGit(reviewFixture.repoDir, ["checkout", "-b", "other-branch"]);
+  const branchBanner = page.locator('.review-banner[data-banner-kind="branch"]');
+  await expect(branchBanner).toBeVisible();
+  await expect(branchBanner).toContainText(
+    "Branch changed from refs/heads/feat to refs/heads/other-branch",
+  );
 
-    await branchBanner.getByRole("button", { name: "Switch Review Context" }).click();
-    await expect(branchBanner).toHaveCount(0);
-    await expect(page.locator("#review-branch")).toHaveText("refs/heads/other-branch");
-  } finally {
-    await fixture.stop();
-  }
+  await branchBanner.getByRole("button", { name: "Switch Review Context" }).click();
+  await expect(branchBanner).toHaveCount(0);
+  await expect(page.locator("#review-branch")).toHaveText("refs/heads/other-branch");
 });
 
 async function startReviewFixture() {
@@ -357,10 +354,10 @@ function runCommand(command, args, options) {
   return new Promise((resolve, reject) => {
     let stdout = "";
     let stderr = "";
-    const timeout = setTimeout(
-      () => reject(new Error(`Command timed out: ${command} ${args.join(" ")}`)),
-      15_000,
-    );
+    const timeout = setTimeout(() => {
+      child.kill();
+      reject(new Error(`Command timed out: ${command} ${args.join(" ")}`));
+    }, 15_000);
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
     child.stdout.on("data", (chunk) => {

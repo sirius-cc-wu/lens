@@ -150,117 +150,104 @@ mod tests {
     }
 
     #[test]
-    fn review_argument_without_options_then_parses_review_command() {
-        let parsed = try_parse_arguments(["lens", "review"]).expect("arguments should parse");
-
-        assert_eq!(
-            parsed.command,
-            Some(Command::Review {
-                path: None,
-                base: None,
-                command: None,
-            })
-        );
-        assert_eq!(parsed.target, None);
-    }
-
-    #[test]
-    fn review_argument_with_path_and_base_then_parses_review_command() {
-        let parsed = try_parse_arguments(["lens", "review", "docs/spec", "--base", "main"])
-            .expect("arguments should parse");
-
-        assert_eq!(
-            parsed.command,
-            Some(Command::Review {
-                path: Some(PathBuf::from("docs/spec")),
-                base: Some("main".to_owned()),
-                command: None,
-            })
-        );
-    }
-
-    #[test]
-    fn review_dot_slash_export_then_parses_as_literal_review_path() {
-        let parsed =
-            try_parse_arguments(["lens", "review", "./export"]).expect("arguments should parse");
-
-        assert_eq!(
-            parsed.command,
-            Some(Command::Review {
-                path: Some(PathBuf::from("./export")),
-                base: None,
-                command: None,
-            })
-        );
-    }
-
-    #[test]
-    fn review_export_variants_then_parse_expected_subcommand_and_flags() {
-        assert_eq!(
-            try_parse_arguments(["lens", "review", "export"])
-                .unwrap()
-                .command,
-            Some(Command::Review {
-                path: None,
-                base: None,
-                command: Some(ReviewCommand::Export {
+    fn review_command_variants_then_parse_expected_options() {
+        let cases: &[(&[&str], Command)] = &[
+            (
+                &["lens", "review"],
+                Command::Review {
                     path: None,
-                    json: false,
-                    markdown: false,
-                }),
-            })
-        );
-        assert_eq!(
-            try_parse_arguments(["lens", "review", "export", "--json"])
-                .unwrap()
-                .command,
-            Some(Command::Review {
-                path: None,
-                base: None,
-                command: Some(ReviewCommand::Export {
+                    base: None,
+                    command: None,
+                },
+            ),
+            (
+                &["lens", "review", "docs/spec", "--base", "main"],
+                Command::Review {
+                    path: Some(PathBuf::from("docs/spec")),
+                    base: Some("main".to_owned()),
+                    command: None,
+                },
+            ),
+            (
+                &["lens", "review", "./export"],
+                Command::Review {
+                    path: Some(PathBuf::from("./export")),
+                    base: None,
+                    command: None,
+                },
+            ),
+            (
+                &["lens", "review", "export"],
+                Command::Review {
                     path: None,
-                    json: true,
-                    markdown: false,
-                }),
-            })
-        );
-        assert_eq!(
-            try_parse_arguments(["lens", "review", "export", "--markdown"])
-                .unwrap()
-                .command,
-            Some(Command::Review {
-                path: None,
-                base: None,
-                command: Some(ReviewCommand::Export {
+                    base: None,
+                    command: Some(ReviewCommand::Export {
+                        path: None,
+                        json: false,
+                        markdown: false,
+                    }),
+                },
+            ),
+            (
+                &["lens", "review", "export", "--json"],
+                Command::Review {
                     path: None,
-                    json: false,
-                    markdown: true,
-                }),
-            })
-        );
-        assert_eq!(
-            try_parse_arguments(["lens", "review", "export", "/repo", "--json"])
-                .unwrap()
-                .command,
-            Some(Command::Review {
-                path: None,
-                base: None,
-                command: Some(ReviewCommand::Export {
-                    path: Some(PathBuf::from("/repo")),
-                    json: true,
-                    markdown: false,
-                }),
-            })
-        );
+                    base: None,
+                    command: Some(ReviewCommand::Export {
+                        path: None,
+                        json: true,
+                        markdown: false,
+                    }),
+                },
+            ),
+            (
+                &["lens", "review", "export", "--markdown"],
+                Command::Review {
+                    path: None,
+                    base: None,
+                    command: Some(ReviewCommand::Export {
+                        path: None,
+                        json: false,
+                        markdown: true,
+                    }),
+                },
+            ),
+            (
+                &["lens", "review", "export", "/repo", "--json"],
+                Command::Review {
+                    path: None,
+                    base: None,
+                    command: Some(ReviewCommand::Export {
+                        path: Some(PathBuf::from("/repo")),
+                        json: true,
+                        markdown: false,
+                    }),
+                },
+            ),
+        ];
+        for (args, expected) in cases {
+            let parsed = try_parse_arguments(args.iter().copied())
+                .unwrap_or_else(|e| panic!("args {args:?} failed: {e}"));
+            assert_eq!(parsed.command.as_ref(), Some(expected), "args {args:?}");
+            assert_eq!(parsed.target, None, "args {args:?}");
+        }
     }
 
     #[test]
     fn review_export_invalid_combinations_then_reject() {
-        assert!(try_parse_arguments(["lens", "review", "--base", "main", "export"]).is_err());
-        assert!(try_parse_arguments(["lens", "review", "somepath", "export"]).is_err());
-        assert!(try_parse_arguments(["lens", "--scope", "target", "review", "export"]).is_err());
-        assert!(try_parse_arguments(["lens", "review", "export", "--json", "--markdown"]).is_err());
-        assert!(try_parse_arguments(["lens", "review", "export", "--yaml"]).is_err());
+        let cases: &[&[&str]] = &[
+            &["lens", "review", "--base", "main", "export"],
+            &["lens", "review", "somepath", "export"],
+            &["lens", "--scope", "target", "review", "export"],
+            &["lens", "review", "export", "--json", "--markdown"],
+            &["lens", "review", "export", "--yaml"],
+        ];
+        for args in cases {
+            assert!(
+                try_parse_arguments(args.iter().copied()).is_err(),
+                "expected error for {args:?}"
+            );
+        }
     }
 
     #[test]

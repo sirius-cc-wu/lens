@@ -2065,6 +2065,19 @@ mod tests {
         assert!(!document.html.contains("data-math-block"));
     }
 
+    fn render_review_links(md: &str, snap_id: u64, allowed: &[&str]) -> String {
+        let prefix = format!("/review/diagrams/{snap_id}");
+        render_review_markdown(
+            md,
+            "docs/spec.md",
+            snap_id,
+            &prefix,
+            |idx| format!("key-{idx}"),
+            |path| allowed.contains(&path),
+        )
+        .html
+    }
+
     #[test]
     fn review_markdown_relative_links_then_rewrite_with_snapshot_id_before_fragment() {
         let markdown = concat!(
@@ -2072,30 +2085,16 @@ mod tests {
             "[Diagram](../diagrams/arch.puml#top) ",
             "[Code](../src/lib.rs#L10-L20)"
         );
-        let authorized = BTreeSet::from([
-            "docs/other.md".to_owned(),
-            "diagrams/arch.puml".to_owned(),
-            "src/lib.rs".to_owned(),
-        ]);
 
-        let document = render_review_markdown(
+        let html = render_review_links(
             markdown,
-            "docs/spec.md",
             7,
-            "/review/diagrams/7",
-            |idx| format!("key-{idx}"),
-            |path| authorized.contains(path),
+            &["docs/other.md", "diagrams/arch.puml", "src/lib.rs"],
         );
 
-        assert!(document
-            .html
-            .contains(r#"href="/review/view/docs/other.md?snapshot_id=7#sec-1""#));
-        assert!(document
-            .html
-            .contains(r#"href="/review/view/diagrams/arch.puml?snapshot_id=7#top""#));
-        assert!(document
-            .html
-            .contains(r#"href="/review/view/src/lib.rs?snapshot_id=7#L10-L20""#));
+        assert!(html.contains(r#"href="/review/view/docs/other.md?snapshot_id=7#sec-1""#));
+        assert!(html.contains(r#"href="/review/view/diagrams/arch.puml?snapshot_id=7#top""#));
+        assert!(html.contains(r#"href="/review/view/src/lib.rs?snapshot_id=7#L10-L20""#));
     }
 
     #[test]
@@ -2107,49 +2106,27 @@ mod tests {
             "[Plain](other.md?snapshot_id=99)"
         );
 
-        let document = render_review_markdown(
-            markdown,
-            "docs/spec.md",
-            3,
-            "/review/diagrams/3",
-            |idx| format!("key-{idx}"),
-            |path| path == "docs/other.md",
-        );
+        let html = render_review_links(markdown, 3, &["docs/other.md"]);
 
-        assert!(document
-            .html
-            .contains(r#"href="/review/view/docs/other.md?snapshot_id=3#sec-1""#));
-        assert!(document
-            .html
-            .contains(r#"href="/review/view/docs/other.md?snapshot_id=3#sec-2""#));
-        assert!(document
-            .html
-            .contains(r#"href="/review/view/docs/other.md?snapshot_id=3#sec-3""#));
-        assert!(document
-            .html
-            .contains(r#"href="/review/view/docs/other.md?snapshot_id=3""#));
-        assert!(!document.html.contains("token=fake"));
-        assert!(!document.html.contains("format=json"));
-        assert!(!document.html.contains("snapshot_id=99"));
-        assert!(!document.html.contains("extra=1"));
+        assert!(html.contains(r#"href="/review/view/docs/other.md?snapshot_id=3#sec-1""#));
+        assert!(html.contains(r#"href="/review/view/docs/other.md?snapshot_id=3#sec-2""#));
+        assert!(html.contains(r#"href="/review/view/docs/other.md?snapshot_id=3#sec-3""#));
+        assert!(html.contains(r#"href="/review/view/docs/other.md?snapshot_id=3""#));
+        assert!(!html.contains("token=fake"));
+        assert!(!html.contains("format=json"));
+        assert!(!html.contains("snapshot_id=99"));
+        assert!(!html.contains("extra=1"));
     }
 
     #[test]
     fn review_markdown_authorized_dotfile_link_then_rewrites_to_review_view() {
-        let markdown = "[Workflow](../.github/workflows/ci.yml#L12)";
-
-        let document = render_review_markdown(
-            markdown,
-            "docs/spec.md",
+        let html = render_review_links(
+            "[Workflow](../.github/workflows/ci.yml#L12)",
             4,
-            "/review/diagrams/4",
-            |idx| format!("key-{idx}"),
-            |path| path == ".github/workflows/ci.yml",
+            &[".github/workflows/ci.yml"],
         );
 
-        assert!(document
-            .html
-            .contains(r#"href="/review/view/.github/workflows/ci.yml?snapshot_id=4#L12""#));
+        assert!(html.contains(r#"href="/review/view/.github/workflows/ci.yml?snapshot_id=4#L12""#));
     }
 
     #[test]
@@ -2162,23 +2139,14 @@ mod tests {
             "[Zero](../src/lib.rs#L0)"
         );
 
-        let document = render_review_markdown(
-            markdown,
-            "docs/spec.md",
-            5,
-            "/review/diagrams/5",
-            |idx| format!("key-{idx}"),
-            |path| path == "src/lib.rs",
-        );
+        let html = render_review_links(markdown, 5, &["src/lib.rs"]);
 
-        assert!(document.html.contains(r#"href="../secret.rs""#));
-        assert!(document
-            .html
-            .contains(r#"href="https://example.com/docs/a.md""#));
-        assert!(document.html.contains(r#"href="../src/lib.rs#Lx""#));
-        assert!(document.html.contains(r#"href="../src/lib.rs#L60-L42""#));
-        assert!(document.html.contains(r#"href="../src/lib.rs#L0""#));
-        assert!(!document.html.contains("/review/view/"));
+        assert!(html.contains(r#"href="../secret.rs""#));
+        assert!(html.contains(r#"href="https://example.com/docs/a.md""#));
+        assert!(html.contains(r#"href="../src/lib.rs#Lx""#));
+        assert!(html.contains(r#"href="../src/lib.rs#L60-L42""#));
+        assert!(html.contains(r#"href="../src/lib.rs#L0""#));
+        assert!(!html.contains("/review/view/"));
     }
 
     #[test]

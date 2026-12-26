@@ -513,18 +513,16 @@ mod tests {
     use std::{fs, os::unix::fs::symlink, path::PathBuf, process::Command};
 
     use super::*;
+    use crate::review::test_support::TempWorktree;
 
     struct GitFixture {
-        root: PathBuf,
+        wt: TempWorktree,
     }
 
     impl GitFixture {
         fn new(name: &str) -> Self {
-            let root =
-                std::env::temp_dir().join(format!("lens-review-git-{}-{name}", std::process::id()));
-            let _ = fs::remove_dir_all(&root);
-            fs::create_dir_all(&root).unwrap();
-            let f = Self { root };
+            let wt = TempWorktree::new(&format!("git-{name}"));
+            let f = Self { wt };
             f.git(&["init", "-b", "main"]);
             f.git(&["config", "user.name", "Lens Test"]);
             f.git(&["config", "user.email", "lens-test@example.com"]);
@@ -532,10 +530,14 @@ mod tests {
             f
         }
 
+        fn root(&self) -> &Path {
+            self.wt.path()
+        }
+
         fn git(&self, args: &[&str]) -> String {
             let out = Command::new("git")
                 .arg("-C")
-                .arg(&self.root)
+                .arg(self.root())
                 .args(args)
                 .output()
                 .unwrap();
@@ -548,21 +550,12 @@ mod tests {
         }
 
         fn write(&self, rel: &str, text: &str) -> PathBuf {
-            let path = self.root.join(rel);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(&path, text).unwrap();
-            path
+            self.wt.write(rel, text.as_bytes())
         }
 
         fn commit_all(&self, msg: &str) {
             self.git(&["add", "-A"]);
             self.git(&["commit", "-m", msg]);
-        }
-    }
-
-    impl Drop for GitFixture {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.root);
         }
     }
 
@@ -572,23 +565,22 @@ mod tests {
         let doc = f.write("docs/spec.md", "# Spec\n");
         f.commit_all("initial");
         let snap = GitCliAdapter
-            .inspect_worktree(&f.root, Some(&doc), None)
+            .inspect_worktree(f.root(), Some(&doc), None)
             .await
             .unwrap();
-        assert_eq!(snap.worktree.as_path(), fs::canonicalize(&f.root).unwrap());
+        assert_eq!(snap.worktree.as_path(), fs::canonicalize(f.root()).unwrap());
         assert_eq!(snap.base, "main");
         assert_eq!(snap.branch, BranchKey::named("refs/heads/main").unwrap());
     }
 
     #[tokio::test]
     async fn missing_or_non_worktree_or_bare_or_unborn_repo_then_fails_loudly() {
-        let base = std::env::temp_dir().join(format!("lens-git-invalid-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
+        let base = TempWorktree::new("git-invalid");
         let (missing, plain, bare, unborn) = (
-            base.join("m"),
-            base.join("p"),
-            base.join("b"),
-            base.join("u"),
+            base.path().join("m"),
+            base.path().join("p"),
+            base.path().join("b"),
+            base.path().join("u"),
         );
         for d in [&plain, &bare, &unborn] {
             fs::create_dir_all(d).unwrap();
@@ -620,7 +612,6 @@ mod tests {
             GitCliAdapter.inspect_worktree(&unborn, None, None).await,
             Err(GitError::UnbornHead(_))
         ));
-        let _ = fs::remove_dir_all(&base);
     }
 
     #[tokio::test]
@@ -637,11 +628,11 @@ mod tests {
         f.git(&["update-ref", "refs/remotes/origin/main", &head]);
 
         assert!(
-            matches!(GitCliAdapter.inspect_worktree(&f.root, None, Some("bad")).await, Err(GitError::UnresolvableBase(ref r)) if r == "bad")
+            matches!(GitCliAdapter.inspect_worktree(f.root(), None, Some("bad")).await, Err(GitError::UnresolvableBase(ref r)) if r == "bad")
         );
         assert_eq!(
             GitCliAdapter
-                .inspect_worktree(&f.root, None, None)
+                .inspect_worktree(f.root(), None, None)
                 .await
                 .unwrap()
                 .base,
@@ -655,7 +646,7 @@ mod tests {
         ]);
         assert_eq!(
             GitCliAdapter
-                .inspect_worktree(&f.root, None, None)
+                .inspect_worktree(f.root(), None, None)
                 .await
                 .unwrap()
                 .base,
@@ -664,7 +655,7 @@ mod tests {
         f.git(&["update-ref", "refs/heads/custom-base", &head]);
         assert_eq!(
             GitCliAdapter
-                .inspect_worktree(&f.root, None, Some("custom-base"))
+                .inspect_worktree(f.root(), None, Some("custom-base"))
                 .await
                 .unwrap()
                 .base,
@@ -679,7 +670,7 @@ mod tests {
         f.commit_all("initial");
         f.git(&["branch", "-m", "main", "topic"]);
         assert!(matches!(
-            GitCliAdapter.inspect_worktree(&f.root, None, None).await,
+            GitCliAdapter.inspect_worktree(f.root(), None, None).await,
             Err(GitError::NoDefaultBase)
         ));
     }
@@ -690,7 +681,7 @@ mod tests {
         f.write("README.md", "# Clean\n");
         f.commit_all("initial");
         let snap = GitCliAdapter
-            .inspect_worktree(&f.root, None, Some("main"))
+            .inspect_worktree(f.root(), None, Some("main"))
             .await
             .unwrap();
         assert!(snap.changed_files.is_empty());
@@ -705,7 +696,7 @@ mod tests {
         f.git(&["checkout", "--detach", "HEAD"]);
         assert_eq!(
             GitCliAdapter
-                .inspect_worktree(&f.root, None, Some("main"))
+                .inspect_worktree(f.root(), None, Some("main"))
                 .await
                 .unwrap()
                 .branch,
@@ -714,7 +705,7 @@ mod tests {
         f.git(&["checkout", "-b", "HEAD@detached"]);
         assert_eq!(
             GitCliAdapter
-                .inspect_worktree(&f.root, None, Some("main"))
+                .inspect_worktree(f.root(), None, Some("main"))
                 .await
                 .unwrap()
                 .branch,
@@ -728,17 +719,17 @@ mod tests {
         let f = GitFixture::new("diff-scope");
         f.write("README.md", "# Start\n");
         f.write(".github/workflows/ci.yml", "name: ci\n");
-        symlink("README.md", f.root.join("link.md")).unwrap();
+        symlink("README.md", f.root().join("link.md")).unwrap();
         f.commit_all("initial");
         let base_sha = f.git(&["rev-parse", "HEAD"]).trim().to_owned();
         f.git(&["checkout", "-b", "feature"]);
-        fs::remove_file(f.root.join("link.md")).unwrap();
+        fs::remove_file(f.root().join("link.md")).unwrap();
         f.write(".github/workflows/ci.yml", "name: ci-updated\n");
         f.write(".hidden/secret.md", "hidden");
         f.write("docs/new.md", "# New\n");
 
         let snap = GitCliAdapter
-            .inspect_worktree(&f.root, None, Some(&base_sha))
+            .inspect_worktree(f.root(), None, Some(&base_sha))
             .await
             .unwrap();
         let paths: Vec<&str> = snap.changed_files.iter().map(|e| e.path.as_str()).collect();
@@ -765,7 +756,7 @@ mod tests {
         f.write("visible.md", "# Visible\n");
 
         let snap = GitCliAdapter
-            .inspect_worktree(&f.root, None, Some(&base_sha))
+            .inspect_worktree(f.root(), None, Some(&base_sha))
             .await
             .unwrap();
         let paths: Vec<&str> = snap.changed_files.iter().map(|e| e.path.as_str()).collect();
@@ -811,7 +802,7 @@ mod tests {
         f.commit_all("other root");
         assert!(matches!(
             GitCliAdapter
-                .inspect_worktree(&f.root, None, Some("main"))
+                .inspect_worktree(f.root(), None, Some("main"))
                 .await,
             Err(GitError::NoMergeBase { .. })
         ));
