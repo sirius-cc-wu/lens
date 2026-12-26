@@ -193,7 +193,13 @@ fn concurrent_stop_commands_when_service_running_then_all_succeed_and_exit_zero(
 
     // Assert
     for output in outputs {
-        assert!(output.status.success());
+        let stdout_lossy = String::from_utf8_lossy(&output.stdout);
+        let stderr_lossy = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "lens stop failed with status {}; stdout: {stdout_lossy:?}; stderr: {stderr_lossy:?}",
+            output.status
+        );
         let stdout = String::from_utf8(output.stdout).expect("output should be UTF-8");
         assert!(
             stdout.contains("Lens background service stopped.")

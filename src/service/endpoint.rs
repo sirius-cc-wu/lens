@@ -42,8 +42,18 @@ impl EndpointError {
         matches!(source.kind(), std::io::ErrorKind::WouldBlock)
     }
 
+    pub(crate) fn is_disconnect(&self) -> bool {
+        let Self::Io { source, .. } = self else {
+            return false;
+        };
+        matches!(
+            source.kind(),
+            std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+        )
+    }
+
     pub(crate) fn is_unavailable(&self) -> bool {
-        self.is_absent() || self.is_busy()
+        self.is_absent() || self.is_busy() || self.is_disconnect()
     }
 }
 
@@ -61,6 +71,7 @@ mod tests {
         // Act & Assert
         assert!(error.is_absent());
         assert!(!error.is_busy());
+        assert!(!error.is_disconnect());
         assert!(error.is_unavailable());
     }
 
@@ -75,6 +86,7 @@ mod tests {
         // Act & Assert
         assert!(error.is_absent());
         assert!(!error.is_busy());
+        assert!(!error.is_disconnect());
         assert!(error.is_unavailable());
     }
 
@@ -89,6 +101,7 @@ mod tests {
         // Act & Assert
         assert!(!error.is_absent());
         assert!(error.is_busy());
+        assert!(!error.is_disconnect());
         assert!(error.is_unavailable());
     }
 
@@ -103,7 +116,34 @@ mod tests {
         // Act & Assert
         assert!(!error.is_absent());
         assert!(!error.is_busy());
+        assert!(!error.is_disconnect());
         assert!(!error.is_unavailable());
+    }
+
+    #[test]
+    fn connection_reset_io_error_then_is_disconnect_and_unavailable() {
+        let error = EndpointError::io(
+            "test",
+            io::Error::new(io::ErrorKind::ConnectionReset, "connection reset by peer"),
+        );
+
+        assert!(!error.is_absent());
+        assert!(!error.is_busy());
+        assert!(error.is_disconnect());
+        assert!(error.is_unavailable());
+    }
+
+    #[test]
+    fn connection_aborted_io_error_then_is_disconnect_and_unavailable() {
+        let error = EndpointError::io(
+            "test",
+            io::Error::new(io::ErrorKind::ConnectionAborted, "connection aborted"),
+        );
+
+        assert!(!error.is_absent());
+        assert!(!error.is_busy());
+        assert!(error.is_disconnect());
+        assert!(error.is_unavailable());
     }
 }
 

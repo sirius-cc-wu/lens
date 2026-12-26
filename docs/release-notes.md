@@ -8,6 +8,25 @@ tags: [release]
 
 # Pending Lens Release Notes
 
+## v0.4.0
+
+### Live Spec & PR Review Workbench (`lens review` & `lens review export`)
+
+- **Local loopback workbench (`lens review [PATH] [--base REF]`):** Docs-first changed-file sidebar (**Specs & Docs** above **Code & Tests**), native Markdown/KaTeX/Mermaid/PlantUML rendering, standalone `.puml` `Diagram`/`Source` tabs, line-numbered source views, and per-section `Reviewed`/`Updated` tracking.
+- **Non-disruptive live updates & branch-switch safety:** SSE `worktree_updated` sticky banner with **Apply & Stay Here** preserving scroll position, active section/`#L` line, open `<details>`, and unsaved draft text; mid-session branch switches freeze writes until **Switch Review Context** reloads.
+- **Anchored comments & offline export (`Draft` → `Published`):** Create `Blocker`/`Question`/`Nit` notes on Markdown sections, single/ranged source lines, or files. Only `Published` comments export via the **Export Review for Agent** modal or offline `lens review export [--markdown | --json]` (`schema_version: 1`). Invalidated anchors remain visible in **Orphaned Comments**.
+- **Zero repo pollution & security:** Stores owner-private (`0700`/`0600`) atomic JSON strictly outside repositories (`LENS_STATE_DIR` → `$XDG_STATE_HOME/lens/review` → `$HOME/.local/state/lens/review`), enforces single-open `O_NOFOLLOW` containment with uniform `HTTP 404` and constant-time token auth on every route/asset/SSE stream, and runs over additive `ProtocolVersion(1)` IPC. See [ADR-029](decisions/adr-029-review-workbench-boundaries.md).
+
+### Breaking Change: Unix-Only Platform Scope
+
+- Drops native Windows support; scopes Lens to Unix platforms (Linux, WSL, and macOS), outputs authenticated loopback URLs directly to stdout, and standardizes Unix release archive packaging. See [ADR-028](decisions/adr-028-unix-only-platform-scope.md).
+
+### Reliability, Verification & UI Fixes
+
+- Fixed the concurrent `lens stop` stale-socket unlink race and exited immediately on shutdown when no connections remain active.
+- Added an inline empty favicon (`<link rel="icon" href="data:,">`) to eliminate unauthenticated `/favicon.ico` `401` errors, eliminated the `Switch Review Context` transient `409` SSE race, and improved sidebar path wrapping (`<wbr>` at `/` boundaries).
+- Added the agent-drivable verification harness (`scripts/verify-lens.mjs`, `npm run verify:harness`) and Glass Surface Map (`docs/ui/surface-map/`).
+
 ## Offline Mathematical Formula Rendering (KaTeX)
 
 Lens now renders mathematical formulas offline using native `pulldown-cmark` math event mapping and bundled KaTeX 0.16.22 assets.

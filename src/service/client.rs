@@ -135,10 +135,14 @@ where
     let mut connection = loop {
         match connect().await {
             Ok(connection) => break connection,
-            Err(error) if error.is_busy() && Instant::now() < deadline => {
+            Err(error)
+                if (error.is_busy() || error.is_disconnect()) && Instant::now() < deadline =>
+            {
                 sleep(CONNECT_RETRY_INTERVAL).await;
             }
-            Err(error) if error.is_busy() => return Err(ClientError::StopAcknowledgmentTimeout),
+            Err(error) if error.is_busy() || error.is_disconnect() => {
+                return Err(ClientError::StopAcknowledgmentTimeout)
+            }
             Err(error) if error.is_absent() => {
                 endpoint::clean_stale_endpoint()?;
                 return Ok(StopOutcome::NotRunning);
@@ -167,7 +171,10 @@ where
                         endpoint::clean_stale_endpoint()?;
                         return Ok(StopOutcome::Stopped);
                     }
-                    Err(error) if error.is_busy() && Instant::now() < verify_deadline => {
+                    Err(error)
+                        if (error.is_busy() || error.is_disconnect())
+                            && Instant::now() < verify_deadline =>
+                    {
                         sleep(CONNECT_RETRY_INTERVAL).await;
                     }
                     Ok(mut retry_connection) if Instant::now() < verify_deadline => {
@@ -689,6 +696,61 @@ mod tests {
             StopOutcome::Stopped
         );
         assert!(attempts.load(Ordering::SeqCst) >= 2);
+    }
+
+    #[tokio::test]
+    async fn stop_when_connect_resets_during_shutdown_then_retries_and_reports_not_running() {
+        let _fixture = TestRuntime::new("connect-reset-stop");
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let observed_attempts = attempts.clone();
+        let connect_mock = move || {
+            let attempt = observed_attempts.fetch_add(1, Ordering::SeqCst);
+            async move {
+                if attempt == 0 {
+                    Err(EndpointError::io(
+                        "connect",
+                        io::Error::new(io::ErrorKind::ConnectionReset, "connection reset by peer"),
+                    ))
+                } else {
+                    Err(EndpointError::io(
+                        "connect",
+                        io::Error::new(io::ErrorKind::NotFound, "not found"),
+                    ))
+                }
+            }
+        };
+
+        let outcome = stop_background_service_with(connect_mock, Duration::from_secs(3)).await;
+
+        assert_eq!(
+            outcome.expect("stop should succeed after retrying reset"),
+            StopOutcome::NotRunning
+        );
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn stop_when_connect_persistently_resets_then_times_out_without_reporting_not_running() {
+        let _fixture = TestRuntime::new("reset-timeout");
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let observed_attempts = attempts.clone();
+        let connect_mock = move || {
+            observed_attempts.fetch_add(1, Ordering::SeqCst);
+            async move {
+                Err(EndpointError::io(
+                    "connect",
+                    io::Error::new(io::ErrorKind::ConnectionReset, "connection reset by peer"),
+                ))
+            }
+        };
+
+        let outcome = stop_background_service_with(connect_mock, Duration::from_millis(60)).await;
+
+        assert!(matches!(
+            outcome,
+            Err(ClientError::StopAcknowledgmentTimeout)
+        ));
+        assert!(attempts.load(Ordering::SeqCst) > 1);
     }
 
     #[tokio::test]

@@ -1,6 +1,6 @@
 [package]
 name = "lens"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2021"
 rust-version = "1.93"
 description = "A Unix CLI for viewing repository Markdown, PlantUML, and Mermaid diagrams in a browser"
