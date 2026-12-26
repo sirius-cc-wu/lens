@@ -50,6 +50,11 @@ lens docs/requirements/markdown-viewing/oc-02-open-document-root.md
 lens diagrams/architecture.puml
 lens --scope target docs/requirements/markdown-viewing
 LENS_PLANTUML_SERVER=http://127.0.0.1:8080/plantuml lens docs
+lens review
+lens review --base main
+lens review export
+lens review export --json
+lens stop
 ```
 
 Lens is a focused human-review surface. A coding agent can locate a relevant
@@ -90,8 +95,8 @@ tracked document continues to refresh the session automatically.
 If target validation fails, Lens reports the CLI error and prints no URL. If
 the background process stops, every URL it owned stops with it; the next Lens
 command automatically starts a replacement and recovers a stale local endpoint
-without a cleanup command. This release has no user-facing stop command or idle
-shutdown policy.
+without a cleanup command. Run `lens stop` to shut down the background service
+and close its active loopback listeners cleanly.
 
 By default, a current-directory, directory, Markdown, or `.puml` target inside
 a Git repository uses the nearest enclosing repository as its document root. A
@@ -126,6 +131,47 @@ known document routes and relative Markdown links even though Lens does not
 display it as a catalog. Use `--scope target` when the viewing session should
 remain limited to the selected directory, current directory, or selected
 file's parent.
+
+### Review workbench
+
+Run `lens review` inside any Git worktree (or pass `[PATH]` and optional
+`--base <REF>`) to open a live loopback workbench for changed files:
+
+```bash
+lens review
+lens review ~/Projects/my-repo.worktrees/feat-auth
+lens review --base origin/develop
+```
+
+- **Base-branch resolution:** Uses `--base <REF>` when provided, otherwise
+  `refs/remotes/origin/HEAD`, then `refs/remotes/origin/main` → `main` →
+  `refs/remotes/origin/master` → `master`.
+- **Docs-first sidebar & native views:** Groups **Specs & Docs** above **Code &
+  Tests**; renders Markdown (frontmatter, KaTeX, Mermaid, PlantUML), standalone
+  `.puml` files (`Diagram` / `Source` tabs), and line-numbered source files.
+- **Per-section tracking & non-disruptive updates:** Mark individual Markdown
+  sections or whole files `Reviewed`; subsequent edits display a sticky update
+  banner so **Apply & Stay Here** preserves scroll position, active heading/`#L`
+  anchor, open `<details>`, and unsaved draft comments. Switching branches
+  freezes writes safely until **Switch Review Context** reloads.
+- **Anchored comments (`Draft` → `Published`):** Attach `Blocker`, `Question`,
+  or `Nit` notes to Markdown sections, single lines, Shift+click line ranges, or
+  whole files. Drafts stay private until explicitly published via **Publish**
+  or **Publish All Drafts**; invalidated anchors remain visible in **Orphaned
+  Comments**.
+- **Offline agent export:** Preview/copy from **Export Review for Agent** in the
+  browser, or invoke `lens review export` offline (zero IPC, emits **Published**
+  comments only):
+
+```bash
+lens review export
+lens review export --json
+lens review export ~/Projects/my-repo.worktrees/feat-auth --markdown
+```
+
+- **External state storage:** Persists owner-private (`0700`/`0600`) atomic JSON
+  records strictly outside target repositories (`LENS_STATE_DIR` →
+  `$XDG_STATE_HOME/lens/review` → `$HOME/.local/state/lens/review`).
 
 ### Hidden directories
 
