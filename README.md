@@ -4,6 +4,15 @@ Lens is a Unix (Linux, WSL, and macOS) command-line viewer for repository Markdo
 PlantUML, and Mermaid diagrams. It starts loopback-only browser sessions and
 does not depend on Obsidian.
 
+## Review Workbench
+
+Run `lens review` inside any Git worktree to review changed Markdown specs,
+diagrams, and source files side by side with per-section review tracking,
+anchored draft/published comments, non-disruptive live updates, and
+agent-ready Markdown/JSON export (`lens review export`).
+
+https://github.com/user-attachments/assets/2d6b568e-24b9-4768-b318-c5451109a0fe
+
 ## Requirements
 
 - A browser to open the loopback URL Lens prints.
