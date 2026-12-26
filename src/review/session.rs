@@ -12,7 +12,7 @@ use tokio::{
     task::JoinHandle,
 };
 
-pub(crate) use super::watch::WatchConfig;
+use super::watch::WatchConfig;
 use super::{
     anchors::{build_synced_snapshot, evaluate_record_for_offline_export},
     containment::ContainedScope,
@@ -27,7 +27,7 @@ use super::{
 
 pub(crate) const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_millis(1000);
 
-pub(crate) struct SystemClock;
+struct SystemClock;
 
 impl ClockPort for SystemClock {
     fn now_rfc3339(&self) -> String {
@@ -38,7 +38,7 @@ impl ClockPort for SystemClock {
     }
 }
 
-pub(crate) fn format_rfc3339_utc(unix_seconds: u64) -> String {
+fn format_rfc3339_utc(unix_seconds: u64) -> String {
     let days = (unix_seconds / 86_400) as i64;
     let seconds_of_day = unix_seconds % 86_400;
     let hour = seconds_of_day / 3_600;
@@ -176,7 +176,7 @@ pub(crate) async fn export_review(
     Ok(render_export(&payload, format)?)
 }
 
-pub(crate) async fn start_review_session_with<G, S, F, Fut, C>(
+async fn start_review_session_with<G, S, F, Fut, C>(
     request: ReviewLaunchRequest,
     git: Arc<G>,
     build_store: F,

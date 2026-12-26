@@ -132,6 +132,63 @@ pub(crate) struct PollContext {
     pub(crate) branch_frozen: bool,
 }
 
+pub(crate) struct RecordGuard<'a> {
+    state: &'a ReviewAppState,
+    _guard: tokio::sync::MutexGuard<'a, ()>,
+}
+
+impl<'a> RecordGuard<'a> {
+    pub(crate) async fn update_record_locked<T, E, F>(
+        &self,
+        mutate: F,
+    ) -> Result<T, RecordUpdateError<E>>
+    where
+        F: FnOnce(&mut ReviewRecord) -> Result<(T, bool), E>,
+    {
+        if self.state.is_branch_frozen() {
+            return Err(RecordUpdateError::BranchFrozen);
+        }
+        let mut next_record = self.state.record_snapshot();
+        let (output, should_persist) =
+            mutate(&mut next_record).map_err(RecordUpdateError::Mutation)?;
+        if should_persist {
+            self.state
+                .store
+                .save(&self.state.worktree, &next_record)
+                .await
+                .map_err(|err| RecordUpdateError::Store(err.to_string()))?;
+            *self
+                .state
+                .record
+                .write()
+                .expect("record lock should not poison") = next_record;
+            self.state.publish_event(ReviewEvent::StateSynced);
+        }
+        Ok(output)
+    }
+}
+
+fn resolve_snapshot_in_cache(
+    cache: &SnapshotCache,
+    requested: Option<SnapshotId>,
+) -> Result<(Arc<ReviewSnapshot>, bool), SnapshotMismatch> {
+    let head = cache.head();
+    let Some(requested_id) = requested else {
+        return Ok((head, true));
+    };
+    let snapshot = cache
+        .get_for_branch(requested_id, &head.branch)
+        .ok_or_else(|| SnapshotMismatch {
+            message: format!(
+                "Requested snapshot_id '{}' is unavailable for branch '{}'.",
+                requested_id.get(),
+                head.branch
+            ),
+        })?;
+    let is_head = requested_id == head.id;
+    Ok((snapshot, is_head))
+}
+
 pub(crate) struct ReviewAppStateInit {
     pub(crate) git: Arc<dyn GitPort>,
     pub(crate) store: Arc<dyn ReviewStorePort>,
@@ -233,21 +290,21 @@ impl ReviewAppState {
             .snapshots
             .read()
             .expect("snapshot cache lock should not poison");
-        let head = cache.head();
-        let Some(requested_id) = requested else {
-            return Ok((head, true));
-        };
-        let snapshot = cache
-            .get_for_branch(requested_id, &head.branch)
-            .ok_or_else(|| SnapshotMismatch {
-                message: format!(
-                    "Requested snapshot_id '{}' is unavailable for branch '{}'.",
-                    requested_id.get(),
-                    head.branch
-                ),
-            })?;
-        let is_head = requested_id == head.id;
-        Ok((snapshot, is_head))
+        resolve_snapshot_in_cache(&cache, requested)
+    }
+
+    pub(crate) fn resolve_snapshot_with_entry(
+        &self,
+        requested: Option<SnapshotId>,
+        path: &str,
+    ) -> Result<(Arc<ReviewSnapshot>, bool, Option<CachedFileEntry>), SnapshotMismatch> {
+        let cache = self
+            .snapshots
+            .read()
+            .expect("snapshot cache lock should not poison");
+        let (snapshot, is_head) = resolve_snapshot_in_cache(&cache, requested)?;
+        let cached_entry = cache.file_entry(snapshot.id, path);
+        Ok((snapshot, is_head, cached_entry))
     }
 
     pub(crate) fn cached_file_entry(
@@ -395,8 +452,12 @@ impl ReviewAppState {
         Some((prev, cache.head()))
     }
 
-    pub(crate) async fn lock_record(&self) -> tokio::sync::MutexGuard<'_, ()> {
-        self.record_lock.lock().await
+    pub(crate) async fn lock_record(&self) -> RecordGuard<'_> {
+        let _guard = self.record_lock.lock().await;
+        RecordGuard {
+            state: self,
+            _guard,
+        }
     }
 
     pub(crate) fn is_branch_frozen(&self) -> bool {
@@ -413,32 +474,8 @@ impl ReviewAppState {
     where
         F: FnOnce(&mut ReviewRecord) -> Result<(T, bool), E>,
     {
-        let _guard = self.record_lock.lock().await;
-        self.update_record_locked(mutate).await
-    }
-
-    pub(crate) async fn update_record_locked<T, E, F>(
-        &self,
-        mutate: F,
-    ) -> Result<T, RecordUpdateError<E>>
-    where
-        F: FnOnce(&mut ReviewRecord) -> Result<(T, bool), E>,
-    {
-        if self.is_branch_frozen() {
-            return Err(RecordUpdateError::BranchFrozen);
-        }
-        let mut next_record = self.record_snapshot();
-        let (output, should_persist) =
-            mutate(&mut next_record).map_err(RecordUpdateError::Mutation)?;
-        if should_persist {
-            self.store
-                .save(&self.worktree, &next_record)
-                .await
-                .map_err(|err| RecordUpdateError::Store(err.to_string()))?;
-            *self.record.write().expect("record lock should not poison") = next_record;
-            self.publish_event(ReviewEvent::StateSynced);
-        }
-        Ok(output)
+        let guard = self.lock_record().await;
+        guard.update_record_locked(mutate).await
     }
 
     pub(crate) async fn commit_coalesced_snapshot<F>(

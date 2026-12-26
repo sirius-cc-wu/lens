@@ -33,11 +33,11 @@ pub(crate) enum AnchorMetadataError {
     InvalidLineRange(String),
 }
 
-pub(crate) fn normalize_newlines(text: &str) -> String {
+fn normalize_newlines(text: &str) -> String {
     text.replace("\r\n", "\n")
 }
 
-pub(crate) fn split_normalized_lines(normalized: &str) -> Vec<&str> {
+fn split_normalized_lines(normalized: &str) -> Vec<&str> {
     let trimmed = normalized.strip_suffix('\n').unwrap_or(normalized);
     if trimmed.is_empty() {
         if normalized.is_empty() {
@@ -56,7 +56,7 @@ pub(crate) fn hash_sha256_hex(text: &str) -> String {
     format!("{:x}", hasher.finalize())
 }
 
-pub(crate) fn line_slice_hash_and_snippet(
+fn line_slice_hash_and_snippet(
     content: &str,
     range: LineRange,
 ) -> Result<(String, String), String> {
@@ -160,7 +160,7 @@ pub(crate) fn cached_entry_anchor_state(entry: Option<&CachedFileEntry>) -> File
     }
 }
 
-pub(crate) fn inspect_file_anchor_state(
+fn inspect_file_anchor_state(
     scope: ContainedScope<'_>,
     relative_path: &str,
 ) -> FileAnchorState<'static> {

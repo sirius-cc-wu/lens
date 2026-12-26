@@ -33,12 +33,12 @@ fn section_open_html(wrapper: &SectionWrapper<'_>) -> String {
     )
 }
 
-pub(crate) fn with_snapshot_query(suffix: &str, snapshot_id: u64) -> String {
+fn with_snapshot_query(suffix: &str, snapshot_id: u64) -> String {
     let fragment = suffix.find('#').map_or("", |pos| &suffix[pos..]);
     format!("?snapshot_id={snapshot_id}{fragment}")
 }
 
-pub(crate) fn resolve_review_link(
+fn resolve_review_link(
     destination: &str,
     current_path: &str,
     snapshot_id: u64,
@@ -169,7 +169,7 @@ fn heading_level_u8(level: HeadingLevel) -> u8 {
     }
 }
 
-pub(crate) fn normalize_section_text(text: &str) -> String {
+fn normalize_section_text(text: &str) -> String {
     let lf = text.replace("\r\n", "\n");
     lf.split('\n')
         .map(|line| line.trim_end_matches([' ', '\t']))
@@ -177,18 +177,18 @@ pub(crate) fn normalize_section_text(text: &str) -> String {
         .join("\n")
 }
 
-pub(crate) fn hash_normalized_section(text: &str) -> String {
+fn hash_normalized_section(text: &str) -> String {
     let normalized = normalize_section_text(text);
     let mut hasher = Sha256::new();
     hasher.update(normalized.as_bytes());
     format!("{:x}", hasher.finalize())
 }
 
-pub(crate) fn truncate_chars(text: &str, max_chars: usize) -> String {
+fn truncate_chars(text: &str, max_chars: usize) -> String {
     text.chars().take(max_chars).collect()
 }
 
-pub(crate) fn build_section_snippet(raw_text: &str) -> String {
+fn build_section_snippet(raw_text: &str) -> String {
     let normalized = normalize_section_text(raw_text);
     truncate_chars(normalized.trim(), MAX_SNIPPET_CHARS)
 }

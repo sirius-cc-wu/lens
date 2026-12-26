@@ -444,6 +444,8 @@ pub(crate) enum RecordMutationError {
     AlreadyPublished,
     #[error("Provide at least one of body or severity to update.")]
     EmptyUpdate,
+    #[error("{0}")]
+    InvalidBody(String),
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -468,13 +470,6 @@ impl ReviewRecord {
         }
     }
 
-    pub(crate) fn comment_state(&self, id: &CommentId) -> Option<&CommentState> {
-        self.comments
-            .iter()
-            .find(|comment| &comment.id == id)
-            .map(|comment| &comment.state)
-    }
-
     pub(crate) fn add_draft(&mut self, comment: ReviewComment) {
         self.comments.push(comment);
     }
@@ -482,7 +477,7 @@ impl ReviewRecord {
     pub(crate) fn edit_draft(
         &mut self,
         id: &CommentId,
-        body: Option<CommentBody>,
+        raw_body: Option<&str>,
         severity: Option<Severity>,
     ) -> Result<ReviewComment, RecordMutationError> {
         let comment = self
@@ -493,6 +488,10 @@ impl ReviewRecord {
         if !matches!(comment.state, CommentState::Draft) {
             return Err(RecordMutationError::AlreadyPublished);
         }
+        let body = raw_body
+            .map(CommentBody::new)
+            .transpose()
+            .map_err(|err| RecordMutationError::InvalidBody(err.to_string()))?;
         if body.is_none() && severity.is_none() {
             return Err(RecordMutationError::EmptyUpdate);
         }

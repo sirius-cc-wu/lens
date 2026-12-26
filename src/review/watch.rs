@@ -341,12 +341,11 @@ async fn commit_snapshot_update(
     state: &ReviewAppState,
     expected_gen: u64,
     pending_ws: WorktreeSnapshot,
-    viewed_paths: Vec<String>,
 ) -> Option<WorktreeFingerprint> {
     let new_id = state.allocate_snapshot_id();
     let (new_snapshot, fp) = tokio::task::spawn_blocking(move || {
         let snapshot = build_review_snapshot(new_id, pending_ws);
-        let fp = build_fingerprint_from_snapshot(&snapshot, viewed_paths);
+        let fp = build_fingerprint_from_snapshot(&snapshot, Vec::new());
         (snapshot, fp)
     })
     .await
@@ -412,13 +411,8 @@ pub(crate) async fn run_watcher(
                     }
                     continue;
                 };
-                if let Some(committed_fp) = commit_snapshot_update(
-                    &state,
-                    poll_ctx.generation,
-                    pending_ws,
-                    poll_ctx.viewed_paths,
-                )
-                .await
+                if let Some(committed_fp) =
+                    commit_snapshot_update(&state, poll_ctx.generation, pending_ws).await
                 {
                     last_fingerprint = committed_fp;
                 }

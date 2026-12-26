@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{convert::Infallible, sync::Arc};
 
 use axum::{
     extract::{rejection::JsonRejection, Path as AxumPath, State},
@@ -55,9 +55,9 @@ struct PublishAllResponse {
     published: Vec<ReviewComment>,
 }
 
-enum EditCommentError {
+enum PublishCommentError {
+    SnapshotMismatch(String),
     Record(RecordMutationError),
-    InvalidBody(String),
 }
 
 fn decode_comment_json<T: DeserializeOwned>(
@@ -101,6 +101,9 @@ fn record_mutation_response(err: RecordMutationError, published_message: &str) -
         }
         RecordMutationError::EmptyUpdate => {
             error_response(StatusCode::BAD_REQUEST, "empty_update", err.to_string())
+        }
+        RecordMutationError::InvalidBody(message) => {
+            error_response(StatusCode::BAD_REQUEST, "invalid_body", message)
         }
     }
 }
@@ -175,7 +178,7 @@ pub(super) async fn create_comment(
         Ok(value) => value,
         Err(response) => return *response,
     };
-    let _guard = state.lock_record().await;
+    let guard = state.lock_record().await;
     if state.is_branch_frozen() {
         return branch_frozen_response();
     }
@@ -244,13 +247,13 @@ pub(super) async fn create_comment(
         resolve_head_orphan_and_order(&state, resolved.is_head, &entry, &path, &comment).await;
     comment.orphaned = orphaned;
     let saved_comment = comment.clone();
-    match state
+    match guard
         .update_record_locked(move |record| {
             record.add_draft(saved_comment);
             if let Some(order) = head_section_order {
                 record.section_orders.insert(path, order);
             }
-            Ok::<_, RecordMutationError>(((), true))
+            Ok::<_, Infallible>(((), true))
         })
         .await
     {
@@ -259,9 +262,7 @@ pub(super) async fn create_comment(
         Err(RecordUpdateError::Store(message)) => {
             error_response(StatusCode::INTERNAL_SERVER_ERROR, "store_error", message)
         }
-        Err(RecordUpdateError::Mutation(err)) => {
-            record_mutation_response(err, "Published comments cannot be modified.")
-        }
+        Err(RecordUpdateError::Mutation(never)) => match never {},
     }
 }
 
@@ -280,24 +281,8 @@ pub(super) async fn update_comment(
     };
     let result = state
         .update_record_if_unfrozen(move |record| {
-            match record.comment_state(&comment_id) {
-                None => return Err(EditCommentError::Record(RecordMutationError::NotFound)),
-                Some(CommentState::Published { .. }) => {
-                    return Err(EditCommentError::Record(
-                        RecordMutationError::AlreadyPublished,
-                    ));
-                }
-                Some(CommentState::Draft) => {}
-            }
-            let body = payload
-                .body
-                .as_deref()
-                .map(CommentBody::new)
-                .transpose()
-                .map_err(|err| EditCommentError::InvalidBody(err.to_string()))?;
-            let updated = record
-                .edit_draft(&comment_id, body, payload.severity)
-                .map_err(EditCommentError::Record)?;
+            let updated =
+                record.edit_draft(&comment_id, payload.body.as_deref(), payload.severity)?;
             Ok((updated, true))
         })
         .await;
@@ -307,10 +292,7 @@ pub(super) async fn update_comment(
         Err(RecordUpdateError::Store(message)) => {
             error_response(StatusCode::INTERNAL_SERVER_ERROR, "store_error", message)
         }
-        Err(RecordUpdateError::Mutation(EditCommentError::InvalidBody(message))) => {
-            error_response(StatusCode::BAD_REQUEST, "invalid_body", message)
-        }
-        Err(RecordUpdateError::Mutation(EditCommentError::Record(err))) => {
+        Err(RecordUpdateError::Mutation(err)) => {
             record_mutation_response(err, "Published comments cannot be edited.")
         }
     }
@@ -359,16 +341,20 @@ pub(super) async fn publish_comment(
         Ok(id) => id,
         Err(response) => return *response,
     };
-    let _guard = state.lock_record().await;
-    if state.is_branch_frozen() {
-        return branch_frozen_response();
-    }
-    let snapshot_sha = match state.resolve_snapshot(Some(SnapshotId::new(payload.snapshot_id))) {
-        Ok((snapshot, _)) => snapshot.head_sha.clone(),
-        Err(mismatch) => return conflict_response("snapshot_mismatch", mismatch.message),
-    };
+    let state_for_resolve = state.clone();
+    let requested_snapshot = SnapshotId::new(payload.snapshot_id);
     let result = state
-        .update_record_locked(move |record| record.publish(&comment_id, snapshot_sha))
+        .update_record_if_unfrozen(move |record| {
+            let snapshot_sha = state_for_resolve
+                .resolve_snapshot(Some(requested_snapshot))
+                .map_err(|mismatch| PublishCommentError::SnapshotMismatch(mismatch.message))?
+                .0
+                .head_sha
+                .clone();
+            record
+                .publish(&comment_id, snapshot_sha)
+                .map_err(PublishCommentError::Record)
+        })
         .await;
     match result {
         Ok(published) => Json(published).into_response(),
@@ -376,7 +362,10 @@ pub(super) async fn publish_comment(
         Err(RecordUpdateError::Store(message)) => {
             error_response(StatusCode::INTERNAL_SERVER_ERROR, "store_error", message)
         }
-        Err(RecordUpdateError::Mutation(err)) => {
+        Err(RecordUpdateError::Mutation(PublishCommentError::SnapshotMismatch(message))) => {
+            conflict_response("snapshot_mismatch", message)
+        }
+        Err(RecordUpdateError::Mutation(PublishCommentError::Record(err))) => {
             record_mutation_response(err, "Published comments cannot be modified.")
         }
     }
@@ -390,30 +379,29 @@ pub(super) async fn publish_all_comments(
         Ok(value) => value,
         Err(response) => return *response,
     };
-    let _guard = state.lock_record().await;
-    if state.is_branch_frozen() {
-        return branch_frozen_response();
-    }
-    let snapshot_sha = match state.resolve_snapshot(Some(SnapshotId::new(payload.snapshot_id))) {
-        Ok((snapshot, _)) => snapshot.head_sha.clone(),
-        Err(mismatch) => return conflict_response("snapshot_mismatch", mismatch.message),
-    };
+    let state_for_resolve = state.clone();
+    let requested_snapshot = SnapshotId::new(payload.snapshot_id);
     let result = state
-        .update_record_locked(move |record| {
-            let published = record.publish_all(snapshot_sha);
-            let should_persist = !published.is_empty();
-            Ok::<_, RecordMutationError>((published, should_persist))
+        .update_record_if_unfrozen(move |record| {
+            let outcome = match state_for_resolve.resolve_snapshot(Some(requested_snapshot)) {
+                Ok((snapshot, _)) => {
+                    let published = record.publish_all(snapshot.head_sha.clone());
+                    let should_persist = !published.is_empty();
+                    (Ok(published), should_persist)
+                }
+                Err(mismatch) => (Err(mismatch.message), false),
+            };
+            Ok::<_, Infallible>(outcome)
         })
         .await;
     match result {
-        Ok(published) => Json(PublishAllResponse { published }).into_response(),
+        Ok(Ok(published)) => Json(PublishAllResponse { published }).into_response(),
+        Ok(Err(message)) => conflict_response("snapshot_mismatch", message),
         Err(RecordUpdateError::BranchFrozen) => branch_frozen_response(),
         Err(RecordUpdateError::Store(message)) => {
             error_response(StatusCode::INTERNAL_SERVER_ERROR, "store_error", message)
         }
-        Err(RecordUpdateError::Mutation(err)) => {
-            record_mutation_response(err, "Published comments cannot be modified.")
-        }
+        Err(RecordUpdateError::Mutation(never)) => match never {},
     }
 }
 

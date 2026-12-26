@@ -77,7 +77,7 @@ pub(crate) fn validate_relative_path(relative_path: &str) -> Option<Vec<&str>> {
         .then_some(segments)
 }
 
-pub(crate) fn has_hidden_segment(relative_path: &str) -> bool {
+fn has_hidden_segment(relative_path: &str) -> bool {
     relative_path.split('/').any(|s| s.starts_with('.'))
 }
 
@@ -90,7 +90,7 @@ fn is_authorized_member(
         || (visible_untracked_paths.contains(relative_path) && !has_hidden_segment(relative_path))
 }
 
-pub(crate) fn is_path_allowed(
+fn is_path_allowed(
     relative_path: &str,
     tracked_paths: &HashSet<String>,
     visible_untracked_paths: &HashSet<String>,

@@ -337,7 +337,7 @@ async fn mark_reviewed(
             );
         }
     };
-    let _guard = state.lock_record().await;
+    let guard = state.lock_record().await;
     if state.is_branch_frozen() {
         return conflict_response(
             "branch_changed",
@@ -419,7 +419,7 @@ async fn mark_reviewed(
         .then(|| sections.iter().map(|s| s.key.clone()).collect());
     let path_for_update = payload.path.clone();
     let sections_for_eval = sections;
-    let update_result = state
+    let update_result = guard
         .update_record_locked(move |record| {
             record.mark_sections_reviewed(&path_for_update, updates, head_order);
             let evaluated = evaluate_section_statuses(

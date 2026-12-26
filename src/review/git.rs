@@ -406,8 +406,10 @@ fn parse_diff_entry<'a, P: FnMut(&u8) -> bool>(
             })
         }
         Some(b'R') => {
-            let old_path = next_utf8(fields)?;
-            let new_path = next_utf8(fields)?;
+            let (old_path, new_path) = (next_utf8(fields), next_utf8(fields));
+            let (Some(old_path), Some(new_path)) = (old_path, new_path) else {
+                return None;
+            };
             (!is_special_mode(old_mode) && !is_special_mode(new_mode)).then(|| ChangedFile {
                 path: new_path.into(),
                 status: FileStatus::Renamed {
@@ -753,6 +755,25 @@ mod tests {
                     old_path: "old.md".into()
                 }
             )
+        );
+    }
+
+    #[test]
+    fn rename_with_non_utf8_old_path_then_skips_rename_and_parses_following_entry() {
+        let mut payload = Vec::new();
+        payload.extend_from_slice(b":100644 100644 1111111 2222222 R100\0");
+        payload.extend_from_slice(&[0xff, 0xfe]);
+        payload.extend_from_slice(b"\0new.md\0");
+        payload.extend_from_slice(b":100644 100644 3333333 4444444 M\0after.md\0");
+
+        let files = parse_raw_diff_z(&payload);
+
+        assert_eq!(
+            files,
+            vec![ChangedFile {
+                path: "after.md".into(),
+                status: FileStatus::Modified,
+            }]
         );
     }
 

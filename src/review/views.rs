@@ -132,12 +132,11 @@ pub(super) fn resolve_view_snapshot(
     requested: Option<SnapshotId>,
     relative_path: &str,
 ) -> Result<ResolvedViewSnapshot, String> {
-    let (snapshot, is_head) = state
-        .resolve_snapshot(requested)
+    let (snapshot, is_head, cached_entry) = state
+        .resolve_snapshot_with_entry(requested, relative_path)
         .map_err(|mismatch| mismatch.message)?;
     let deleted = snapshot.deleted_paths.contains(relative_path);
     let file_status = snapshot.changed_lookup.get(relative_path).cloned();
-    let cached_entry = state.cached_file_entry(snapshot.id, relative_path);
     Ok(ResolvedViewSnapshot {
         snapshot,
         is_head,
