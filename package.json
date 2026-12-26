@@ -2,7 +2,8 @@
   "name": "lens-browser-tests",
   "private": true,
   "scripts": {
-    "test:browser": "playwright test"
+    "test:browser": "playwright test",
+    "verify:harness": "node scripts/verify-lens.mjs"
   },
   "devDependencies": {
     "@playwright/test": "1.61.1"
