@@ -8,6 +8,8 @@ use crate::{
 
 const APP_SCRIPT: &str = include_str!("assets/app.js");
 const APP_STYLESHEET: &str = include_str!("assets/app.css");
+const VIEWER_MEDIA_SCRIPT: &str = include_str!("assets/viewer-media.js");
+const DOCUMENT_CONTENT_STYLESHEET: &str = include_str!("assets/document-content.css");
 // Bundled Mermaid 11.17.2 from https://cdn.jsdelivr.net/npm/mermaid@11.17.2/dist/mermaid.min.js
 const MERMAID_SCRIPT: &str = include_str!("assets/mermaid.min.js");
 // Bundled KaTeX 0.16.22 from https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/katex.min.js
@@ -21,6 +23,14 @@ pub(super) fn app_script() -> &'static str {
 
 pub(super) fn app_stylesheet() -> &'static str {
     embedded_asset(APP_STYLESHEET)
+}
+
+pub(crate) fn viewer_media_script() -> &'static str {
+    embedded_asset(VIEWER_MEDIA_SCRIPT)
+}
+
+pub(crate) fn document_content_stylesheet() -> &'static str {
+    embedded_asset(DOCUMENT_CONTENT_STYLESHEET)
 }
 
 pub(crate) fn mermaid_script() -> &'static str {
@@ -67,6 +77,7 @@ pub(super) fn page(
   <meta name="referrer" content="no-referrer">
   <title>Lens: {escaped_title}</title>
   <link rel="stylesheet" href="/katex.css?token={session_token}">
+  <link rel="stylesheet" href="/document-content.css?token={session_token}">
   <link rel="stylesheet" href="/app.css?token={session_token}">
 </head>
 <body>
@@ -78,6 +89,7 @@ pub(super) fn page(
   </main>
   <script src="/katex.js?token={session_token}"></script>
   <script src="/mermaid.js?token={session_token}"></script>
+  <script src="/viewer-media.js?token={session_token}"></script>
   <script src="/app.js?token={session_token}"></script>
 </body>
 </html>"#
@@ -202,6 +214,7 @@ fn source_shell(shell: SourceShell<'_>, session_token: &str) -> String {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
   <title>Lens: {escaped_path}</title>
+  <link rel="stylesheet" href="/document-content.css?token={session_token}">
   <link rel="stylesheet" href="/app.css?token={session_token}">
 </head>
 <body>
@@ -211,6 +224,7 @@ fn source_shell(shell: SourceShell<'_>, session_token: &str) -> String {
       {body_html}
     </section>
   </main>
+  <script src="/viewer-media.js?token={session_token}"></script>
   <script src="/app.js?token={session_token}"></script>
 </body>
 </html>"#
@@ -292,9 +306,12 @@ mod tests {
         // Assert
         assert!(rendered.contains(r#"<meta name="referrer" content="no-referrer">"#));
         assert!(rendered.contains(r#"<link rel="stylesheet" href="/katex.css?token=test-token">"#));
+        assert!(rendered
+            .contains(r#"<link rel="stylesheet" href="/document-content.css?token=test-token">"#));
         assert!(rendered.contains(r#"<link rel="stylesheet" href="/app.css?token=test-token">"#));
         assert!(rendered.contains(r#"<script src="/katex.js?token=test-token"></script>"#));
         assert!(rendered.contains(r#"<script src="/mermaid.js?token=test-token"></script>"#));
+        assert!(rendered.contains(r#"<script src="/viewer-media.js?token=test-token"></script>"#));
         assert!(rendered.contains(r#"<script src="/app.js?token=test-token"></script>"#));
         assert!(rendered.contains(r#"data-session-token="test-token""#));
     }
@@ -349,8 +366,11 @@ mod tests {
         let rendered = page("Doc", content.to_owned(), None, TEST_TOKEN);
 
         // Assert
+        assert!(rendered
+            .contains(r#"<link rel="stylesheet" href="/document-content.css?token=test-token">"#));
         assert!(rendered.contains(r#"<link rel="stylesheet" href="/app.css?token=test-token">"#));
         assert!(rendered.contains(r#"<script src="/mermaid.js?token=test-token"></script>"#));
+        assert!(rendered.contains(r#"<script src="/viewer-media.js?token=test-token"></script>"#));
         assert!(rendered.contains(r#"<script src="/app.js?token=test-token"></script>"#));
         assert!(rendered.contains("<article><p>Standard article content.</p></article>"));
     }
@@ -485,12 +505,19 @@ mod tests {
         let katex_css_pos = rendered
             .find(r#"href="/katex.css?token=test-token""#)
             .expect("katex css link present");
+        let document_content_css_pos = rendered
+            .find(r#"href="/document-content.css?token=test-token""#)
+            .expect("document content css link present");
         let app_css_pos = rendered
             .find(r#"href="/app.css?token=test-token""#)
             .expect("app css link present");
         assert!(
-            katex_css_pos < app_css_pos,
-            "katex.css should appear before app.css"
+            katex_css_pos < document_content_css_pos,
+            "katex.css should appear before document-content.css"
+        );
+        assert!(
+            document_content_css_pos < app_css_pos,
+            "document-content.css should appear before app.css"
         );
 
         let katex_js_pos = rendered
@@ -499,6 +526,9 @@ mod tests {
         let mermaid_js_pos = rendered
             .find(r#"src="/mermaid.js?token=test-token""#)
             .expect("mermaid js script present");
+        let viewer_media_js_pos = rendered
+            .find(r#"src="/viewer-media.js?token=test-token""#)
+            .expect("viewer media js script present");
         let app_js_pos = rendered
             .find(r#"src="/app.js?token=test-token""#)
             .expect("app js script present");
@@ -507,8 +537,12 @@ mod tests {
             "katex.js should appear before mermaid.js"
         );
         assert!(
-            mermaid_js_pos < app_js_pos,
-            "mermaid.js should appear before app.js"
+            mermaid_js_pos < viewer_media_js_pos,
+            "mermaid.js should appear before viewer-media.js"
+        );
+        assert!(
+            viewer_media_js_pos < app_js_pos,
+            "viewer-media.js should appear before app.js"
         );
     }
 

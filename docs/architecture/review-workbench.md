@@ -44,24 +44,32 @@ flowchart LR
 
 | Path | Responsibility | GRASP Basis |
 |---|---|---|
-| `src/review/mod.rs` | `ReviewSession`, `ReviewState`, `start_review_session`, `export_review`, and `pub(crate)` ports (`GitPort`, `ReviewStorePort`, `ClockPort`). | Controller, Indirection |
-| `src/review/types.rs` | Type-anchored values (`WorktreeRoot`, `BranchKey`, `SnapshotId`, `CommitSha`, `CommentId`, `CommentBody`, `SectionKey`, `LineRange`, `Anchor`, `CommentState`, `Severity`, `ReviewComment`, `ReviewRecord`, `FileStatus`). | Information Expert, High Cohesion |
-| `src/review/sections.rs` | Pure Markdown AST section partitioning (`into_offset_iter()` with `LENS_OPTIONS`), SHA-256 hashing, UTF-8-safe snippet truncation, and review HTML rendering. | Information Expert |
-| `src/review/containment.rs` | Worktree containment, `tracked_paths` allowlist, single-open `2,097,152`-byte cap, binary/UTF-8 check, uniform `HTTP 404`. | Pure Fabrication, Protected Variations |
+| `src/review/mod.rs` | Module declarations, re-exports, and `pub(crate)` ports (`GitPort`, `ReviewStorePort`, `ClockPort`). | Indirection |
+| `src/review/session.rs` | `ReviewSession`, `ReviewLaunchRequest`, `SystemClock`, `start_review_session*`, and offline `export_review` wiring. | Controller |
+| `src/review/types.rs` | Type-anchored values (`WorktreeRoot`, `BranchKey`, `SnapshotId`, `CommitSha`, `CommentId`, `CommentBody`, `SectionKey`, `LineRange`, `Anchor`, `CommentState`, `Severity`, `ReviewComment`, `ReviewRecord`, `FileStatus`) and `ReviewRecord` state-machine transitions. | Information Expert, High Cohesion |
+| `src/review/sections.rs` | Pure Markdown AST section partitioning (`into_offset_iter()` with `LENS_OPTIONS`), SHA-256 hashing, UTF-8-safe snippet truncation, review HTML section wrapping, and review link resolution. | Information Expert |
+| `src/review/anchors.rs` | Pure comment anchor/orphan evaluation, `section_orders` syncing, and synced snapshot helpers. | Information Expert, High Cohesion |
+| `src/review/containment.rs` | `ContainedScope<'a>`, worktree containment, `tracked_paths` allowlist, single-open `2,097,152`-byte cap, binary/UTF-8 check, uniform `HTTP 404`. | Pure Fabrication, Protected Variations |
 | `src/review/git.rs` | `GitCliAdapter` (`GitPort`) invoking `Command::new("git")` with `-C`, `--`, and `-z`. | Pure Fabrication, Protected Variations |
 | `src/review/store.rs` | `AtomicJsonReviewStore` (`ReviewStorePort`) in owner-private local state dir with atomic temp-sync-rename writes. | Pure Fabrication, Protected Variations |
-| `src/review/snapshot.rs` | `SnapshotCache` retaining `BranchKey`-bound `ReviewSnapshot` entries (`HEAD`, changed files, bounded lazy `viewed_files`, sections, diagram map). | Creator, Information Expert |
+| `src/review/snapshot.rs` | `SnapshotCache` retaining `BranchKey`-bound `Arc<ReviewSnapshot>` entries (`HEAD`, changed files, separate bounded lazy `viewed_files` and `diagrams` maps). | Creator, Information Expert |
+| `src/review/state.rs` | `ReviewAppState`, `ReviewAppStateInit`, compile-time `RecordGuard<'a>` lock witness, transactional mutations, and single-lock snapshot/diagram lookup. | Information Expert, Controller |
 | `src/review/watch.rs` | Supervised polling loop (`POLL_INTERVAL = 500ms`, `COALESCE_WINDOW = 250ms`) emitting coalesced `ReviewEvent` messages over `broadcast`. | Pure Fabrication, Low Coupling |
-| `src/review/routes.rs` | Standalone `axum::Router` for review pages, JSON APIs, diagram proxy, static assets, and SSE `/review/events`. | Controller |
+| `src/review/routes.rs` | Standalone `axum::Router` for review routes, auth/security headers, sidebar projection, `mark_reviewed`, SSE `/review/events`, context reload, export handler, and embedded assets. | Controller |
+| `src/review/views.rs` | HTTP view and diagram response rendering. | Low Coupling |
+| `src/review/page.rs` | HTML workbench shell and text/source view rendering. | Information Expert |
+| `src/review/comments.rs` | Thin HTTP comment CRUD and publish handlers delegating state transitions to `ReviewRecord`. | Controller |
 | `src/review/export.rs` | Pure deterministic sorting and JSON (`schema_version: 1`) / Markdown rendering shared by HTTP and offline CLI export. | Information Expert, High Cohesion |
-| `src/viewer/assets/review.{js,css}` | Embedded UI: Docs-first sidebar, sticky update banner, `Apply & Stay Here`, section controls, comment forms, `.puml` source toggle, SSE reconnect. | Low Coupling |
+| `src/viewer/assets/{viewer-media.js,document-content.css}` | Shared root-scoped PlantUML/KaTeX/Mermaid enhancement and document-content stylesheet shared by `lens` viewer and review shells. | Protected Variations, High Cohesion |
+| `src/viewer/assets/{review.js,review-preservation.js,review-sse.js,review-comments.js,review.css}` | Modular review UI: Docs-first sidebar, sticky update banner, `Apply & Stay Here` preservation, SSE reconnect, anchored comment CRUD/export, `.puml` source toggle. | Low Coupling |
 
 ### Minimal Integration Hooks in Existing Modules
 
 - `src/main.rs` / `src/lib.rs`: Add `Review` and nested `Export` subcommands (preserving `lens [TARGET]`, `--scope`, `stop`, `./review`, `./export`); expose `#[doc(hidden)] pub async fn review` and `review_export`.
 - `src/service/{protocol,client,server}.rs`: Add `ServiceRequest::Review(ReviewRequest)` and `ManagedSession::{Document(ViewerSession), Review(ReviewSession)}`; update `ServiceController::stop` to drain retained sessions **concurrently** within `SHUTDOWN_DRAIN_TIMEOUT = 1000ms` **before** replying `ServiceResponse::Stopped`.
 - `src/viewer/capability.rs`: Promote `inject_capability` to `pub(crate)` and add `/review/diagrams/` (`<img src>`) and `/review/view/` (`<a href>`) prefixes.
-- Visibility promotions only: `markdown::LENS_OPTIONS`, `source_link::{read_bounded_bytes_from_file, BoundedRead}`, `viewer::generate_session_token`, `viewer::page::{content_security_policy, katex_script, katex_stylesheet, mermaid_script}`, `viewer::rendering::{renderer_client, request_diagram}` → `pub(crate)`.
+- `src/markdown.rs`: Promote `LENS_OPTIONS` to `pub(crate)` and expose a generic, review-agnostic `render_markdown_with_hooks` callback seam (zero review URLs or markup).
+- Visibility promotions only: `source_link::{read_bounded_bytes_from_file, BoundedRead}`, `viewer::generate_session_token`, `viewer::page::{content_security_policy, document_content_stylesheet, katex_script, katex_stylesheet, mermaid_script, viewer_media_script}`, `viewer::rendering::{renderer_client, request_diagram}` → `pub(crate)`.
 
 ### Ports & `Cargo.toml` Delta
 
@@ -163,7 +171,7 @@ Key: `<state_dir>/<sha256(canonical_worktree + "\0" + branch_key)>.json`. Writes
 | `POST /review/comments/:id/publish` | `{ snapshot_id }` → `HTTP 200 ReviewComment` (idempotent). |
 | `POST /review/comments/publish-all` | `{ snapshot_id }` → `HTTP 200 { published[] }`. |
 | `GET /review/export` | `?format=json` or `markdown` (default `markdown`); `published` only. |
-| `GET /review.{js,css}`, `/katex.{css,js}`, `/mermaid.js` | Embedded assets (zero external CDNs). |
+| `GET /review.{js,css}`, `/review-{preservation,sse,comments}.js`, `/viewer-media.js`, `/document-content.css`, `/katex.{css,js}`, `/mermaid.js` | Embedded assets (zero external CDNs). |
 
 `review.js` `Apply & Stay Here` replaces document HTML in place while restoring scroll offset, active heading/`#L` anchor (nearest surviving parent or top if deleted), open `<details>`, and unsaved draft inputs; SSE reconnect uses `500ms` → `10s` exponential backoff without reload loops. Realizes `R1`, `R3`–`R7`, `R9.2`, `R9.3`.
 
