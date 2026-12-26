@@ -200,6 +200,8 @@ test("branch_switch_mid_session_then_shows_sticky_banner_and_switches_context_on
 }) => {
   await page.goto(reviewFixture.session.url);
   await expect(page.locator("#review-branch")).toHaveText("refs/heads/feat");
+  await page.locator('.review-file-link[data-file-path="docs/requirements/auth.md"]').click();
+  await expect(page.locator("#review-file-title")).toHaveText("docs/requirements/auth.md");
 
   await runGit(reviewFixture.repoDir, ["checkout", "-b", "other-branch"]);
   const branchBanner = page.locator('.review-banner[data-banner-kind="branch"]');
@@ -208,9 +210,19 @@ test("branch_switch_mid_session_then_shows_sticky_banner_and_switches_context_on
     "Branch changed from refs/heads/feat to refs/heads/other-branch",
   );
 
+  const conflictResponses = [];
+  page.on("response", (response) => {
+    if (response.status() === 409) {
+      conflictResponses.push(response.url());
+    }
+  });
+
   await branchBanner.getByRole("button", { name: "Switch Review Context" }).click();
   await expect(branchBanner).toHaveCount(0);
   await expect(page.locator("#review-branch")).toHaveText("refs/heads/other-branch");
+  await expect(page.locator("#review-file-title")).toHaveText("Select a file to review");
+  await page.waitForTimeout(200);
+  expect(conflictResponses).toEqual([]);
 });
 
 async function startReviewFixture() {

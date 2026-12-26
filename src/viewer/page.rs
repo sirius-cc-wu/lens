@@ -75,6 +75,7 @@ pub(super) fn page(
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
+  <link rel="icon" href="data:,">
   <title>Lens: {escaped_title}</title>
   <link rel="stylesheet" href="/katex.css?token={session_token}">
   <link rel="stylesheet" href="/document-content.css?token={session_token}">
@@ -213,6 +214,7 @@ fn source_shell(shell: SourceShell<'_>, session_token: &str) -> String {
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
+  <link rel="icon" href="data:,">
   <title>Lens: {escaped_path}</title>
   <link rel="stylesheet" href="/document-content.css?token={session_token}">
   <link rel="stylesheet" href="/app.css?token={session_token}">
@@ -305,6 +307,7 @@ mod tests {
 
         // Assert
         assert!(rendered.contains(r#"<meta name="referrer" content="no-referrer">"#));
+        assert!(rendered.contains(r#"<link rel="icon" href="data:,">"#));
         assert!(rendered.contains(r#"<link rel="stylesheet" href="/katex.css?token=test-token">"#));
         assert!(rendered
             .contains(r#"<link rel="stylesheet" href="/document-content.css?token=test-token">"#));
@@ -562,6 +565,7 @@ mod tests {
 
         // Assert
         assert!(rendered.contains(r#"<meta name="referrer" content="no-referrer">"#));
+        assert!(rendered.contains(r#"<link rel="icon" href="data:,">"#));
         assert!(rendered.contains(r#"class="source-view""#));
         assert!(rendered.contains(r#"data-source-path="src/lib.rs""#));
         assert!(rendered.contains(r#"data-source-revision="100:200:42""#));
