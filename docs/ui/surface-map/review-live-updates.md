@@ -25,7 +25,7 @@ generated: { by: "agent/thinker", at: "2026-12-26T14:23:00+08:00" }
 
 ## Driving it with `scripts/verify-lens.mjs`
 1. Run `node scripts/verify-lens.mjs prove-live-updates` (or `prove-all`).
-2. Opens `docs/requirements/auth.md`, marks Overview `Reviewed`, opens a `<details>` block, opens a comment draft textarea on Rules, and types unsaved draft text.
+2. Opens `docs/requirements/auth.md`, marks both Overview and Rules `Reviewed`, opens the rendered `<details class="diagram-source">` block, opens a comment draft textarea on Rules, and types unsaved draft text.
 3. Modifies the Rules section on disk, waits for `.review-banner[data-banner-kind="update"]` to become visible, and captures `update-banner.png`.
 4. Clicks `getByRole("button", { name: "Apply & Stay Here" })`, verifies the banner clears, Overview remains `Reviewed`, Rules flips to `Updated`, `<details>` stays open, and the unsaved draft text persists, then captures `after-apply-stay.png`.
 5. Executes `git checkout -b other-branch`, waits for `.review-banner[data-banner-kind="branch"]`, and captures `branch-freeze-banner.png` and `aria-snapshot.yaml`.
@@ -33,6 +33,9 @@ generated: { by: "agent/thinker", at: "2026-12-26T14:23:00+08:00" }
 7. Writes `target/verification/artifacts/review-live-updates/proof.json`.
 
 ## Gotchas
+- Raw HTML `<details>` in Markdown is escaped by Lens; preservation is exercised using the rendered `<details class="diagram-source">` disclosure block.
+- Only previously `reviewed` sections transition to `updated` when edited; mark both Overview and Rules `Reviewed` before modifying Rules.
+- `POST /review/context/reload` currently broadcasts SSE before its HTTP response resets client `activePath`/`activeSnapshotId`, which can trigger a transient `HTTP 409` on the old view URL; the harness tracks this separately under `contextReload409s` in `proof.json`.
 - The watcher polls every `500ms` with a `250ms`–`1000ms` coalesce window; wait up to `10s` for SSE banners instead of using fixed sleeps.
 - `applyLatestUpdate` awaits `refreshCommentsSafe()` before restoring preservation state; verify unsaved draft text *after* the banner clears so assertions test the settled DOM.
 - The branch switch test modifies `HEAD` of the temp repo, so keep it strictly inside the per-run isolated worktree.
