@@ -163,6 +163,8 @@
       exportModalEl.hidden = true;
       const resolvedToggle = exportModalEl.querySelector('[data-export-include-resolved]');
       if (resolvedToggle) resolvedToggle.checked = false;
+      const preview = exportModalEl.querySelector('[data-export-preview]');
+      if (preview) preview.textContent = '';
     }
   }
 
