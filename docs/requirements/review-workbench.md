@@ -3,10 +3,10 @@ type: "Feature Specification"
 title: "Live Spec and PR Review Workbench Requirements"
 description: "Prescriptive black-box requirements, system sequence diagrams, and external operation contracts for the rendered lens review workbench, Docs-first changed-file sidebar, section and source-line comments, and published-comment CLI export."
 id: "REQ-REVIEW-WORKBENCH"
-status: "implemented"
-verified: { by: "human:sirius", at: "2026-12-26" }
+status: "accepted"
+verified: { by: "human:sirius", at: "2026-12-27" }
 tags: [requirements, specification, review-workbench, comments, example-mapping]
-generated: { by: "agent/thinker", at: "2026-12-25T22:50:00+08:00" }
+generated: { by: "agent/thinker", at: "2026-12-27T18:42:00+08:00" }
 ---
 
 # Live Spec and PR Review Workbench Requirements
@@ -92,12 +92,15 @@ Lens must watch the worktree for committed, staged, unstaged, and untracked chan
 
 ### R5: Per-Section Reviewed Tracking
 
-Markdown files must be partitioned into sections (optional preamble + `#`–`######` headings outside fenced code blocks, keyed by structural path + occurrence index). Section hashes must normalize `CRLF` → `LF`, trim trailing line whitespace, and hash the heading line plus body text. Persisted transitions: unmarked → `Unreviewed`; marked & matching hash → `Reviewed`; marked & changed hash → `Updated` (untouched siblings stay `Reviewed`); added → `Unreviewed`; removed → omitted cleanly. Section and file `Mark Reviewed` must take `(path, scope, snapshot_id)` and hash strictly against that **displayed snapshot** (returning `HTTP 409` if `snapshot_id` is unknown/expired). `Apply & Stay Here` must **not** mutate reviewed states. Invalid `scope` (including non-Markdown, deleted, oversized, or binary files) or unknown section keys must return `HTTP 400`; unauthorized paths must return `HTTP 404`.
+Markdown files must be partitioned into sections (optional preamble + `#`–`######` headings outside fenced code blocks, keyed by structural path + occurrence index). Section hashes must normalize `CRLF` → `LF`, trim trailing line whitespace, and hash the heading line plus body text. Persisted transitions: unmarked → `Unreviewed`; marked & matching hash → `Reviewed`; marked & changed hash → `Updated` (untouched siblings stay `Reviewed`); added → `Unreviewed`; removed → omitted cleanly; unmarking a `Reviewed` or `Updated` section removes its stored section hash and returns it to `Unreviewed` (idempotent `HTTP 200` if already `Unreviewed`); unmarking a file clears all stored section hashes for that file and returns every section to `Unreviewed` (idempotent `HTTP 200` if already all `Unreviewed`, including a zero-section empty Markdown file). Section and file reviewed toggles must take `(path, scope, snapshot_id, reviewed)` where `reviewed` is a boolean defaulting to `true` when omitted, validated strictly against that **displayed snapshot** (returning `HTTP 409` if `snapshot_id` is unknown/expired or the branch is frozen). When `reviewed` is `true`, Lens must persist normalized section hash(es) from the displayed snapshot; when `reviewed` is `false`, Lens must remove the matching stored section hash(es). `Apply & Stay Here` must **not** mutate reviewed states. Non-boolean `reviewed` values, invalid `scope` (including non-Markdown, deleted, oversized, or binary files), or unknown section keys must return `HTTP 400` for both `reviewed = true` and `reviewed = false`; unauthorized paths must return `HTTP 404`.
+
+All section and file reviewed toggle controls must be disabled whenever the branch is frozen (`R9.2`). Otherwise, on an `Unreviewed` or `Updated` section the control must be enabled and show **`Mark Reviewed`** (`aria-pressed="false"`), and on a `Reviewed` section it must be enabled and show **`Mark Unreviewed`** (`aria-pressed="true"`). On a Markdown file with zero sections the file control must be disabled and show **`Mark File Reviewed`** (`aria-pressed="false"`); on a Markdown file with at least one section where all sections are `Reviewed` it must be enabled and show **`Mark File Unreviewed`** (`aria-pressed="true"`); otherwise it must be enabled and show **`Mark File Reviewed`** (`aria-pressed="false"`).
 
 - **Ex 5.1:** §1–§3 are `Reviewed`; agent edits §2. After apply, §1 and §3 stay `Reviewed`, §2 shows `Updated`.
 - **Ex 5.2:** Marking `Rule 1 > Examples` leaves `Rule 2 > Examples` `Unreviewed`.
 - **Ex 5.3:** Applying `bbb2222` leaves edited reviewed sections `Updated` until explicitly marked `Reviewed`.
-- **Ex 5.4 (fail):** Unknown section key or invalid `scope` (e.g., `scope` on `lib/auth.rs` or deleted `.md`) returns `HTTP 400`; `../x.md` returns `HTTP 404`; unknown or expired `snapshot_id` returns `HTTP 409`.
+- **Ex 5.4 (fail):** For either `reviewed = true` or `reviewed = false`, unknown section key or invalid `scope` (e.g., `scope` on `lib/auth.rs` or deleted `.md`), or any non-boolean `reviewed` value (such as `"yes"` or `1`), returns `HTTP 400`; `../x.md` returns `HTTP 404`; unknown or expired `snapshot_id` or frozen branch returns `HTTP 409`.
+- **Ex 5.5 (Undo / Unmark section & file):** Clicking `Mark Unreviewed` on a `Reviewed` §1 removes its stored hash, flips §1 back to `Unreviewed`, persists across reload, and syncs across open tabs (`R9.3`); after marking all sections `Reviewed`, the file control reads `Mark File Unreviewed` and clicking it returns every section to `Unreviewed`; unmarking an `Updated` section clears its stale hash to `Unreviewed`; unmarking an already `Unreviewed` section or file returns `HTTP 200` idempotently.
 
 ### R6: Anchored Comments & Draft → Published Lifecycle
 
@@ -207,6 +210,6 @@ sequenceDiagram
 |---|---|---|---|---|
 | `OC-RW-1` | `open_review_workbench(path?, base?)` | Valid worktree (`R1`), resolvable `base` (`R2`), writable state dir (`R8`). | Isolated token session active; Docs-first list ready; other sessions unchanged. | Per `R1`, `R2`, `R8`. |
 | `OC-RW-2` | `apply_worktree_update(token, path)` | Valid token (`R1`); authorized path (`R3`). | Returns latest native view or deleted-file notice (`R3`); updates section statuses (`R5`) and `orphaned` flags (`R6`). | Per `R1`, `R3`. |
-| `OC-RW-3` | `mark_reviewed(token, path, scope, snapshot_id)` | Valid token (`R1`); authorized path (`R3`); valid `scope`/key and `snapshot_id` (`R5`). | Persists normalized section hashes for displayed snapshot; syncs across tabs (`R9.3`). | Per `R1`, `R3`, `R5`. |
+| `OC-RW-3` | `mark_reviewed(token, path, scope, snapshot_id, reviewed?)` | Valid token (`R1`); authorized path (`R3`); valid `scope`/key, boolean `reviewed` (default `true`), and `snapshot_id` (`R5`). | When `reviewed` is `true` (default), persists normalized section hashes for the displayed snapshot; when `reviewed` is `false`, removes matching stored section hashes; syncs across tabs (`R9.3`) when stored state changes. | Per `R1`, `R3`, `R5`. |
 | `OC-RW-4` | `mutate_review_comment(token, action, snapshot_id?)` | Valid token (`R1`); valid anchor, body, severity, transition, and `snapshot_id` (`R6`). | Applies `draft`/`published` mutation (`R6`), persists outside repo (`R8`), syncs across tabs (`R9.3`). | Per `R1`, `R6`, `R9.3`. |
 | `OC-RW-5` | `export_published_review(path?, format?)` | Valid worktree, mutually exclusive format (`R7`), readable state (`R8`). | Offline deterministic export of strictly `published` comments per `R7` schema; exits `0`. | Per `R7`. |

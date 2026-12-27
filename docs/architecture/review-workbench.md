@@ -4,9 +4,9 @@ title: "Live Spec and PR Review Workbench Architecture"
 description: "Living technical architecture for lens review: isolated module layout, ports and adapters, additive IPC, AST section tracking, bounded snapshot cache, SSE live updates, owner-private JSON persistence, standalone HTTP router, and graceful SSE shutdown."
 id: "ARCH-REVIEW-WORKBENCH"
 status: "accepted"
-verified: { by: "human:sirius", at: "2026-12-26" }
+verified: { by: "human:sirius", at: "2026-12-27" }
 tags: [architecture, review-workbench, ipc, sse, persistence, security]
-generated: { by: "agent/thinker", at: "2026-12-26T00:25:00+08:00" }
+generated: { by: "agent/thinker", at: "2026-12-27T18:42:00+08:00" }
 ---
 
 # Live Spec and PR Review Workbench Architecture
@@ -165,13 +165,17 @@ Key: `<state_dir>/<sha256(canonical_worktree + "\0" + branch_key)>.json`. Writes
 | `GET /review/diagrams/:snapshot_id/:diagram_key` | PlantUML SVG proxy (`ADR-017`); `HTTP 409` if evicted/branch-mismatched. |
 | `GET /review/events` | SSE stream (`worktree_updated`, `branch_changed`, `state_synced`, `resync`). |
 | `POST /review/context/reload` | Live `GitPort` branch-switch reload (`HTTP 200` new context or `HTTP 409` `base_incompatible`). |
-| `POST /review/sections/reviewed` | `{ path, scope: { kind: "section", heading_path, occurrence } or { kind: "file" }, snapshot_id }` → `{ path, sections[] }`. |
+| `POST /review/sections/reviewed` | `{ path, scope: { kind: "section", heading_path, occurrence } or { kind: "file" }, snapshot_id, reviewed?: bool (default true) }` → `{ path, snapshot_id, sections[], section_counts }`. |
 | `GET/POST /review/comments` | List all comments; create draft `{ anchor, severity, body, snapshot_id }` → `HTTP 201 ReviewComment`. |
 | `PATCH/DELETE /review/comments/:id` | Edit `{ body?, severity? }` or delete `draft` only (`HTTP 409` if `published`; `HTTP 404` if unknown). |
 | `POST /review/comments/:id/publish` | `{ snapshot_id }` → `HTTP 200 ReviewComment` (idempotent). |
 | `POST /review/comments/publish-all` | `{ snapshot_id }` → `HTTP 200 { published[] }`. |
 | `GET /review/export` | `?format=json` or `markdown` (default `markdown`); `published` only. |
 | `GET /review.{js,css}`, `/review-{preservation,sse,comments}.js`, `/viewer-media.js`, `/document-content.css`, `/katex.{css,js}`, `/mermaid.js` | Embedded assets (zero external CDNs). |
+
+For `POST /review/sections/reviewed`, `reviewed: false` removes the targeted section key(s) from `ReviewRecord.sections` (for `scope.kind == "file"`, clearing all stored keys for that file; pruning empty per-file maps while retaining `section_orders`). Both `reviewed: true` and `reviewed: false` validate `path`, `snapshot_id`, `branch_frozen`, Markdown text eligibility, and `scope` identically; storage writes and `state_synced` broadcasts run only when stored state actually changed (returning idempotent `HTTP 200` when already `Unreviewed`, or rolling back cleanly on save failure).
+
+In `review.js`, section and file controls render labels, `aria-pressed`, and disabled states per `R5` (sending `reviewed: false` when toggling off a `Reviewed` section or all-`Reviewed` file, and `reviewed: true` otherwise), and re-synchronize across all client transitions: initial render, toggle click response, `Apply & Stay Here` (`R4`), client-side file navigation (`navigateToUrl` / `popstate`, `R3`), and SSE `state_synced`, `branch_changed`, and `resync` / reconnect (`R9.2`, `A6`).
 
 `review.js` `Apply & Stay Here` replaces document HTML in place while restoring scroll offset, active heading/`#L` anchor (nearest surviving parent or top if deleted), open `<details>`, and unsaved draft inputs; SSE reconnect uses `500ms` → `10s` exponential backoff without reload loops. Realizes `R1`, `R3`–`R7`, `R9.2`, `R9.3`.
 
@@ -224,7 +228,7 @@ sequenceDiagram
 | Authorized regular file `<= 2 MB`, NUL/invalid UTF-8 | `HTTP 200` binary notice (`file` comments stay active; `lines`/`section` orphan). |
 | Deleted changed file | Sidebar status `deleted`; `/review/view/*` returns `HTTP 200` deleted notice; comments orphan. |
 | Unknown/evicted/cross-branch `snapshot_id` | `HTTP 409` without mutating state or substituting head. |
-| Invalid `scope`/anchor pairing, empty body, invalid severity, `start > end`, `end > line_count`, unknown section key | `HTTP 400`. |
+| Invalid `scope`/anchor pairing, non-boolean `reviewed`, empty body, invalid severity, `start > end`, `end > line_count`, unknown section key | `HTTP 400`. |
 | `edit`/`delete` on `published`, or write while `branch_frozen` | `HTTP 409` (no mutation, zero duplicates). |
 | Repeated `publish` on `published` | `HTTP 200` preserving original `snapshot_sha` and `snippet`. |
 | Older daemon rejecting `ServiceRequest::Review` | Client maps unexpected EOF/decode failure to `lens stop` hint. |
