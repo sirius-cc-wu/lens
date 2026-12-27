@@ -11,9 +11,9 @@ verified: { by: "process:gate2-goldfish", at: "2026-12-28" }
 
 # Qualification Verdict: Sticky File Header, Mobile Drawer, and Section Footer Controls
 
-- **Verdict:** **`VERIFIED`** (Unanimous Gate 2 R3: `code-review-and-quality` **`APPROVE`**, `spec-qualification` **`VERIFIED`**)
+- **Verdict:** **`VERIFIED`** (Unanimous Gate 2 R4: `code-review-and-quality` **`APPROVE`**, `spec-qualification` **`VERIFIED`**)
 - **Branch:** `feat/review-s2b-sticky-header-drawer-footer`
-- **Qualified Commits:** `5bcb20c` (initial implementation), `d8b06cb` (R2 remediation), `d52203b` (R3 focus/auto-hide & `Escape` guard)
+- **Qualified Commits:** `5bcb20c` (initial implementation), `d8b06cb` (R2 remediation), `d52203b` (R3 focus/auto-hide & `Escape` guard), `2ea4d1c` (R4 `:focus-within` snap & deterministic off-screen test)
 - **Governing Artifacts:** [`REQ-REVIEW-MOBILE-VIEWING`](../requirements/review-workbench/mobile-viewing.md) (`R12`, `Ex 12.1`–`Ex 12.5`), [`REQ-REVIEW-WORKBENCH`](../requirements/review-workbench.md) (`R4`, `R5`, `R6`, `R9.2`, `R9.3`), [`ARCH-REVIEW-WORKBENCH`](../architecture/review-workbench.md) (`A1`, `A8`, `A11`), [`ADR-029`](../decisions/adr-029-review-workbench-boundaries.md)
 
 ## 1. Rule & Invariant Traceability
@@ -30,11 +30,13 @@ verified: { by: "process:gate2-goldfish", at: "2026-12-28" }
 - **Round 1 (`5bcb20c`):** `code-review-and-quality` `Changes Requested` (modal `Escape`, `applyLatestUpdate` bracketing, hidden-header focus, test assertions); `spec-qualification` `UNVERIFIED` (tautological scroll check, missing fragment/ordering coverage).
 - **Round 2 (`d8b06cb`):** `spec-qualification` **`VERIFIED`**; `code-review-and-quality` caught `isStickyHeaderFocused` in `shouldKeepHeaderVisible()` blocking auto-hide after focus restore.
 - **Round 3 (`d52203b`):** Unanimous — `code-review-and-quality` **`APPROVE`** (0 findings), `spec-qualification` **`VERIFIED`** (0 findings).
+- **Round 4 (`2ea4d1c`, CI focus-transition fix):** Unanimous — `code-review-and-quality` **`APPROVE`** (0 findings), `spec-qualification` **`VERIFIED`** (0 findings).
 
 ## 3. Build, Test & Gate 3 Evidence
 - `cargo fmt --check`, `cargo clippy --locked --all-targets --all-features -- -D warnings`, `RUSTFLAGS="-D warnings" cargo test --locked` (`395` lib + `9` main + `17` CLI = `421` passed, `0` failed) — exit `0` (zero `.rs` changes after `d8b06cb`).
-- `npm run test:browser` — exit `0` (`77` passed, `0` failed, on `d52203b`).
-- `node scripts/verify-lens.mjs prove-all && node scripts/verify-lens.mjs doctor` — exit `0` (4/4 surfaces + doctor passed, zero console/page/HTTP errors, on `d52203b`).
+- `npx playwright test tests/browser/review-mobile.spec.mjs --repeat-each=5` — exit `0` (`40` passed, on `2ea4d1c`).
+- `npm run test:browser` — exit `0` (`77` passed, `0` failed, on `2ea4d1c`).
+- `node scripts/verify-lens.mjs prove-all && node scripts/verify-lens.mjs doctor` — exit `0` (4/4 surfaces + doctor passed, zero console/page/HTTP errors, on `2ea4d1c`).
 
 ## 4. Non-Blocking Follow-Ups
 - `src/viewer/assets/review.js` is now `832` lines (`review-comments.js` `872` lines); extract the responsive drawer/sticky-header controller into `review-chrome.js` before adding `S2c` diff orchestration.
