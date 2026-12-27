@@ -275,6 +275,10 @@ fn build_shell_body_parts(
         ),
         _ => String::new(),
     };
+    let status_attr = view
+        .status
+        .map(|status| format!(r#" data-active-status="{}""#, escape_html(status)))
+        .unwrap_or_default();
     let revision_attr = view
         .rendered
         .revision
@@ -282,7 +286,7 @@ fn build_shell_body_parts(
         .map(|rev| format!(r#" data-active-revision="{}""#, escape_html(rev)))
         .unwrap_or_default();
     let active_attrs = format!(
-        r#" data-active-path="{escaped_path}" data-active-kind="{}"{revision_attr}"#,
+        r#" data-active-path="{escaped_path}" data-active-kind="{}"{status_attr}{revision_attr}"#,
         view.rendered.kind
     );
     let mark_file_btn = if view.rendered.kind == "markdown" {

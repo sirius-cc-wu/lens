@@ -12,8 +12,9 @@ use serde::Serialize;
 use super::{
     containment::{self, MAX_REVIEW_FILE_BYTES},
     diff::{
-        compare_markdown_with_base, unavailable_base_comparison, unchanged_markdown_comparison,
-        BaseComparison, BaseUnavailableWireReason,
+        compare_markdown_with_base, compare_source_with_base, unavailable_base_comparison,
+        unchanged_markdown_comparison, unchanged_source_comparison, BaseComparison,
+        BaseUnavailableWireReason,
     },
     page::{self, PreloadedView, RenderedFileView, TextViewInput},
     sections::{
@@ -270,16 +271,12 @@ async fn render_cached_entry(
             revision,
             sections,
         } => {
-            let (base_input, needs_store) = if sections.is_some() {
-                let input = resolve_base_input(state, snapshot, relative_path, file_status).await;
-                let should_store = matches!(
-                    &input,
-                    PendingBaseInput::Unchanged | PendingBaseInput::Read(_)
-                );
-                (Some(input), should_store)
-            } else {
-                (None, false)
-            };
+            let base_input = resolve_base_input(state, snapshot, relative_path, file_status).await;
+            let needs_store = matches!(
+                &base_input,
+                PendingBaseInput::Unchanged | PendingBaseInput::Read(_)
+            );
+            let base_input = Some(base_input);
             let (evaluated, section_counts) = match sections {
                 Some(ref list) => {
                     let record = state.record_snapshot();
@@ -301,6 +298,12 @@ async fn render_cached_entry(
                     }
                     (Some(list), Some(PendingBaseInput::Read(base_obj))) => {
                         Some(compare_markdown_with_base(&content, list, &base_obj))
+                    }
+                    (None, Some(PendingBaseInput::Unchanged)) => {
+                        Some(unchanged_source_comparison())
+                    }
+                    (None, Some(PendingBaseInput::Read(base_obj))) => {
+                        Some(compare_source_with_base(&content, &base_obj))
                     }
                     (
                         _,

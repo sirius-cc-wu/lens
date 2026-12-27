@@ -63,7 +63,19 @@ body { margin: 0; background: #f4f1ea; color: #1d2826; font-family: Georgia, ser
 .review-base-badge { padding: .08rem .4rem; border-radius: 3px; font-size: .68rem; font-weight: 700; letter-spacing: .03em; text-transform: uppercase; }
 .review-base-badge-modified { background: #dbeafe; color: #1e4273; }
 .review-base-badge-added { background: #d4eff2; color: #0f525d; }
-.review-changed-only-btn[aria-pressed="true"], .review-section-diff-toggle[aria-pressed="true"] { background: #1e4273; border-color: #1e4273; color: #fffdf8; }
+.review-changed-only-btn[aria-pressed="true"], .review-section-diff-toggle[aria-pressed="true"], .review-source-view-btn[aria-pressed="true"] { background: #1e4273; border-color: #1e4273; color: #fffdf8; }
+.review-source-view-toggle { display: inline-flex; gap: 0; }
+.review-source-view-toggle[hidden] { display: none; }
+.review-source-view-btn:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.review-source-view-btn:last-child { margin-left: -1px; border-top-left-radius: 0; border-bottom-left-radius: 0; }
+.source-content { overflow-x: auto; max-width: 100%; }
+.source-table tr.source-line-changed td.line-num { box-shadow: inset 3px 0 0 #2b6cb0; background: #e8f1fa; }
+.review-source-diff-table .review-diff-old-num, .review-source-diff-table .review-diff-new-num { width: 1%; min-width: 2.8rem; }
+.review-source-diff-table td.review-diff-new-num.line-num a { color: inherit; text-decoration: none; display: block; }
+.review-source-diff-table td.review-diff-new-num.line-num a:hover { color: #8b3f21; text-decoration: underline; }
+.review-source-diff-table td.review-diff-code { white-space: pre; overflow-wrap: normal; tab-size: 4; }
+.review-source-diff-table tr.source-line-targeted { background: #fff2c6; scroll-margin-top: var(--review-sticky-offset, 96px); }
+.review-source-diff-table tr.source-line-targeted td.review-diff-new-num.line-num { background: #f8e19b; color: #5a2712; font-weight: 700; }
 .review-base-diff-unavailable { margin: 0 0 1rem; padding: .65rem .9rem; border: 1px solid #c29b38; border-left: 4px solid #b87c14; border-radius: 4px; background: #fdf4dc; color: #4c3500; font-family: system-ui, sans-serif; font-size: .86rem; }
 .review-base-diff-unavailable-title { display: block; font-weight: 700; }
 .review-base-diff-unavailable p { margin: .2rem 0 0; color: #4c3500; }
