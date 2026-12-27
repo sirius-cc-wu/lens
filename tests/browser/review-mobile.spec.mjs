@@ -154,6 +154,15 @@ test("narrow_viewport_drawer_dismissal_via_escape_close_and_backdrop_then_keeps_
   await expect(sidebar).not.toHaveClass(/is-open/);
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
   await expect(toggle).toBeFocused();
+
+  const stickyTop = page.locator("#review-sticky-top");
+  await page.evaluate(() => window.scrollTo(0, 200));
+  await expect(stickyTop).toHaveClass(/is-header-hidden/);
+  const focusStrandedInHeader = await page.evaluate(() => {
+    const sticky = document.getElementById("review-sticky-top");
+    return Boolean(sticky && document.activeElement && sticky.contains(document.activeElement));
+  });
+  expect(focusStrandedInHeader).toBe(false);
 });
 
 test("narrow_viewport_scroll_down_and_safe_restore_triggers_then_transform_hides_and_restores_without_jump", async ({
@@ -214,10 +223,6 @@ test("narrow_viewport_scroll_down_and_safe_restore_triggers_then_transform_hides
     (el) => el.getBoundingClientRect().top,
   );
   expect(Math.abs(paragraphTopAfterFocusReveal - paragraphTopWhileHidden)).toBeLessThanOrEqual(2);
-  await page.evaluate(() => {
-    const active = document.activeElement;
-    if (active && typeof active.blur === "function") active.blur();
-  });
 
   const overview = page.locator('section.review-section[data-section-key*="Overview"]');
   await overview.locator('[data-add-section-comment="bottom"]').click();

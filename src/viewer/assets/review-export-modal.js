@@ -148,6 +148,7 @@
     });
     document.addEventListener('keydown', (event) => {
       if (event.key === 'Escape' && exportModalEl && !exportModalEl.hidden) {
+        event.preventDefault();
         closeExportModal();
       }
     });

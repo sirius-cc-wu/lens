@@ -155,8 +155,7 @@
         drawerOpen ||
         hasVisibleBanners() ||
         window.scrollY <= 48 ||
-        isEditableElement(active) ||
-        isStickyHeaderFocused(active)
+        isEditableElement(active)
       );
     }
 
@@ -166,6 +165,9 @@
       headerHidden = nextHidden;
       if (stickyTopEl) {
         stickyTopEl.classList.toggle('is-header-hidden', headerHidden);
+      }
+      if (nextHidden && isStickyHeaderFocused(document.activeElement)) {
+        if (typeof document.activeElement.blur === 'function') document.activeElement.blur();
       }
     }
 
@@ -723,7 +725,12 @@
     }
     document.addEventListener('keydown', (event) => {
       if (event.key === 'Escape' && drawerOpen) {
-        if (document.querySelector('[role="dialog"][aria-modal="true"]:not([hidden])')) return;
+        if (
+          event.defaultPrevented ||
+          document.querySelector('[role="dialog"][aria-modal="true"]:not([hidden])')
+        ) {
+          return;
+        }
         event.preventDefault();
         setDrawerOpen(false, true);
       }
