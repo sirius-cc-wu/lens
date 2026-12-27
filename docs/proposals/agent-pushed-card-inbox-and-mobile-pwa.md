@@ -3,7 +3,8 @@ type: "Improvement Proposal"
 title: "Agent-Pushed Card Inbox, Essence Progress Deck, and Mobile PWA"
 description: "Proposes a pull-based, agent-pushed card inbox, Essence alpha progress deck, declarative decision cards (including /design-blast-radius), single-column unpushed code diffs, and a PC-hosted mobile PWA over Tailscale without push notifications or GitHub PR sync."
 id: "PROP-AGENT-PUSHED-CARD-INBOX"
-status: "proposed"
+status: "accepted"
+verified: { by: "human:sirius", at: "2026-12-27" }
 supersedes_in_part: "PROP-MULTI-PROJECT-ESSENCE-REVIEW"
 generated: { by: "agent/thinker", at: "2026-12-27T18:12:00+08:00" }
 tags: [proposal, cards, essence, decision-cards, blast-radius, mobile-pwa, pre-pr-review, workbench]
@@ -11,7 +12,7 @@ tags: [proposal, cards, essence, decision-cards, blast-radius, mobile-pwa, pre-p
 
 # Agent-Pushed Card Inbox, Essence Progress Deck, and Mobile PWA
 
-Status: proposed
+Status: accepted
 
 ## Relationship to `PROP-MULTI-PROJECT-ESSENCE-REVIEW`
 
