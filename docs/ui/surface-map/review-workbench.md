@@ -15,7 +15,7 @@ generated: { by: "agent/thinker", at: "2026-12-26T14:23:00+08:00" }
 - `RW-2`: Renders changed Markdown natively with frontmatter, KaTeX, Mermaid, PlantUML, and per-section headers.
 - `RW-3`: Renders standalone `.puml` files with accessible `Diagram` and `Source` tabs showing line numbers in source mode.
 - `RW-4`: Renders changed code files with line numbers and clickable line-comment triggers.
-- `RW-5`: Toggles per-section `Mark Reviewed` status and persists `Reviewed` badges across navigation.
+- `RW-5`: Toggles per-section (`Mark Reviewed` ↔ `Mark Unreviewed`) and per-file (`Mark File Reviewed` ↔ `Mark File Unreviewed`) reviewed status with `aria-pressed`, disabled states on zero-section files and frozen branches, and persistence across navigation.
 
 ## How to get to it (user POV)
 1. Inside a Git worktree on a feature branch (or passing `[PATH]` and optional `--base <REF>`), run `lens review`.

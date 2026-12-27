@@ -28,6 +28,39 @@
     return 'Unreviewed';
   }
 
+  function computeSectionButtonState(status, frozen) {
+    const isReviewed = status === 'reviewed';
+    return {
+      label: isReviewed ? 'Mark Unreviewed' : 'Mark Reviewed',
+      ariaPressed: isReviewed ? 'true' : 'false',
+      disabled: Boolean(frozen),
+    };
+  }
+
+  function computeFileButtonState(sections, frozen) {
+    const total = Array.isArray(sections) ? sections.length : 0;
+    const allReviewed = total > 0 && sections.every((sec) => sec.status === 'reviewed');
+    return {
+      allReviewed,
+      label: allReviewed ? 'Mark File Unreviewed' : 'Mark File Reviewed',
+      ariaPressed: allReviewed ? 'true' : 'false',
+      disabled: Boolean(frozen) || total === 0,
+    };
+  }
+
+  function sectionStatusesFromDom(root) {
+    if (!root) return [];
+    return Array.from(root.querySelectorAll('section.review-section')).map((sectionEl) => ({
+      status: sectionEl.dataset.sectionState || 'unreviewed',
+    }));
+  }
+
+  function applyButtonState(button, state) {
+    button.textContent = state.label;
+    button.setAttribute('aria-pressed', state.ariaPressed);
+    button.disabled = state.disabled;
+  }
+
   function setPlantUmlMode(view, mode) {
     for (const tab of view.querySelectorAll('[data-puml-tab]')) {
       const active = tab.dataset.pumlTab === mode;
@@ -231,14 +264,18 @@
       }
     }
 
-    function syncControlStates() {
+    function syncControlStates(sectionsOverride) {
+      const fileSections = Array.isArray(sectionsOverride)
+        ? sectionsOverride
+        : sectionStatusesFromDom(docRoot);
+      const fileState = computeFileButtonState(fileSections, branchFrozen);
       for (const btn of document.querySelectorAll('[data-mark-file-reviewed]')) {
-        btn.disabled = branchFrozen;
+        applyButtonState(btn, fileState);
       }
       for (const btn of document.querySelectorAll('[data-mark-section]')) {
         const sectionEl = btn.closest('section.review-section');
-        const state = sectionEl ? sectionEl.dataset.sectionState : '';
-        btn.disabled = branchFrozen || state === 'reviewed';
+        const state = sectionEl ? sectionEl.dataset.sectionState : 'unreviewed';
+        applyButtonState(btn, computeSectionButtonState(state, branchFrozen));
       }
       if (commentsUI) {
         commentsUI.syncControlStates(branchFrozen);
@@ -273,14 +310,26 @@
         button.type = 'button';
         button.className = 'review-mark-btn';
         button.dataset.markSection = '1';
-        button.textContent = state === 'reviewed' ? 'Reviewed' : 'Mark Reviewed';
-        button.disabled = state === 'reviewed' || branchFrozen;
+        applyButtonState(button, computeSectionButtonState(state, branchFrozen));
         button.addEventListener('click', () => {
-          markReviewed({ kind: 'section', heading_path: key.heading_path, occurrence: key.occurrence });
+          if (branchFrozen) return;
+          const currentStatus = sectionEl.dataset.sectionState || 'unreviewed';
+          markReviewed(
+            { kind: 'section', heading_path: key.heading_path, occurrence: key.occurrence },
+            currentStatus !== 'reviewed',
+          );
         });
         bar.appendChild(button);
         sectionEl.insertBefore(bar, sectionEl.firstChild);
       }
+    }
+
+    function isActiveMarkdownView(path, snapshotId) {
+      return (
+        shell.dataset.activePath === path &&
+        shell.dataset.activeKind === 'markdown' &&
+        activeSnapshotId === String(snapshotId)
+      );
     }
 
     function applySectionStatuses(root, sections) {
@@ -297,10 +346,10 @@
         }
         const button = sectionEl.querySelector('[data-mark-section]');
         if (button) {
-          button.textContent = status === 'reviewed' ? 'Reviewed' : 'Mark Reviewed';
-          button.disabled = status === 'reviewed' || branchFrozen;
+          applyButtonState(button, computeSectionButtonState(status, branchFrozen));
         }
       }
+      syncControlStates(sections);
     }
 
     function enhanceDocument(root, hash, preserveScroll) {
@@ -317,14 +366,21 @@
       }
     }
 
-    function bindHeaderActions() {
+    function bindHeaderActions(sectionsOverride) {
       const btn = document.querySelector('[data-mark-file-reviewed]');
-      if (btn && !btn.dataset.bound) {
-        btn.dataset.bound = '1';
-        btn.disabled = branchFrozen;
-        btn.addEventListener('click', () => {
-          markReviewed({ kind: 'file' });
-        });
+      if (btn) {
+        const fileSections = Array.isArray(sectionsOverride)
+          ? sectionsOverride
+          : sectionStatusesFromDom(docRoot);
+        applyButtonState(btn, computeFileButtonState(fileSections, branchFrozen));
+        if (!btn.dataset.bound) {
+          btn.dataset.bound = '1';
+          btn.addEventListener('click', () => {
+            const current = computeFileButtonState(sectionStatusesFromDom(docRoot), branchFrozen);
+            if (current.disabled) return;
+            markReviewed({ kind: 'file' }, !current.allReviewed);
+          });
+        }
       }
       const metaWrap = document.getElementById('review-file-meta-wrap');
       if (commentsUI && metaWrap && shell.dataset.activePath) {
@@ -335,9 +391,10 @@
       }
     }
 
-    async function markReviewed(scope) {
+    async function markReviewed(scope, reviewed) {
       const path = shell.dataset.activePath || '';
       if (!path || branchFrozen) return;
+      const requestedSnapshotId = activeSnapshotId;
       const response = await fetch('/review/sections/reviewed', {
         method: 'POST',
         cache: 'no-store',
@@ -345,7 +402,8 @@
         body: JSON.stringify({
           path,
           scope,
-          snapshot_id: Number.parseInt(activeSnapshotId, 10),
+          snapshot_id: Number.parseInt(requestedSnapshotId, 10),
+          reviewed: Boolean(reviewed),
         }),
       });
       if (!response.ok) {
@@ -355,7 +413,9 @@
         return;
       }
       const data = await response.json();
-      applySectionStatuses(docRoot, data.sections);
+      if (isActiveMarkdownView(path, requestedSnapshotId)) {
+        applySectionStatuses(docRoot, data.sections);
+      }
       loadSidebar().catch(() => {
         return;
       });
@@ -524,13 +584,16 @@
     }
 
     async function refreshSectionStatusesInPlace() {
-      const activePath = shell.dataset.activePath || '';
-      if (!activePath || shell.dataset.activeKind !== 'markdown' || !docRoot) return;
-      const viewUrl = `/review/view/${encodeReviewPath(activePath)}?snapshot_id=${encodeURIComponent(activeSnapshotId)}&format=json&token=${encodeURIComponent(token)}`;
+      const requestedPath = shell.dataset.activePath || '';
+      if (!requestedPath || shell.dataset.activeKind !== 'markdown' || !docRoot) return;
+      const requestedSnapshotId = activeSnapshotId;
+      const viewUrl = `/review/view/${encodeReviewPath(requestedPath)}?snapshot_id=${encodeURIComponent(requestedSnapshotId)}&format=json&token=${encodeURIComponent(token)}`;
       const response = await fetch(viewUrl, { cache: 'no-store', headers: authHeaders() });
       if (!response.ok) return;
       const data = await response.json();
-      if (data.sections) applySectionStatuses(docRoot, data.sections);
+      if (data.sections && isActiveMarkdownView(requestedPath, requestedSnapshotId)) {
+        applySectionStatuses(docRoot, data.sections);
+      }
     }
 
     function renderEmptyState() {
@@ -599,12 +662,10 @@
         markBtn.type = 'button';
         markBtn.className = 'review-mark-file-btn';
         markBtn.dataset.markFileReviewed = '1';
-        markBtn.textContent = 'Mark File Reviewed';
-        markBtn.disabled = branchFrozen;
         metaWrap.appendChild(markBtn);
       }
       headerEl.replaceChildren(heading, metaWrap);
-      bindHeaderActions();
+      bindHeaderActions(data.sections);
     }
 
     function renderGroup(titleText, entries, activePath) {

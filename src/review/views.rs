@@ -324,6 +324,7 @@ pub(super) async fn file_view(
         status,
         old_path: old_path.as_deref(),
         rendered: &rendered,
+        section_counts,
     };
     Html(page::render_workbench_shell(
         &shell.as_ref(&state.session_token),

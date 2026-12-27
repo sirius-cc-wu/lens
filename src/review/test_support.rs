@@ -824,10 +824,38 @@ pub(crate) fn mark_section_req(
     })
 }
 
+pub(crate) fn mark_section_reviewed_req(
+    path: &str,
+    heading_path: &[&str],
+    occurrence: usize,
+    snapshot_id: u64,
+    reviewed: bool,
+) -> Value {
+    json!({
+        "path": path,
+        "scope": {
+            "kind": "section",
+            "heading_path": heading_path,
+            "occurrence": occurrence
+        },
+        "snapshot_id": snapshot_id,
+        "reviewed": reviewed
+    })
+}
+
 pub(crate) fn mark_file_req(path: &str, snapshot_id: u64) -> Value {
     json!({
         "path": path,
         "scope": { "kind": "file" },
         "snapshot_id": snapshot_id
+    })
+}
+
+pub(crate) fn mark_file_reviewed_req(path: &str, snapshot_id: u64, reviewed: bool) -> Value {
+    json!({
+        "path": path,
+        "scope": { "kind": "file" },
+        "snapshot_id": snapshot_id,
+        "reviewed": reviewed
     })
 }

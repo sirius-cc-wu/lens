@@ -72,11 +72,17 @@ struct FilesResponse {
     code_and_tests: Vec<FileEntryWire>,
 }
 
+fn default_reviewed() -> bool {
+    true
+}
+
 #[derive(Debug, Deserialize)]
 struct MarkReviewedRequest {
     path: String,
     scope: MarkReviewedScope,
     snapshot_id: u64,
+    #[serde(default = "default_reviewed")]
+    reviewed: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -408,11 +414,15 @@ async fn mark_reviewed(
         );
     };
 
-    let updates: Vec<(String, String)> = match payload.scope {
-        MarkReviewedScope::File => sections
-            .iter()
-            .map(|sec| (sec.key_id.clone(), sec.hash.clone()))
-            .collect(),
+    let (updates, unmark_keys): (Vec<(String, String)>, Option<Vec<String>>) = match payload.scope {
+        MarkReviewedScope::File if payload.reviewed => (
+            sections
+                .iter()
+                .map(|sec| (sec.key_id.clone(), sec.hash.clone()))
+                .collect(),
+            None,
+        ),
+        MarkReviewedScope::File => (Vec::new(), None),
         MarkReviewedScope::Section { key } => {
             let Some(section) = sections.iter().find(|s| s.key == key) else {
                 return error_response(
@@ -421,7 +431,11 @@ async fn mark_reviewed(
                     "Requested section key does not exist in this snapshot.".to_owned(),
                 );
             };
-            vec![(section.key_id.clone(), section.hash.clone())]
+            if payload.reviewed {
+                (vec![(section.key_id.clone(), section.hash.clone())], None)
+            } else {
+                (Vec::new(), Some(vec![section.key_id.clone()]))
+            }
         }
     };
     let head_order = resolved
@@ -429,15 +443,24 @@ async fn mark_reviewed(
         .then(|| sections.iter().map(|s| s.key.clone()).collect());
     let path_for_update = payload.path.clone();
     let sections_for_eval = sections;
+    let reviewed = payload.reviewed;
     let update_result = guard
         .update_record_locked(move |record| {
-            record.mark_sections_reviewed(&path_for_update, updates, head_order);
+            let changed = if reviewed {
+                record.mark_sections_reviewed(&path_for_update, updates, head_order)
+            } else {
+                record.unmark_sections_reviewed(
+                    &path_for_update,
+                    unmark_keys.as_deref(),
+                    head_order,
+                )
+            };
             let evaluated = evaluate_section_statuses(
                 &sections_for_eval,
                 record.sections.get(&path_for_update),
             );
             let counts = compute_section_counts(&evaluated);
-            Ok::<_, Infallible>(((evaluated, counts), true))
+            Ok::<_, Infallible>(((evaluated, counts), changed))
         })
         .await;
     match update_result {
