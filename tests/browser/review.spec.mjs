@@ -443,6 +443,65 @@ test("zero_section_markdown_and_all_reviewed_branch_freeze_then_render_disabled_
   await expect(fileBtn).toBeDisabled();
 });
 
+test("stale_mark_reviewed_response_after_navigation_then_does_not_overwrite_active_file_controls", async ({
+  page,
+  reviewFixture,
+}) => {
+  await page.goto(reviewFixture.session.url);
+  const authLink = page.locator('.review-file-link[data-file-path="docs/requirements/auth.md"]');
+  const readmeLink = page.locator('.review-file-link[data-file-path="README.md"]');
+  const fileBtn = page.locator("[data-mark-file-reviewed]");
+
+  await authLink.click();
+  await expect(page.locator("#review-file-title")).toHaveText("docs/requirements/auth.md");
+
+  let releaseResponse;
+  const responseGate = new Promise((resolve) => {
+    releaseResponse = resolve;
+  });
+  let markRequestSeen;
+  const requestStarted = new Promise((resolve) => {
+    markRequestSeen = resolve;
+  });
+
+  await page.route("**/review/sections/reviewed", async (route) => {
+    markRequestSeen();
+    await responseGate;
+    const response = await route.fetch();
+    await route.fulfill({ response });
+  });
+
+  const responseProcessed = page.waitForResponse((response) =>
+    response.url().includes("/review/sections/reviewed") && response.status() === 200,
+  );
+  await fileBtn.click();
+  await requestStarted;
+
+  await readmeLink.click();
+  await expect(page.locator("#review-file-title")).toHaveText("README.md");
+  const readmeSection = page.locator("section.review-section").first();
+  const readmeSectionBtn = readmeSection.locator("[data-mark-section]");
+  await expect(readmeSection).toHaveAttribute("data-section-state", "unreviewed");
+  await expect(fileBtn).toHaveText("Mark File Reviewed");
+  await expect(fileBtn).toHaveAttribute("aria-pressed", "false");
+  await expect(fileBtn).toBeEnabled();
+
+  releaseResponse();
+  await responseProcessed;
+  await expect(authLink).toContainText("2/2 rev");
+
+  await expect(page.locator("#review-file-title")).toHaveText("README.md");
+  await expect(readmeSection).toHaveAttribute("data-section-state", "unreviewed");
+  await expect(readmeSectionBtn).toHaveText("Mark Reviewed");
+  await expect(readmeSectionBtn).toHaveAttribute("aria-pressed", "false");
+  await expect(readmeSectionBtn).toBeEnabled();
+  await expect(fileBtn).toHaveText("Mark File Reviewed");
+  await expect(fileBtn).toHaveAttribute("aria-pressed", "false");
+  await expect(fileBtn).toBeEnabled();
+
+  await page.unroute("**/review/sections/reviewed");
+});
+
 async function startReviewFixture() {
   const rootDir = await mkdtemp(join(tmpdir(), "lens-review-browser-"));
   const repoDir = join(rootDir, "repo");

@@ -31,7 +31,6 @@
   function computeSectionButtonState(status, frozen) {
     const isReviewed = status === 'reviewed';
     return {
-      isReviewed,
       label: isReviewed ? 'Mark Unreviewed' : 'Mark Reviewed',
       ariaPressed: isReviewed ? 'true' : 'false',
       disabled: Boolean(frozen),
@@ -325,6 +324,14 @@
       }
     }
 
+    function isActiveMarkdownView(path, snapshotId) {
+      return (
+        shell.dataset.activePath === path &&
+        shell.dataset.activeKind === 'markdown' &&
+        activeSnapshotId === String(snapshotId)
+      );
+    }
+
     function applySectionStatuses(root, sections) {
       if (!root || !Array.isArray(sections)) return;
       const byKey = new Map(sections.map((sec) => [sec.key_id, sec.status]));
@@ -387,6 +394,7 @@
     async function markReviewed(scope, reviewed) {
       const path = shell.dataset.activePath || '';
       if (!path || branchFrozen) return;
+      const requestedSnapshotId = activeSnapshotId;
       const response = await fetch('/review/sections/reviewed', {
         method: 'POST',
         cache: 'no-store',
@@ -394,7 +402,7 @@
         body: JSON.stringify({
           path,
           scope,
-          snapshot_id: Number.parseInt(activeSnapshotId, 10),
+          snapshot_id: Number.parseInt(requestedSnapshotId, 10),
           reviewed: Boolean(reviewed),
         }),
       });
@@ -405,7 +413,9 @@
         return;
       }
       const data = await response.json();
-      applySectionStatuses(docRoot, data.sections);
+      if (isActiveMarkdownView(path, requestedSnapshotId)) {
+        applySectionStatuses(docRoot, data.sections);
+      }
       loadSidebar().catch(() => {
         return;
       });
@@ -574,13 +584,16 @@
     }
 
     async function refreshSectionStatusesInPlace() {
-      const activePath = shell.dataset.activePath || '';
-      if (!activePath || shell.dataset.activeKind !== 'markdown' || !docRoot) return;
-      const viewUrl = `/review/view/${encodeReviewPath(activePath)}?snapshot_id=${encodeURIComponent(activeSnapshotId)}&format=json&token=${encodeURIComponent(token)}`;
+      const requestedPath = shell.dataset.activePath || '';
+      if (!requestedPath || shell.dataset.activeKind !== 'markdown' || !docRoot) return;
+      const requestedSnapshotId = activeSnapshotId;
+      const viewUrl = `/review/view/${encodeReviewPath(requestedPath)}?snapshot_id=${encodeURIComponent(requestedSnapshotId)}&format=json&token=${encodeURIComponent(token)}`;
       const response = await fetch(viewUrl, { cache: 'no-store', headers: authHeaders() });
       if (!response.ok) return;
       const data = await response.json();
-      if (data.sections) applySectionStatuses(docRoot, data.sections);
+      if (data.sections && isActiveMarkdownView(requestedPath, requestedSnapshotId)) {
+        applySectionStatuses(docRoot, data.sections);
+      }
     }
 
     function renderEmptyState() {
@@ -649,7 +662,6 @@
         markBtn.type = 'button';
         markBtn.className = 'review-mark-file-btn';
         markBtn.dataset.markFileReviewed = '1';
-        applyButtonState(markBtn, computeFileButtonState(data.sections, branchFrozen));
         metaWrap.appendChild(markBtn);
       }
       headerEl.replaceChildren(heading, metaWrap);
