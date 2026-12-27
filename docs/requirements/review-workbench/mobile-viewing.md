@@ -3,7 +3,8 @@ type: "Feature Specification"
 title: "Review Workbench Mobile Viewing and Diagram Zoom"
 description: "Prescriptive black-box requirements for responsive mobile layout, slide-over navigation drawer, auto-hiding header, inline diagrams with horizontal math scrolling, and fullscreen SVG zoom lightbox in lens review."
 id: "REQ-REVIEW-MOBILE-VIEWING"
-status: "proposed"
+status: "accepted"
+verified: { by: "human:sirius", at: "2026-12-28" }
 tags: [requirements, specification, review-workbench, mobile, responsive, diagrams, accessibility]
 generated: { by: "agent/thinker", at: "2026-12-27T22:05:00+08:00" }
 ---

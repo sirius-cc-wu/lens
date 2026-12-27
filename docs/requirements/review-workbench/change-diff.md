@@ -3,7 +3,8 @@ type: "Feature Specification"
 title: "Review Workbench Base Comparison and Single-Column Diffs"
 description: "Prescriptive black-box requirements for Markdown Changed-vs-base section highlighting, per-section single-column diffs, and single-column unified diffs for unpushed code in lens review."
 id: "REQ-REVIEW-CHANGE-DIFF"
-status: "proposed"
+status: "accepted"
+verified: { by: "human:sirius", at: "2026-12-28" }
 tags: [requirements, specification, review-workbench, diff, markdown, code-review]
 generated: { by: "agent/thinker", at: "2026-12-27T22:05:00+08:00" }
 ---
