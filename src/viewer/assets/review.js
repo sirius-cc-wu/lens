@@ -136,24 +136,34 @@
       return Boolean(bannersEl && bannersEl.children.length > 0);
     }
 
-    function isEditableFocused() {
-      const active = document.activeElement;
-      if (!active || typeof active.matches !== 'function') return false;
-      return active.matches('input, textarea, select, [contenteditable="true"]');
+    function isEditableElement(el) {
+      return Boolean(
+        el &&
+          typeof el.matches === 'function' &&
+          el.matches('input, textarea, select, [contenteditable="true"]'),
+      );
+    }
+
+    function isStickyHeaderFocused(el) {
+      return Boolean(el && stickyTopEl && stickyTopEl.contains(el));
     }
 
     function shouldKeepHeaderVisible() {
+      const active = document.activeElement;
       return (
         !isNarrowViewport() ||
         drawerOpen ||
         hasVisibleBanners() ||
         window.scrollY <= 48 ||
-        isEditableFocused()
+        isEditableElement(active) ||
+        isStickyHeaderFocused(active)
       );
     }
 
     function setHeaderHidden(hidden) {
-      headerHidden = Boolean(hidden) && !shouldKeepHeaderVisible();
+      const nextHidden = Boolean(hidden) && !shouldKeepHeaderVisible();
+      if (nextHidden === headerHidden) return;
+      headerHidden = nextHidden;
       if (stickyTopEl) {
         stickyTopEl.classList.toggle('is-header-hidden', headerHidden);
       }
@@ -435,8 +445,11 @@
       enhanceDocument(docRoot, window.location.hash, viewData.kind !== 'deleted');
       await refreshCommentsSafe();
       if (viewData.kind === 'deleted') {
+        setHeaderHidden(false);
+        lastScrollY = 0;
         window.scrollTo(0, 0);
       } else {
+        beginProgrammaticScroll();
         preservation.restoreState(docRoot, saved, ui.highlightSourceTarget);
       }
       applySidebarData(filesData);
@@ -710,17 +723,14 @@
     }
     document.addEventListener('keydown', (event) => {
       if (event.key === 'Escape' && drawerOpen) {
+        if (document.querySelector('[role="dialog"][aria-modal="true"]:not([hidden])')) return;
         event.preventDefault();
         setDrawerOpen(false, true);
       }
     });
     document.addEventListener('focusin', (event) => {
       const target = event.target;
-      if (
-        target &&
-        typeof target.matches === 'function' &&
-        target.matches('input, textarea, select, [contenteditable="true"]')
-      ) {
+      if (isEditableElement(target) || isStickyHeaderFocused(target)) {
         setHeaderHidden(false);
       }
     });

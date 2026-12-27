@@ -515,12 +515,6 @@
     metaWrap.appendChild(btn);
   }
 
-  function readStickyOffset() {
-    const raw = window.getComputedStyle(document.documentElement).getPropertyValue('--review-sticky-offset');
-    const parsed = Number.parseFloat(raw);
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : 96;
-  }
-
   function findCommentForm(sectionEl, draftKey) {
     for (const form of sectionEl.querySelectorAll('form[data-comment-form]')) {
       if (form.dataset.commentForm === draftKey) return form;
@@ -534,7 +528,7 @@
     }
     const form = findCommentForm(sectionEl, draftKey);
     if (!form) return;
-    const stickyOffset = readStickyOffset();
+    const stickyOffset = preservation.readStickyOffset(96);
     const rect = form.getBoundingClientRect();
     if (rect.top < stickyOffset || rect.bottom > window.innerHeight) {
       if (bridge && typeof bridge.beginProgrammaticScroll === 'function') {

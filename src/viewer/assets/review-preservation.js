@@ -196,6 +196,7 @@
   window.LensReviewPreservation = {
     parseSectionKey,
     readErrorMessage,
+    readStickyOffset,
     captureDraftFields,
     restoreDraftFields,
     captureState,
