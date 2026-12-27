@@ -107,7 +107,7 @@ checkouts, three gaps break flow away from the desk:
   `LENS_STATE_DIR`, `$XDG_STATE_HOME/lens`, or `$HOME/.local/state/lens`
   (matching [`ADR-029`](../decisions/adr-029-review-workbench-boundaries.md)).
   Unknown card kinds, schemas, versions, alphas, or malformed payloads fail
-  closed without mutating stored state.
+  closed—rejecting invalid input without mutating stored state.
 
 ## Proposed Surfaces
 
@@ -257,19 +257,40 @@ Slice 3:
   explicit size error or hand off via an owner-private staged file reference
   (exact mechanism locked in Slice 3/4 architecture).
 
+### Multi-Computer Support
+
+Two multi-computer scenarios are supported cleanly without cloud relays or
+cross-machine repository syncing:
+
+- **Multiple viewing devices on one host (Slice 3):** `lens deck pair` issues
+  an independent revocable session cookie per paired browser or device, so a
+  phone, laptop, and desktop can all view one host computer's `lens deck`
+  simultaneously.
+- **Multiple agent host computers (Slice 5 — unified host switcher):** When
+  coding agents run on more than one computer (for example, a home PC and a
+  work PC), each computer continues to run its own local `lens` daemon so
+  `review` cards read local worktrees directly with zero cross-machine
+  repository syncing. Until Slice 5, each host is reachable as its own paired
+  `tailscale serve` URL; Slice 5 adds a **multi-computer host switcher** inside
+  the PWA so the user can switch across paired Tailscale computers from one
+  interface, showing per-host online/offline reachability and keeping each host
+  independent (one sleeping computer never blocks access to another awake
+  computer). Exact cross-origin authentication and PWA shell caching rules are
+  locked in Slice 5 architecture.
+
 ### Blocking `--wait` Waiter Lifecycle
 
-Ordinary `lens <path>` and `lens review` commands keep their `10s`
-acknowledgment bound
+Ordinary `lens <path>` and `lens review` commands print a URL and return
+quickly, keeping their `10s` acknowledgment bound so the terminal never hangs
 ([`quality-constraints.md`](../requirements/quality-constraints.md)). Opt-in
 long-lived waiters (`lens card push --wait` and
-`lens card wait <id> [--timeout <duration>]`) apply strictly to actionable
-**Waiting for You** cards (`review` in Slice 3, `decision` in Slice 4) and
-define explicit terminal states:
+`lens card wait <id> [--timeout <duration>]`) intentionally stay open until a
+human acts on an actionable **Waiting for You** card (`review` in Slice 3,
+`decision` in Slice 4), defining explicit terminal states:
 
 | Event | Exit & Output |
 |---|---|
-| `--wait` / `wait` invoked on passive `progress` card | Fails closed immediately with non-zero exit and `not_waitable` status (zero wait, zero state mutation on `push --wait`) |
+| `--wait` / `wait` invoked on an `Essence Progress` (`progress`) card | Fails closed immediately with non-zero exit and `not_waitable` status (`Essence Progress` cards are status-only on View 2 with no Submit/Complete action; zero wait, zero state mutation on `push --wait`) |
 | Human completes / submits card | Exit `0` with decision or export JSON on `stdout` |
 | Caller `--timeout` expires | Non-zero exit with `timeout` status |
 | Human dismisses or defers card | Non-zero exit with `dismissed` / `deferred` status |
@@ -287,6 +308,7 @@ implementation, and Gate 2 stay within the human review budget:
 | **Slice 2** | Mobile-first `lens review` (drawer, auto-hiding header, SVG zoom lightbox), distinct `Updated` Markdown section highlight, and single-column unified diff / changed-line view for unpushed code (`R6`/`R7` schema v1 preserved) | Extends [`docs/requirements/review-workbench.md`](../requirements/review-workbench.md) | Proposed |
 | **Slice 3** | Dedicated single-port `lens deck` gateway (new Layer 3 ADR for scoped `ADR-002`/`ADR-022` exception), one-time pairing cookie auth over `tailscale serve` HTTPS, PWA manifest, **Waiting for You** & **Essence Progress** views, `lens card` CLI (`{review, progress}`, fail-closed on deferred kinds and `progress --wait`), **Complete Review** action, and `--wait` lifecycle | New `docs/requirements/worktree-deck.md` | Proposed |
 | **Slice 4** | Declarative `decision` cards in `lens card` starting with `{schema: "design-blast-radius", schema_version: 1}`, interactive `Keep` / `Drop / Delegate` / `Defer to Proposal` toggles, live budget/dependency/boundary-leak checks, and decision return | New `docs/requirements/decision-cards.md` | Proposed |
+| **Slice 5** | Multi-computer host switcher in the PWA across multiple paired Tailscale Lens hosts, per-host reachability status, and offline-host independence | Extends `docs/requirements/worktree-deck.md` (or new `docs/requirements/multi-host-deck.md`) | Proposed |
 
 ## Alternatives Considered and Accepted Trade-Offs
 
@@ -298,6 +320,7 @@ implementation, and Gate 2 stay within the human review budget:
 | **Agent-pushed inbox (`lens card`)** | Lens-side Git worktree scanner & repo registry | Depends on agents invoking `lens card push`; eliminates disk crawling, repo registries, and user worktree management |
 | **Blocking `--wait` CLI** | Direct integration with Antigravity private APIs | Waiting CLI processes must handle timeouts and `service_stopped` reconnects; stays 100% agent-harness agnostic |
 | **Single-column unified diff (read-only deleted context)** | Side-by-side diff or deleted-line comment anchors | Comments anchor on surviving working-tree lines or files rather than deleted lines; stays readable on desktop/phone and keeps `R6`/`R7` schema v1 intact |
+| **Per-host local daemon + Slice 5 PWA host switcher** | Central relay syncing repos across machines | An offline computer's local worktrees stay unreachable until it wakes (other awake hosts remain usable); gains zero repository copying and zero cloud relay |
 
 ## Explicit Non-Goals
 
@@ -310,7 +333,8 @@ implementation, and Gate 2 stay within the human review budget:
   written inside target repositories.
 - No side-by-side diff view on desktop or mobile.
 - No arbitrary agent-authored HTML/JS `<script>` WebViews for decision cards.
-- No cloud hosting, hosted relay service, or public `tailscale funnel` exposure.
+- No cloud hosting, hosted relay service, cross-machine repository syncing, or
+  public `tailscale funnel` exposure.
 - No embedded chat interface, code editor, terminal manager, agent runner, or
   large language model (`LLM`) API integration inside Lens.
 - No coupling to Antigravity private APIs or internal session formats.
