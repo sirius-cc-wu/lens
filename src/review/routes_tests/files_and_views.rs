@@ -6,7 +6,7 @@ use crate::review::{
     containment::MAX_REVIEW_FILE_BYTES,
     page::diagram_key,
     test_support::{response_text, ReviewTestHarness, SnapshotBuilder, TempWorktree, TEST_TOKEN},
-    BaseObject,
+    BaseObject, BaseUnavailableReason,
 };
 
 #[tokio::test]
@@ -274,8 +274,20 @@ async fn deleted_oversized_and_binary_views_then_return_notice_json() {
     let wt = TempWorktree::new("routes-notices");
     wt.write("big.bin", &vec![b'x'; MAX_REVIEW_FILE_BYTES as usize + 1]);
     wt.write("small.bin", &[0u8, 1, 2]);
+    wt.write(
+        "docs/oversized.md",
+        &vec![b'a'; MAX_REVIEW_FILE_BYTES as usize + 1],
+    );
+    wt.write("docs/binary.md", &[0u8, b'm', b'd']);
     let ws = SnapshotBuilder::new()
-        .tracked(["big.bin", "small.bin"])
+        .tracked([
+            "big.bin",
+            "small.bin",
+            "docs/oversized.md",
+            "docs/binary.md",
+        ])
+        .modified("docs/oversized.md")
+        .modified("docs/binary.md")
         .deleted("docs/removed.md")
         .build(wt.root());
     let harness = ReviewTestHarness::new(ws);
@@ -297,6 +309,20 @@ async fn deleted_oversized_and_binary_views_then_return_notice_json() {
     assert_eq!(bin_status, StatusCode::OK);
     assert_eq!(bin_json["kind"], "binary");
     assert!(bin_json.get("base_comparison").is_none());
+
+    let (big_md_status, big_md_json) = harness
+        .get_json("/review/view/docs/oversized.md?format=json")
+        .await;
+    assert_eq!(big_md_status, StatusCode::OK);
+    assert_eq!(big_md_json["kind"], "oversized");
+    assert!(big_md_json.get("base_comparison").is_none());
+
+    let (bin_md_status, bin_md_json) = harness
+        .get_json("/review/view/docs/binary.md?format=json")
+        .await;
+    assert_eq!(bin_md_status, StatusCode::OK);
+    assert_eq!(bin_md_json["kind"], "binary");
+    assert!(bin_md_json.get("base_comparison").is_none());
     assert!(harness.git().read_base_calls().is_empty());
 }
 
@@ -447,5 +473,201 @@ async fn markdown_view_base_comparison_then_handles_modified_renamed_unchanged_s
         .await;
     assert_eq!(retry_status, StatusCode::OK);
     assert_eq!(retry_json["base_comparison"]["kind"], "markdown");
+    assert_eq!(retry_json["base_comparison"]["has_changes"], false);
+}
+
+#[tokio::test]
+async fn source_and_puml_views_then_return_source_base_comparisons_and_respect_status_precedence() {
+    let wt = TempWorktree::new("routes-source-comparison");
+    wt.write("src/service.rs", b"fn a() {}\nfn b_new() {}\nfn c() {}\n");
+    wt.write("src/renamed.rs", b"let x = 1;\nlet y = 2;\n");
+    wt.write("src/renamed_same.rs", b"let same = true;\n");
+    wt.write("src/added.rs", b"pub fn one() {}\npub fn two() {}\n");
+    wt.write(
+        "diagrams/flow.puml",
+        b"@startuml\nAlice -> Bob\nBob -> Carol\n@enduml\n",
+    );
+    wt.write("docs/schema.json", b"{\n  \"version\": 2\n}\n");
+    wt.write("src/linked.rs", b"pub const OK: bool = true;\n");
+    let ws = SnapshotBuilder::new()
+        .tracked([
+            "src/service.rs",
+            "src/renamed.rs",
+            "src/renamed_same.rs",
+            "src/added.rs",
+            "diagrams/flow.puml",
+            "docs/schema.json",
+            "src/linked.rs",
+        ])
+        .modified("src/service.rs")
+        .renamed("src/renamed.rs", "src/old_name.rs")
+        .renamed("src/renamed_same.rs", "src/old_same.rs")
+        .added("src/added.rs")
+        .modified("diagrams/flow.puml")
+        .modified("docs/schema.json")
+        .build(wt.root());
+    let harness = ReviewTestHarness::new(ws);
+    harness.git().set_base_object(
+        "src/service.rs",
+        BaseObject::Utf8Text("fn a() {}\nfn b() {}\nfn c() {}\n".to_owned()),
+    );
+    harness.git().set_base_object(
+        "src/old_name.rs",
+        BaseObject::Utf8Text("let x = 1;\nlet y = 1;\n".to_owned()),
+    );
+    harness.git().set_base_object(
+        "src/old_same.rs",
+        BaseObject::Utf8Text("let same = true;\n".to_owned()),
+    );
+    harness
+        .git()
+        .set_base_object("src/added.rs", BaseObject::Absent);
+    harness.git().set_base_object(
+        "diagrams/flow.puml",
+        BaseObject::Utf8Text("@startuml\nAlice -> Bob\n@enduml\n".to_owned()),
+    );
+    harness.git().set_base_object(
+        "docs/schema.json",
+        BaseObject::Utf8Text("{\n  \"version\": 1\n}\n".to_owned()),
+    );
+
+    let (linked_status, linked_json) = harness
+        .get_json("/review/view/src/linked.rs?format=json")
+        .await;
+    assert_eq!(linked_status, StatusCode::OK);
+    assert_eq!(linked_json["base_comparison"]["kind"], "source");
+    assert_eq!(linked_json["base_comparison"]["has_changes"], false);
+    assert!(harness.git().read_base_calls().is_empty());
+
+    let (mod_status, mod_json) = harness
+        .get_json("/review/view/src/service.rs?format=json")
+        .await;
+    assert_eq!(mod_status, StatusCode::OK);
+    assert_eq!(mod_json["base_comparison"]["kind"], "source");
+    assert_eq!(mod_json["base_comparison"]["has_changes"], true);
+    assert_eq!(
+        mod_json["base_comparison"]["changed_new_lines"],
+        serde_json::json!([2])
+    );
+
+    let mod_html = response_text(harness.get("/review/view/src/service.rs").await).await;
+    assert!(mod_html.contains(r#"data-active-status="modified""#));
+
+    let (ren_status, ren_json) = harness
+        .get_json("/review/view/src/renamed.rs?format=json")
+        .await;
+    assert_eq!(ren_status, StatusCode::OK);
+    assert_eq!(ren_json["base_comparison"]["kind"], "source");
+    assert_eq!(ren_json["base_comparison"]["has_changes"], true);
+    assert!(harness
+        .git()
+        .read_base_calls()
+        .iter()
+        .any(|(_, path)| path == "src/old_name.rs"));
+
+    let (ren_same_status, ren_same_json) = harness
+        .get_json("/review/view/src/renamed_same.rs?format=json")
+        .await;
+    assert_eq!(ren_same_status, StatusCode::OK);
+    assert_eq!(ren_same_json["base_comparison"]["kind"], "source");
+    assert_eq!(ren_same_json["base_comparison"]["has_changes"], false);
+
+    let (added_status, added_json) = harness
+        .get_json("/review/view/src/added.rs?format=json")
+        .await;
+    assert_eq!(added_status, StatusCode::OK);
+    assert_eq!(added_json["base_comparison"]["kind"], "source");
+    assert_eq!(added_json["base_comparison"]["has_changes"], true);
+    assert_eq!(
+        added_json["base_comparison"]["changed_new_lines"],
+        serde_json::json!([1, 2])
+    );
+
+    let (puml_status, puml_json) = harness
+        .get_json("/review/view/diagrams/flow.puml?format=json")
+        .await;
+    assert_eq!(puml_status, StatusCode::OK);
+    assert_eq!(puml_json["kind"], "plantuml");
+    assert_eq!(puml_json["base_comparison"]["kind"], "source");
+    assert_eq!(puml_json["base_comparison"]["has_changes"], true);
+    assert_eq!(
+        puml_json["base_comparison"]["changed_new_lines"],
+        serde_json::json!([3])
+    );
+
+    let (schema_status, schema_json) = harness
+        .get_json("/review/view/docs/schema.json?format=json")
+        .await;
+    assert_eq!(schema_status, StatusCode::OK);
+    assert_eq!(schema_json["kind"], "source");
+    assert_eq!(schema_json["base_comparison"]["kind"], "source");
+    assert_eq!(schema_json["base_comparison"]["has_changes"], true);
+
+    let unauth_res = harness
+        .get("/review/view/../../outside.rs?format=json&snapshot_id=999")
+        .await;
+    assert_eq!(unauth_res.status(), StatusCode::NOT_FOUND);
+
+    let (conflict_status, conflict_json) = harness
+        .get_json("/review/view/src/service.rs?format=json&snapshot_id=999")
+        .await;
+    assert_eq!(conflict_status, StatusCode::CONFLICT);
+    assert_eq!(conflict_json["error"], "snapshot_mismatch");
+}
+
+#[tokio::test]
+async fn source_view_unavailable_base_then_reports_reason_and_retries_after_git_error() {
+    let wt = TempWorktree::new("routes-source-unavailable");
+    wt.write("src/bin.rs", b"pub fn ok() {}\n");
+    wt.write("src/big.rs", b"pub fn ok() {}\n");
+    wt.write("src/sym.rs", b"pub fn ok() {}\n");
+    wt.write("src/err.rs", b"pub fn ok() {}\n");
+    let ws = SnapshotBuilder::new()
+        .tracked(["src/bin.rs", "src/big.rs", "src/sym.rs", "src/err.rs"])
+        .modified("src/bin.rs")
+        .modified("src/big.rs")
+        .modified("src/sym.rs")
+        .modified("src/err.rs")
+        .build(wt.root());
+    let harness = ReviewTestHarness::new(ws);
+    harness.git().set_base_object(
+        "src/bin.rs",
+        BaseObject::Unavailable(BaseUnavailableReason::Binary),
+    );
+    harness.git().set_base_object(
+        "src/big.rs",
+        BaseObject::Unavailable(BaseUnavailableReason::Oversized),
+    );
+    harness.git().set_base_object(
+        "src/sym.rs",
+        BaseObject::Unavailable(BaseUnavailableReason::NonRegular),
+    );
+    harness
+        .git()
+        .set_base_error("src/err.rs", "git cat-file failed");
+
+    for (path, expected_reason) in [
+        ("src/bin.rs", "binary"),
+        ("src/big.rs", "oversized"),
+        ("src/sym.rs", "non_regular"),
+        ("src/err.rs", "git_error"),
+    ] {
+        let (status, json) = harness
+            .get_json(&format!("/review/view/{path}?format=json"))
+            .await;
+        assert_eq!(status, StatusCode::OK, "path {path}");
+        assert_eq!(json["base_comparison"]["kind"], "unavailable");
+        assert_eq!(json["base_comparison"]["reason"], expected_reason);
+    }
+
+    harness.git().set_base_object(
+        "src/err.rs",
+        BaseObject::Utf8Text("pub fn ok() {}\n".to_owned()),
+    );
+    let (retry_status, retry_json) = harness
+        .get_json("/review/view/src/err.rs?format=json")
+        .await;
+    assert_eq!(retry_status, StatusCode::OK);
+    assert_eq!(retry_json["base_comparison"]["kind"], "source");
     assert_eq!(retry_json["base_comparison"]["has_changes"], false);
 }

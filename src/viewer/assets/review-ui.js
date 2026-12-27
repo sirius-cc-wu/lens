@@ -68,13 +68,14 @@
     }
   }
 
-  function bindPlantUmlToggles(root) {
+  function bindPlantUmlToggles(root, onModeChange) {
     for (const view of root.querySelectorAll('[data-puml-view]')) {
       if (view.dataset.pumlBound) continue;
       view.dataset.pumlBound = '1';
       for (const tab of view.querySelectorAll('[data-puml-tab]')) {
         tab.addEventListener('click', () => {
           setPlantUmlMode(view, tab.dataset.pumlTab);
+          if (typeof onModeChange === 'function') onModeChange(tab.dataset.pumlTab);
         });
       }
     }
@@ -87,31 +88,40 @@
     if (!hash) return false;
     const match = hash.match(/^#L(\d+)(?:-L(\d+))?$/);
     if (!match) return false;
-    const rows = root.querySelectorAll('.source-table tbody tr');
+    const rows = root.querySelectorAll(
+      '.source-table tbody tr[data-commentable-line], .source-table tbody tr[id^="L"]',
+    );
     if (rows.length === 0) return false;
 
     const pumlView = root.querySelector('[data-puml-view]');
     if (pumlView) setPlantUmlMode(pumlView, 'source');
 
+    let maxLine = 0;
+    for (const row of rows) {
+      const rawLine = row.dataset.commentableLine || (row.id ? row.id.slice(1) : '');
+      const parsed = Number.parseInt(rawLine, 10);
+      if (Number.isFinite(parsed) && parsed > maxLine) maxLine = parsed;
+    }
+    if (maxLine < 1) return false;
+
     const start = Number.parseInt(match[1], 10);
     const end = match[2]
-      ? Math.min(Number.parseInt(match[2], 10), rows.length)
-      : Math.min(start, rows.length);
+      ? Math.min(Number.parseInt(match[2], 10), maxLine)
+      : Math.min(start, maxLine);
     if (!Number.isFinite(start) || !Number.isFinite(end) || start < 1 || start > end) {
       return false;
     }
 
-    let matchedAny = false;
+    let firstRow = null;
     for (let line = start; line <= end; line += 1) {
-      const row = root.querySelector(`#L${line}`);
+      const row = root.querySelector(`tr#L${line}`);
       if (row) {
         row.classList.add('source-line-targeted');
-        matchedAny = true;
+        if (!firstRow) firstRow = row;
       }
     }
-    if (!matchedAny) return false;
-    const firstRow = root.querySelector(`#L${start}`);
-    if (firstRow && typeof firstRow.scrollIntoView === 'function') {
+    if (!firstRow) return false;
+    if (typeof firstRow.scrollIntoView === 'function') {
       firstRow.scrollIntoView({ block: 'center' });
     }
     return true;
@@ -536,6 +546,7 @@
     computeFileButtonState,
     sectionStatusesFromDom,
     applyButtonState,
+    setPlantUmlMode,
     bindPlantUmlToggles,
     highlightSourceTarget,
     scrollToFragment,

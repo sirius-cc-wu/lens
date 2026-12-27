@@ -8,6 +8,8 @@
   let currentDocRoot = null;
   let changedOnly = false;
   let lastChangedIndex = -1;
+  let preferredSourceMode = null;
+  let sourceState = null;
 
   function readEmbeddedComparison() {
     const el = document.getElementById('review-base-comparison');
@@ -101,14 +103,67 @@
     return badge;
   }
 
-  function ensureSectionBody(sectionEl) {
-    return sectionEl.querySelector(':scope > .review-section-body');
-  }
-
   function linePrefixForKind(kind) {
     if (kind === 'added') return '+';
     if (kind === 'removed') return '-';
     return ' ';
+  }
+
+  function appendUnifiedHunkRows(tbody, hunks, options) {
+    const commentable = Boolean(options && options.commentable);
+    const diffLineSet = commentable ? new Set() : null;
+    for (const hunk of Array.isArray(hunks) ? hunks : []) {
+      const headerRow = document.createElement('tr');
+      headerRow.className = 'review-diff-hunk-row';
+      const headerCell = document.createElement('td');
+      headerCell.colSpan = 3;
+      headerCell.className = 'review-diff-hunk-header';
+      headerCell.textContent = `@@ -${hunk.old_start},${hunk.old_count} +${hunk.new_start},${hunk.new_count} @@`;
+      headerRow.appendChild(headerCell);
+      tbody.appendChild(headerRow);
+
+      const lines = Array.isArray(hunk.lines) ? hunk.lines : [];
+      for (const line of lines) {
+        const kind = line.kind || 'context';
+        const tr = document.createElement('tr');
+        tr.className = `review-diff-line review-diff-line-${kind}`;
+
+        const oldNum = document.createElement('td');
+        oldNum.className = 'review-diff-old-num';
+        oldNum.textContent =
+          line.old_line !== null && line.old_line !== undefined ? String(line.old_line) : '';
+
+        const newNum = document.createElement('td');
+        newNum.className = 'review-diff-new-num';
+        const hasNewLine = line.new_line !== null && line.new_line !== undefined;
+        if (commentable && kind !== 'removed' && hasNewLine) {
+          const lineStr = String(line.new_line);
+          const parsedLine = Number.parseInt(lineStr, 10);
+          tr.id = `L${lineStr}`;
+          tr.dataset.commentableLine = lineStr;
+          if (Number.isFinite(parsedLine) && parsedLine >= 1) {
+            diffLineSet.add(parsedLine);
+          }
+          newNum.className = 'review-diff-new-num line-num';
+          const anchor = document.createElement('a');
+          anchor.href = `#L${lineStr}`;
+          anchor.textContent = lineStr;
+          newNum.appendChild(anchor);
+        } else if (!commentable) {
+          newNum.textContent = hasNewLine ? String(line.new_line) : '';
+        }
+
+        const code = document.createElement('td');
+        code.className = 'review-diff-code';
+        code.textContent = `${linePrefixForKind(kind)}${line.text || ''}`;
+
+        tr.appendChild(oldNum);
+        tr.appendChild(newNum);
+        tr.appendChild(code);
+        tbody.appendChild(tr);
+      }
+    }
+    return diffLineSet;
   }
 
   function buildUnifiedDiffTable(hunks) {
@@ -127,42 +182,7 @@
       emptyRow.appendChild(emptyCell);
       tbody.appendChild(emptyRow);
     } else {
-      for (const hunk of hunks) {
-        const headerRow = document.createElement('tr');
-        headerRow.className = 'review-diff-hunk-row';
-        const headerCell = document.createElement('td');
-        headerCell.colSpan = 3;
-        headerCell.className = 'review-diff-hunk-header';
-        headerCell.textContent = `@@ -${hunk.old_start},${hunk.old_count} +${hunk.new_start},${hunk.new_count} @@`;
-        headerRow.appendChild(headerCell);
-        tbody.appendChild(headerRow);
-
-        const lines = Array.isArray(hunk.lines) ? hunk.lines : [];
-        for (const line of lines) {
-          const kind = line.kind || 'context';
-          const tr = document.createElement('tr');
-          tr.className = `review-diff-line review-diff-line-${kind}`;
-
-          const oldNum = document.createElement('td');
-          oldNum.className = 'review-diff-old-num';
-          oldNum.textContent =
-            line.old_line !== null && line.old_line !== undefined ? String(line.old_line) : '';
-
-          const newNum = document.createElement('td');
-          newNum.className = 'review-diff-new-num';
-          newNum.textContent =
-            line.new_line !== null && line.new_line !== undefined ? String(line.new_line) : '';
-
-          const code = document.createElement('td');
-          code.className = 'review-diff-code';
-          code.textContent = `${linePrefixForKind(kind)}${line.text || ''}`;
-
-          tr.appendChild(oldNum);
-          tr.appendChild(newNum);
-          tr.appendChild(code);
-          tbody.appendChild(tr);
-        }
-      }
+      appendUnifiedHunkRows(tbody, hunks, { commentable: false });
     }
 
     table.appendChild(tbody);
@@ -171,7 +191,7 @@
   }
 
   function toggleSectionDiff(sectionEl, button, hunks) {
-    const bodyEl = ensureSectionBody(sectionEl);
+    const bodyEl = sectionEl.querySelector(':scope > .review-section-body');
     if (!bodyEl) return;
     const enteringDiff = sectionEl.dataset.diffMode !== 'diff';
     let diffView = sectionEl.querySelector(':scope > .review-section-diff-view');
@@ -293,9 +313,177 @@
   function removeHeaderControls(metaWrap) {
     if (!metaWrap) return;
     for (const node of metaWrap.querySelectorAll(
-      '[data-changed-only-toggle], [data-next-changed-btn]',
+      '[data-changed-only-toggle], [data-next-changed-btn], [data-source-view-controls]',
     )) {
       node.remove();
+    }
+  }
+
+  function tagFullSourceRows(fullTable, changedLineSet) {
+    let maxLine = 0;
+    for (const row of fullTable.querySelectorAll('tbody tr.source-line[id^="L"]')) {
+      const lineStr = row.id.slice(1);
+      const parsed = Number.parseInt(lineStr, 10);
+      if (!Number.isFinite(parsed) || parsed < 1) continue;
+      row.dataset.commentableLine = lineStr;
+      if (changedLineSet && changedLineSet.has(parsed)) {
+        row.dataset.lineChanged = '1';
+        row.classList.add('source-line-changed');
+      }
+      if (parsed > maxLine) maxLine = parsed;
+    }
+    return maxLine;
+  }
+
+  function buildSourceDiffTable(hunks) {
+    const table = document.createElement('table');
+    table.className = 'source-table review-diff-table review-source-diff-table';
+    table.dataset.sourceViewMode = 'diff';
+    const tbody = document.createElement('tbody');
+    const diffLineSet = appendUnifiedHunkRows(tbody, hunks, { commentable: true });
+    table.appendChild(tbody);
+    return { table, diffLineSet };
+  }
+
+  function clearTargetedRows(table) {
+    if (!table) return;
+    for (const row of table.querySelectorAll('tr.source-line-targeted')) {
+      row.classList.remove('source-line-targeted');
+    }
+  }
+
+  function updateSourceTogglePressed() {
+    if (!sourceState || !sourceState.toggleEl) return;
+    for (const btn of sourceState.toggleEl.querySelectorAll('[data-source-view-toggle]')) {
+      btn.setAttribute(
+        'aria-pressed',
+        btn.dataset.sourceViewToggle === sourceState.sourceMode ? 'true' : 'false',
+      );
+    }
+  }
+
+  function setSourceViewMode(mode) {
+    if (!sourceState || !sourceState.hasSourceToggle) return;
+    if (mode !== 'diff' && mode !== 'full') return;
+    if (sourceState.sourceMode === mode) return;
+    const drafts =
+      preservation && typeof preservation.captureDraftFields === 'function'
+        ? preservation.captureDraftFields(sourceState.sourceContent)
+        : null;
+    const outgoingTable =
+      sourceState.sourceMode === 'diff' ? sourceState.diffTable : sourceState.fullTable;
+    clearTargetedRows(outgoingTable);
+    preferredSourceMode = mode;
+    sourceState.sourceMode = mode;
+    const targetTable = mode === 'diff' ? sourceState.diffTable : sourceState.fullTable;
+    sourceState.sourceContent.replaceChildren(targetTable);
+    updateSourceTogglePressed();
+    if (bridge && typeof bridge.onSourceModeChanged === 'function') {
+      bridge.onSourceModeChanged();
+    }
+    if (preservation && drafts && typeof preservation.restoreDraftFields === 'function') {
+      preservation.restoreDraftFields(sourceState.sourceContent, drafts);
+    }
+  }
+
+  function buildSourceViewToggle(initialMode) {
+    const group = document.createElement('div');
+    group.className = 'review-source-view-toggle';
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', 'Source view mode');
+    group.dataset.sourceViewControls = '1';
+
+    for (const [mode, label] of [
+      ['diff', 'Diff'],
+      ['full', 'Full File'],
+    ]) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'review-comment-btn review-source-view-btn';
+      btn.dataset.sourceViewToggle = mode;
+      btn.setAttribute('aria-pressed', initialMode === mode ? 'true' : 'false');
+      btn.textContent = label;
+      btn.addEventListener('click', () => {
+        setSourceViewMode(mode);
+      });
+      group.appendChild(btn);
+    }
+    return group;
+  }
+
+  function isPlantUmlSourceActive(root) {
+    const pumlView = root ? root.querySelector('[data-puml-view]') : null;
+    if (!pumlView) return true;
+    const sourcePanel = pumlView.querySelector('[data-puml-panel="source"]');
+    return !sourcePanel || !sourcePanel.hidden;
+  }
+
+  function syncPlantUmlTab(mode) {
+    if (!sourceState || sourceState.activeKind !== 'plantuml' || !sourceState.toggleEl) return;
+    sourceState.toggleEl.hidden = mode !== 'source';
+  }
+
+  function enhanceSourceDocument(root, comparison, meta) {
+    const metaWrap = document.getElementById('review-file-meta-wrap');
+    removeHeaderControls(metaWrap);
+    sourceState = null;
+
+    if (comparison && comparison.kind === 'unavailable') {
+      root.insertBefore(buildUnavailableNotice(comparison), root.firstChild);
+    }
+
+    const sourceContent = root.querySelector('.source-content');
+    const fullTable = sourceContent ? sourceContent.querySelector('table.source-table') : null;
+    if (!sourceContent || !fullTable) return;
+
+    fullTable.dataset.sourceViewMode = 'full';
+    const isSourceComparison = Boolean(comparison && comparison.kind === 'source');
+    const changedLineSet =
+      isSourceComparison && Array.isArray(comparison.changed_new_lines)
+        ? new Set(
+            comparison.changed_new_lines
+              .map((lineNo) => Number.parseInt(String(lineNo), 10))
+              .filter((parsed) => Number.isFinite(parsed) && parsed >= 1),
+          )
+        : null;
+    const fullLineCount = tagFullSourceRows(fullTable, changedLineSet);
+    const activeKind = meta && meta.kind ? meta.kind : 'source';
+    const activeStatus = meta && meta.status ? meta.status : '';
+
+    sourceState = {
+      fullTable,
+      diffTable: null,
+      diffLineSet: null,
+      sourceContent,
+      fullLineCount,
+      sourceMode: 'full',
+      hasSourceToggle: false,
+      activeKind,
+      toggleEl: null,
+    };
+
+    if (!isSourceComparison || !comparison.has_changes) return;
+
+    const { table: diffTable, diffLineSet } = buildSourceDiffTable(comparison.hunks);
+    const initialMode = preferredSourceMode || (activeStatus === 'added' ? 'full' : 'diff');
+    sourceState.diffTable = diffTable;
+    sourceState.diffLineSet = diffLineSet;
+    sourceState.sourceMode = initialMode;
+    sourceState.hasSourceToggle = true;
+
+    const targetTable = initialMode === 'diff' ? diffTable : fullTable;
+    if (sourceContent.firstChild !== targetTable || sourceContent.childNodes.length !== 1) {
+      sourceContent.replaceChildren(targetTable);
+    }
+
+    if (metaWrap) {
+      const toggleEl = buildSourceViewToggle(initialMode);
+      if (activeKind === 'plantuml') {
+        toggleEl.hidden = !isPlantUmlSourceActive(root);
+      }
+      const anchor = metaWrap.querySelector('[data-add-file-comment], [data-mark-file-reviewed]');
+      metaWrap.insertBefore(toggleEl, anchor || null);
+      sourceState.toggleEl = toggleEl;
     }
   }
 
@@ -335,10 +523,20 @@
     }
   }
 
-  function enhanceDocument(root, comparison) {
+  function enhanceDocument(root, comparison, meta) {
     currentDocRoot = root;
     currentComparison = comparison && typeof comparison === 'object' ? comparison : null;
     clearDiffArtifacts(root);
+    sourceState = null;
+
+    const activeKind = meta && meta.kind ? meta.kind : '';
+    if (activeKind === 'source' || activeKind === 'plantuml') {
+      changedOnly = false;
+      lastChangedIndex = -1;
+      applyChangedOnlyState();
+      enhanceSourceDocument(root, currentComparison, meta);
+      return;
+    }
 
     if (!currentComparison || currentComparison.kind !== 'markdown') {
       changedOnly = false;
@@ -392,7 +590,34 @@
   }
 
   function revealFragmentTarget(root, hash) {
-    if (!changedOnly || !root || !hash || /^#L\d+/.test(hash)) return;
+    if (!root || !hash) return;
+    const lineMatch = hash.match(/^#L(\d+)(?:-L(\d+))?$/);
+    if (lineMatch) {
+      const pumlView = root.querySelector('[data-puml-view]');
+      if (pumlView) {
+        if (window.LensReviewUi && typeof window.LensReviewUi.setPlantUmlMode === 'function') {
+          window.LensReviewUi.setPlantUmlMode(pumlView, 'source');
+        }
+        syncPlantUmlTab('source');
+      }
+      if (sourceState && sourceState.hasSourceToggle && sourceState.sourceMode === 'diff') {
+        const start = Number.parseInt(lineMatch[1], 10);
+        const upper = sourceState.fullLineCount > 0 ? sourceState.fullLineCount : start;
+        const end = lineMatch[2]
+          ? Math.min(Number.parseInt(lineMatch[2], 10), upper)
+          : Math.min(start, upper);
+        if (Number.isFinite(start) && Number.isFinite(end) && start >= 1 && start <= end) {
+          for (let line = start; line <= end; line += 1) {
+            if (!sourceState.diffLineSet || !sourceState.diffLineSet.has(line)) {
+              setSourceViewMode('full');
+              break;
+            }
+          }
+        }
+      }
+      return;
+    }
+    if (!changedOnly) return;
     let id;
     try {
       id = decodeURIComponent(hash.slice(1));
@@ -411,6 +636,8 @@
   function resetForNavigation() {
     changedOnly = false;
     lastChangedIndex = -1;
+    preferredSourceMode = null;
+    sourceState = null;
     applyChangedOnlyState();
   }
 
@@ -428,8 +655,8 @@
     attach,
     readEmbeddedComparison,
     enhanceDocument,
-    decorateHeader,
     revealFragmentTarget,
+    syncPlantUmlTab,
     clearComparison,
   };
 })();

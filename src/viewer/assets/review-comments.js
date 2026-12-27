@@ -591,9 +591,9 @@
       table.addEventListener('click', (event) => {
         const link = event.target.closest('td.line-num a');
         if (!link || !bridge || bridge.getBranchFrozen()) return;
-        const row = link.closest('tr[id^="L"]');
+        const row = link.closest('tr[data-commentable-line]');
         if (!row) return;
-        const clicked = Number.parseInt(row.id.slice(1), 10);
+        const clicked = Number.parseInt(row.dataset.commentableLine, 10);
         if (!Number.isFinite(clicked) || clicked < 1) return;
         event.preventDefault();
         let start = clicked;
@@ -697,13 +697,13 @@
       }
       const lineNumbers = Array.from(byEndLine.keys()).sort((a, b) => a - b);
       for (const lineNo of lineNumbers) {
-        const row = tbody.querySelector(`tr#L${lineNo}`);
+        const row = tbody.querySelector(`tr[data-commentable-line="${lineNo}"]`);
         if (!row) continue;
         const bucket = byEndLine.get(lineNo);
         const tr = document.createElement('tr');
         tr.className = 'review-line-comments-row';
         const td = document.createElement('td');
-        td.colSpan = 2;
+        td.colSpan = Math.max(1, row.cells ? row.cells.length : 2);
         for (const comment of bucket.comments) {
           td.appendChild(buildCommentCard(comment));
         }

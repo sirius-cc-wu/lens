@@ -121,6 +121,11 @@ pub(crate) enum BaseComparison {
         sections: BTreeMap<String, MarkdownSectionComparison>,
         removed_sections: Vec<RemovedSection>,
     },
+    Source {
+        has_changes: bool,
+        hunks: Vec<UnifiedHunk>,
+        changed_new_lines: Vec<usize>,
+    },
     Unavailable {
         reason: BaseUnavailableWireReason,
         message: String,
@@ -145,6 +150,14 @@ impl BaseComparison {
                     .sum();
                 sec_bytes + rem_bytes + 48
             }
+            Self::Source {
+                hunks,
+                changed_new_lines,
+                ..
+            } => {
+                let hunk_bytes: usize = hunks.iter().map(UnifiedHunk::estimated_bytes).sum();
+                hunk_bytes + changed_new_lines.len() * std::mem::size_of::<usize>() + 48
+            }
             Self::Unavailable { message, .. } => message.len() + 32,
         }
     }
@@ -157,6 +170,59 @@ pub(crate) fn unavailable_base_comparison(
     BaseComparison::Unavailable {
         reason,
         message: message.into(),
+    }
+}
+
+fn unavailable_from_base_reason(reason: BaseUnavailableReason) -> BaseComparison {
+    let message = match reason {
+        BaseUnavailableReason::NonRegular => "Base entry is not a regular file.",
+        BaseUnavailableReason::Oversized => "Base entry exceeds the 2 MB size limit.",
+        BaseUnavailableReason::Binary => "Base entry is binary or invalid UTF-8.",
+    };
+    unavailable_base_comparison(reason.into(), message)
+}
+
+pub(crate) fn unchanged_source_comparison() -> BaseComparison {
+    BaseComparison::Source {
+        has_changes: false,
+        hunks: Vec::new(),
+        changed_new_lines: Vec::new(),
+    }
+}
+
+fn collect_changed_new_lines(hunks: &[UnifiedHunk]) -> Vec<usize> {
+    hunks
+        .iter()
+        .flat_map(|hunk| hunk.lines.iter())
+        .filter(|line| line.kind == DiffLineKind::Added)
+        .filter_map(|line| line.new_line)
+        .collect()
+}
+
+pub(crate) fn compare_source_with_base(
+    working_text: &str,
+    base_object: &BaseObject,
+) -> BaseComparison {
+    match base_object {
+        BaseObject::Unavailable(reason) => unavailable_from_base_reason(*reason),
+        BaseObject::Absent => {
+            let hunks = build_added_hunks(working_text);
+            let changed_new_lines = collect_changed_new_lines(&hunks);
+            BaseComparison::Source {
+                has_changes: !hunks.is_empty(),
+                hunks,
+                changed_new_lines,
+            }
+        }
+        BaseObject::Utf8Text(base_text) => {
+            let hunks = build_unified_hunks(base_text, working_text, CONTEXT_LINES);
+            let changed_new_lines = collect_changed_new_lines(&hunks);
+            BaseComparison::Source {
+                has_changes: !hunks.is_empty(),
+                hunks,
+                changed_new_lines,
+            }
+        }
     }
 }
 
@@ -184,14 +250,7 @@ pub(crate) fn compare_markdown_with_base(
     base_object: &BaseObject,
 ) -> BaseComparison {
     match base_object {
-        BaseObject::Unavailable(reason) => {
-            let message = match reason {
-                BaseUnavailableReason::NonRegular => "Base entry is not a regular file.",
-                BaseUnavailableReason::Oversized => "Base entry exceeds the 2 MB size limit.",
-                BaseUnavailableReason::Binary => "Base entry is binary or invalid UTF-8.",
-            };
-            unavailable_base_comparison((*reason).into(), message)
-        }
+        BaseObject::Unavailable(reason) => unavailable_from_base_reason(*reason),
         BaseObject::Absent => {
             let mut sections = BTreeMap::new();
             for wt_sec in working_sections {
@@ -713,6 +772,129 @@ mod tests {
         ] {
             let cmp =
                 compare_markdown_with_base(working, &wt_sections, &BaseObject::Unavailable(reason));
+            assert!(matches!(
+                cmp,
+                BaseComparison::Unavailable { reason: actual, .. } if actual == expected
+            ));
+            assert!(cmp.estimated_bytes() > 0);
+        }
+    }
+
+    #[test]
+    fn modified_source_then_emits_three_context_lines_and_changed_new_lines() {
+        let base = (1..=12)
+            .map(|n| format!("line {n}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        let working = base
+            .replace("line 5\n", "line 5 updated\n")
+            .replace("line 6\n", "line 6 updated\n");
+
+        let comparison = compare_source_with_base(&working, &BaseObject::Utf8Text(base));
+        let BaseComparison::Source {
+            has_changes,
+            ref hunks,
+            ref changed_new_lines,
+        } = comparison
+        else {
+            panic!("expected source comparison");
+        };
+        assert!(has_changes);
+        assert_eq!(hunks.len(), 1);
+        assert_eq!(hunks[0].old_start, 2);
+        assert_eq!(hunks[0].old_count, 8);
+        assert_eq!(hunks[0].new_start, 2);
+        assert_eq!(hunks[0].new_count, 8);
+        assert_eq!(changed_new_lines, &vec![5, 6]);
+        assert!(comparison.estimated_bytes() > 0);
+    }
+
+    #[test]
+    fn pure_deletion_source_hunk_then_reports_changes_with_empty_changed_new_lines() {
+        let base = "alpha\nbeta\ngamma\ndelta\n";
+        let working = "alpha\ndelta\n";
+
+        let comparison = compare_source_with_base(working, &BaseObject::Utf8Text(base.into()));
+        let BaseComparison::Source {
+            has_changes,
+            hunks,
+            changed_new_lines,
+        } = comparison
+        else {
+            panic!("expected source comparison");
+        };
+        assert!(has_changes);
+        assert_eq!(hunks.len(), 1);
+        assert!(changed_new_lines.is_empty());
+        assert!(hunks[0]
+            .lines
+            .iter()
+            .any(|line| line.kind == DiffLineKind::Removed && line.new_line.is_none()));
+    }
+
+    #[test]
+    fn added_source_object_then_marks_every_line_added_with_sequential_new_lines() {
+        let working = "first\nsecond\nthird\n";
+
+        let comparison = compare_source_with_base(working, &BaseObject::Absent);
+        let BaseComparison::Source {
+            has_changes,
+            hunks,
+            changed_new_lines,
+        } = comparison
+        else {
+            panic!("expected source comparison");
+        };
+        assert!(has_changes);
+        assert_eq!(hunks.len(), 1);
+        assert_eq!(changed_new_lines, vec![1, 2, 3]);
+        assert!(hunks[0]
+            .lines
+            .iter()
+            .all(|line| line.kind == DiffLineKind::Added && line.old_line.is_none()));
+    }
+
+    #[test]
+    fn empty_added_source_object_then_reports_no_changes() {
+        let comparison = compare_source_with_base("", &BaseObject::Absent);
+        assert_eq!(
+            comparison,
+            BaseComparison::Source {
+                has_changes: false,
+                hunks: Vec::new(),
+                changed_new_lines: Vec::new(),
+            }
+        );
+    }
+
+    #[test]
+    fn identical_and_crlf_source_text_then_report_no_changes() {
+        let base = "one\r\ntwo\r\nthree\r\n";
+        let working = "one\ntwo\nthree\n";
+
+        let comparison = compare_source_with_base(working, &BaseObject::Utf8Text(base.into()));
+        assert_eq!(comparison, unchanged_source_comparison());
+        assert!(comparison.estimated_bytes() > 0);
+    }
+
+    #[test]
+    fn unavailable_source_base_objects_then_map_to_wire_reasons_and_estimate_bytes() {
+        for (reason, expected) in [
+            (
+                BaseUnavailableReason::NonRegular,
+                BaseUnavailableWireReason::NonRegular,
+            ),
+            (
+                BaseUnavailableReason::Oversized,
+                BaseUnavailableWireReason::Oversized,
+            ),
+            (
+                BaseUnavailableReason::Binary,
+                BaseUnavailableWireReason::Binary,
+            ),
+        ] {
+            let cmp = compare_source_with_base("fn main() {}\n", &BaseObject::Unavailable(reason));
             assert!(matches!(
                 cmp,
                 BaseComparison::Unavailable { reason: actual, .. } if actual == expected

@@ -16,6 +16,7 @@
       pendingBranch: shell.dataset.pendingBranch || '',
       activePath: shell.dataset.activePath || '',
       activeKind: shell.dataset.activeKind || '',
+      activeStatus: shell.dataset.activeStatus || '',
     };
 
     function writeDataset(key, value) {
@@ -35,6 +36,7 @@
       get pendingBranch() { return state.pendingBranch; },
       get activePath() { return state.activePath; },
       get activeKind() { return state.activeKind; },
+      get activeStatus() { return state.activeStatus; },
       commitSnapshot(snapshotId, headSha) {
         state.snapshotId = String(snapshotId);
         state.headSha = headSha || state.headSha;
@@ -69,18 +71,26 @@
         state.activeKind = kind || '';
         shell.dataset.activeKind = state.activeKind;
       },
-      setActiveFile(path, kind) {
+      setActiveStatus(status) {
+        state.activeStatus = status || '';
+        writeDataset('activeStatus', state.activeStatus);
+      },
+      setActiveFile(path, kind, status) {
         state.activePath = path || '';
         state.activeKind = kind || '';
+        state.activeStatus = status || '';
         shell.dataset.activePath = state.activePath;
         shell.dataset.activeKind = state.activeKind;
+        writeDataset('activeStatus', state.activeStatus);
         delete shell.dataset.activeRevision;
       },
       clearActiveFile() {
         state.activePath = '';
         state.activeKind = '';
+        state.activeStatus = '';
         delete shell.dataset.activePath;
         delete shell.dataset.activeKind;
+        delete shell.dataset.activeStatus;
         delete shell.dataset.activeRevision;
       },
       isActiveMarkdown(path, snapshotId) {
@@ -291,9 +301,17 @@
           );
         },
       });
-      if (diffUI) diffUI.enhanceDocument(root, baseComparison);
+      if (diffUI) {
+        diffUI.enhanceDocument(root, baseComparison, {
+          kind: viewState.activeKind,
+          status: viewState.activeStatus,
+        });
+      }
       if (media) media.bindPlantUmlDiagrams(root);
-      ui.bindPlantUmlToggles(root);
+      ui.bindPlantUmlToggles(root, (mode) => {
+        if (diffUI) diffUI.syncPlantUmlTab(mode);
+        syncStickyOffset();
+      });
       if (commentsUI) commentsUI.enhanceDocument(root);
       if (media) {
         media.renderMath(root);
@@ -444,6 +462,7 @@
       const viewData = await viewRes.json();
       commitActiveSnapshot(viewData.snapshot_id, filesData.head_sha || viewData.head_sha);
       viewState.setActiveKind(viewData.kind);
+      viewState.setActiveStatus(viewData.status || '');
       renderBanners();
       updateHeader(viewData);
       if (media) media.revokeMermaidBlobUrls(docRoot);
@@ -461,7 +480,10 @@
         window.scrollTo(0, 0);
       } else {
         beginProgrammaticScroll();
-        preservation.restoreState(docRoot, saved, ui.highlightSourceTarget);
+        preservation.restoreState(docRoot, saved, (targetRoot, hash) => {
+          if (diffUI) diffUI.revealFragmentTarget(targetRoot, hash);
+          return ui.highlightSourceTarget(targetRoot, hash);
+        });
       }
       applySidebarData(filesData);
 
@@ -679,7 +701,7 @@
         if (requestId !== navigationId) return;
         viewState.commitSnapshot(data.snapshot_id, data.head_sha);
         if (diffUI && data.path !== viewState.activePath) diffUI.clearComparison();
-        viewState.setActiveFile(data.path, data.kind);
+        viewState.setActiveFile(data.path, data.kind, data.status || '');
         document.title = `Lens Review: ${data.path}`;
         updateHeader(data);
         ui.setActiveSidebarPath(sidebarList, data.path);
@@ -810,6 +832,10 @@
     if (diffUI) {
       diffUI.attach({
         beginProgrammaticScroll,
+        onSourceModeChanged: () => {
+          if (commentsUI && docRoot) commentsUI.enhanceDocument(docRoot);
+          syncStickyOffset();
+        },
       });
     }
     if (commentsUI) {
