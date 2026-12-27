@@ -213,6 +213,15 @@ test("narrow_viewport_scroll_down_and_safe_restore_triggers_then_transform_hides
 
   await page.evaluate(() => window.scrollTo(0, 200));
   await expect(stickyTop).toHaveClass(/is-header-hidden/);
+  await expect
+    .poll(async () =>
+      stickyTop.evaluate((el) => {
+        const height = el.getBoundingClientRect().height;
+        const m42 = new DOMMatrixReadOnly(window.getComputedStyle(el).transform).m42;
+        return m42 <= -height + 1;
+      }),
+    )
+    .toBe(true);
   const paragraphTopWhileHidden = await visibleParagraph.evaluate(
     (el) => el.getBoundingClientRect().top,
   );

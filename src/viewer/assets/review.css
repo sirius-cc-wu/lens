@@ -124,6 +124,8 @@ section.review-section, .review-document h1, .review-document h2, .review-docume
   .review-main { padding: 1rem 1rem 3rem; }
   .review-sticky-top { margin: -1rem -1rem 1rem; padding: .75rem 1rem 0; transition: transform 180ms ease; will-change: transform; }
   .review-sticky-top.is-header-hidden { transform: translateY(-100%); pointer-events: none; }
+  .review-sticky-top:focus-within,
+  .review-sticky-top.is-header-hidden:focus-within { transform: translateY(0); pointer-events: auto; transition: none; }
   .review-file-header { padding-bottom: .55rem; gap: .4rem .65rem; }
   .review-file-heading h1 { font-size: .95rem; }
   .document-metadata table, .document-metadata tbody { display: block; width: 100%; }
