@@ -423,7 +423,20 @@ impl CommentBuilder {
     pub(crate) fn published(mut self, sha: impl Into<String>) -> Self {
         self.state = CommentState::Published {
             snapshot_sha: CommitSha::new(sha.into()).expect("sha should be valid"),
+            resolved: false,
         };
+        self
+    }
+
+    pub(crate) fn resolved(mut self, resolved: bool) -> Self {
+        if let CommentState::Published {
+            resolved: current, ..
+        } = &mut self.state
+        {
+            *current = resolved;
+        } else {
+            panic!("cannot mark a draft comment resolved");
+        }
         self
     }
 

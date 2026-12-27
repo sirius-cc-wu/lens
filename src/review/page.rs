@@ -356,6 +356,7 @@ pub(super) fn render_workbench_shell(
   <script src="/viewer-media.js?token={token}"></script>
   <script src="/review-preservation.js?token={token}"></script>
   <script src="/review-sse.js?token={token}"></script>
+  <script src="/review-export-modal.js?token={token}"></script>
   <script src="/review-comments.js?token={token}"></script>
   <script src="/review-ui.js?token={token}"></script>
   <script src="/review.js?token={token}"></script>

@@ -33,6 +33,7 @@ pub(crate) struct ExportComment {
     pub(crate) id: String,
     pub(crate) severity: Severity,
     pub(crate) state: &'static str,
+    pub(crate) resolved: bool,
     pub(crate) path: String,
     pub(crate) anchor: ExportAnchor,
     pub(crate) snippet: Option<String>,
@@ -144,12 +145,17 @@ pub(crate) fn build_export_payload(
     record: &ReviewRecord,
     section_orders: &BTreeMap<String, Vec<SectionKey>>,
     orphaned_overrides: &HashMap<String, bool>,
+    include_resolved: bool,
 ) -> ReviewExportPayload {
     let mut comments: Vec<ExportComment> = record
         .comments
         .iter()
         .filter_map(|comment| {
             let snapshot_sha = comment.snapshot_sha()?;
+            let resolved = comment.is_resolved();
+            if !include_resolved && resolved {
+                return None;
+            }
             let orphaned = orphaned_overrides
                 .get(comment.id.as_str())
                 .copied()
@@ -158,6 +164,7 @@ pub(crate) fn build_export_payload(
                 id: comment.id.as_str().to_owned(),
                 severity: comment.severity,
                 state: "published",
+                resolved,
                 path: comment.anchor.path().to_owned(),
                 anchor: anchor_to_export(&comment.anchor),
                 snippet: comment.snippet.clone(),
@@ -338,7 +345,7 @@ mod tests {
                 .build(),
         ];
 
-        let payload = build_export_payload(&record, &record.section_orders, &HashMap::new());
+        let payload = build_export_payload(&record, &record.section_orders, &HashMap::new(), false);
         let ids: Vec<&str> = payload.comments.iter().map(|c| c.id.as_str()).collect();
         assert_eq!(ids, vec!["01", "02", "03", "04", "05"]);
 
@@ -353,6 +360,7 @@ mod tests {
         assert_eq!(value["comments"][0]["anchor"]["heading_path"][0], "One");
         assert_eq!(value["comments"][0]["anchor"]["occurrence"], 0);
         assert_eq!(value["comments"][0]["state"], "published");
+        assert_eq!(value["comments"][0]["resolved"], false);
         assert_eq!(value["comments"][2]["path"], "lib/auth.rs");
         assert!(value["comments"][2]["anchor"].get("path").is_none());
         assert_eq!(value["comments"][2]["anchor"]["kind"], "lines");
@@ -368,7 +376,7 @@ mod tests {
     fn empty_export_then_renders_empty_comments_array_and_markdown_notice() {
         let wt = TempWorktree::new("export-empty");
         let record = ReviewRecord::new(wt.root(), BranchKey::detached());
-        let payload = build_export_payload(&record, &record.section_orders, &HashMap::new());
+        let payload = build_export_payload(&record, &record.section_orders, &HashMap::new(), false);
 
         assert_eq!(
             render_export(&payload, ReviewExportFormat::Markdown).unwrap(),
@@ -379,5 +387,58 @@ mod tests {
                 .unwrap();
         assert_eq!(json["comments"].as_array().unwrap().len(), 0);
         assert_eq!(json["branch"], "HEAD@detached");
+    }
+
+    #[test]
+    fn export_include_resolved_then_filters_resolved_published_and_always_excludes_drafts() {
+        let wt = TempWorktree::new("export-resolved-filter");
+        let branch = BranchKey::named("refs/heads/feat").unwrap();
+        let mut record = ReviewRecord::new(wt.root(), branch);
+        let sha = "b".repeat(40);
+        record.comments = vec![
+            CommentBuilder::new("d1")
+                .body("draft note")
+                .file("lib/a.rs")
+                .created_at("2026-12-26T00:00:01Z")
+                .build(),
+            CommentBuilder::new("a1")
+                .severity(Severity::Blocker)
+                .published(&sha)
+                .body("open note")
+                .file("lib/a.rs")
+                .created_at("2026-12-26T00:00:02Z")
+                .build(),
+            CommentBuilder::new("a2")
+                .severity(Severity::Blocker)
+                .published(&sha)
+                .resolved(true)
+                .body("done note")
+                .file("lib/a.rs")
+                .created_at("2026-12-26T00:00:03Z")
+                .build(),
+        ];
+
+        let default_payload =
+            build_export_payload(&record, &record.section_orders, &HashMap::new(), false);
+        let default_ids: Vec<&str> = default_payload
+            .comments
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect();
+        assert_eq!(default_ids, vec!["a1"]);
+
+        let included_payload =
+            build_export_payload(&record, &record.section_orders, &HashMap::new(), true);
+        let included_json: Value = serde_json::from_str(
+            &render_export(&included_payload, ReviewExportFormat::Json).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(included_json["schema_version"], 1);
+        let rows = included_json["comments"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["id"], "a1");
+        assert_eq!(rows[0]["resolved"], false);
+        assert_eq!(rows[1]["id"], "a2");
+        assert_eq!(rows[1]["resolved"], true);
     }
 }

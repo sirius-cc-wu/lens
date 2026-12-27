@@ -639,3 +639,134 @@ fn review_dot_slash_export_then_targets_literal_export_path_instead_of_export_su
         "expected literal path error naming ./export, got: {stderr}"
     );
 }
+
+#[test]
+fn review_export_include_resolved_then_filters_resolved_and_always_excludes_drafts() {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::ffi::OsStrExt;
+
+    let fixture = ReviewCliFixture::new("review-export-resolved");
+    std::fs::create_dir_all(&fixture.state_dir).unwrap();
+    let canonical = std::fs::canonicalize(&fixture.repo).unwrap();
+    let mut hasher = Sha256::new();
+    hasher.update(canonical.as_os_str().as_bytes());
+    hasher.update([0u8]);
+    hasher.update(b"refs/heads/main");
+    let key = format!("{:x}", hasher.finalize());
+    let sha = "a".repeat(40);
+    let record = serde_json::json!({
+        "schema_version": 1,
+        "worktree": canonical.to_string_lossy(),
+        "branch": "refs/heads/main",
+        "sections": {},
+        "section_orders": {},
+        "comments": [
+            {
+                "id": "d001",
+                "created_at": "2026-12-26T00:00:01Z",
+                "severity": "Blocker",
+                "state": "draft",
+                "resolved": false,
+                "body": "draft hidden",
+                "anchor": { "kind": "file", "path": "README.md" },
+                "anchor_hash": null,
+                "snippet": null,
+                "snapshot_sha": null,
+                "orphaned": false
+            },
+            {
+                "id": "a001",
+                "created_at": "2026-12-26T00:00:02Z",
+                "severity": "Blocker",
+                "state": "published",
+                "resolved": false,
+                "body": "open published",
+                "anchor": { "kind": "file", "path": "README.md" },
+                "anchor_hash": null,
+                "snippet": null,
+                "snapshot_sha": sha,
+                "orphaned": false
+            },
+            {
+                "id": "a002",
+                "created_at": "2026-12-26T00:00:03Z",
+                "severity": "Nit",
+                "state": "published",
+                "resolved": true,
+                "body": "resolved published",
+                "anchor": { "kind": "file", "path": "README.md" },
+                "anchor_hash": null,
+                "snippet": null,
+                "snapshot_sha": sha,
+                "orphaned": false
+            }
+        ]
+    });
+    std::fs::write(
+        fixture.state_dir.join(format!("{key}.json")),
+        serde_json::to_vec(&record).unwrap(),
+    )
+    .unwrap();
+
+    let default_json = lens_command()
+        .args(["review", "export", "--json"])
+        .arg(&fixture.repo)
+        .env("LENS_STATE_DIR", &fixture.state_dir)
+        .output()
+        .expect("default export should run");
+    assert!(
+        default_json.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&default_json.stderr)
+    );
+    let default_val: serde_json::Value = serde_json::from_slice(&default_json.stdout).unwrap();
+    assert_eq!(default_val["schema_version"], 1);
+    let default_comments = default_val["comments"].as_array().unwrap();
+    assert_eq!(default_comments.len(), 1);
+    assert_eq!(default_comments[0]["id"], "a001");
+    assert_eq!(default_comments[0]["resolved"], false);
+
+    let included_json = lens_command()
+        .args(["review", "export", "--json", "--include-resolved"])
+        .arg(&fixture.repo)
+        .env("LENS_STATE_DIR", &fixture.state_dir)
+        .output()
+        .expect("include-resolved export should run");
+    assert!(
+        included_json.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&included_json.stderr)
+    );
+    let included_val: serde_json::Value = serde_json::from_slice(&included_json.stdout).unwrap();
+    assert_eq!(included_val["schema_version"], 1);
+    let included_comments = included_val["comments"].as_array().unwrap();
+    assert_eq!(included_comments.len(), 2);
+    assert_eq!(included_comments[0]["id"], "a001");
+    assert_eq!(included_comments[0]["resolved"], false);
+    assert_eq!(included_comments[1]["id"], "a002");
+    assert_eq!(included_comments[1]["resolved"], true);
+
+    let default_md = lens_command()
+        .args(["review", "export", "--markdown"])
+        .arg(&fixture.repo)
+        .env("LENS_STATE_DIR", &fixture.state_dir)
+        .output()
+        .expect("default markdown export should run");
+    assert!(default_md.status.success());
+    let default_md_str = String::from_utf8(default_md.stdout).unwrap();
+    assert!(default_md_str.contains("open published"));
+    assert!(!default_md_str.contains("resolved published"));
+    assert!(!default_md_str.contains("draft hidden"));
+
+    let included_md = lens_command()
+        .args(["review", "export", "--markdown", "--include-resolved"])
+        .arg(&fixture.repo)
+        .env("LENS_STATE_DIR", &fixture.state_dir)
+        .output()
+        .expect("include-resolved markdown export should run");
+    assert!(included_md.status.success());
+    let included_md_str = String::from_utf8(included_md.stdout).unwrap();
+    assert!(included_md_str.contains("open published"));
+    assert!(included_md_str.contains("resolved published"));
+    assert!(!included_md_str.contains("draft hidden"));
+}

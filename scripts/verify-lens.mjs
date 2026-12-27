@@ -898,17 +898,53 @@ async function runProveComments(options) {
     );
     await saveScreenshot(page, surfaceDir, "comments-published.png", artifactPaths);
 
+    const lineCard = page.locator(".review-line-comments-row .review-comment-card");
+    await lineCard.getByRole("button", { name: "Resolve" }).click();
+    const resolvedToggle = page.getByRole("button", { name: "Show Resolved (1)" });
+    await waitForVisible(resolvedToggle, "Show Resolved (1) toggle");
+
+    const resolvedDefaultExport = await sandbox.exportReview(["--json"], receipt);
+    assert(resolvedDefaultExport.exitCode === 0, `default export with resolved failed: ${resolvedDefaultExport.stderr}`);
+    const resolvedDefaultPayload = JSON.parse(resolvedDefaultExport.stdout);
+    assert(
+      resolvedDefaultPayload.comments.length === 1,
+      `Expected 1 unresolved published comment, got ${resolvedDefaultPayload.comments.length}`,
+    );
+
+    const resolvedIncludedExport = await sandbox.exportReview(["--json", "--include-resolved"], receipt);
+    assert(resolvedIncludedExport.exitCode === 0, `include-resolved export failed: ${resolvedIncludedExport.stderr}`);
+    const resolvedIncludedPayload = JSON.parse(resolvedIncludedExport.stdout);
+    assert(
+      resolvedIncludedPayload.comments.length === 2,
+      `Expected 2 published comments with --include-resolved, got ${resolvedIncludedPayload.comments.length}`,
+    );
+
     await page.getByRole("button", { name: "Export Review" }).click();
     const exportDialog = page.getByRole("dialog", { name: "Export Review for Agent" });
     await waitForVisible(exportDialog, "export review modal");
+    const includeResolvedCheckbox = exportDialog.getByRole("checkbox", { name: "Include resolved" });
     const preview = exportDialog.locator("[data-export-preview]");
+    assert(!(await includeResolvedCheckbox.isChecked()), "Expected Include resolved unchecked by default");
+    await waitForCondition(async () => {
+      const text = (await preview.textContent()) || "";
+      return text.includes("Clarify token rotation.") && !text.includes("Check error handling on line 2.");
+    }, "export preview excludes resolved comment by default");
+    await includeResolvedCheckbox.check();
     await waitForCondition(async () => {
       const text = (await preview.textContent()) || "";
       return text.includes("Clarify token rotation.") && text.includes("Check error handling on line 2.");
-    }, "export preview populated with published comments");
+    }, "export preview includes resolved comment when checked");
     await saveScreenshot(page, surfaceDir, "export-modal.png", artifactPaths);
     await saveAriaSnapshot(page, surfaceDir, artifactPaths);
     await exportDialog.getByRole("button", { name: "Close" }).click();
+
+    await resolvedToggle.click();
+    await waitForVisible(page.locator("[data-resolved-list] .review-comment-card"), "resolved comment card");
+    await page.locator("[data-resolved-list]").getByRole("button", { name: "Reopen" }).click();
+    await waitForVisible(
+      page.locator(".review-line-comments-row .review-comment-card"),
+      "reopened line comment card",
+    );
 
     const jsonExport = await sandbox.exportReview(["--json"], receipt);
     assert(jsonExport.exitCode === 0, `json export failed: ${jsonExport.stderr}`);

@@ -39,6 +39,8 @@ pub(crate) enum TypeError {
     MissingPublishedSnapshotSha,
     #[error("draft comment must not carry a snapshot_sha")]
     UnexpectedDraftSnapshotSha,
+    #[error("draft comment must not be marked resolved")]
+    UnexpectedDraftResolved,
     #[error("file-anchored comment must not carry anchor_hash or snippet")]
     UnexpectedFileAnchorMetadata,
 }
@@ -325,7 +327,10 @@ impl Anchor {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum CommentState {
     Draft,
-    Published { snapshot_sha: CommitSha },
+    Published {
+        snapshot_sha: CommitSha,
+        resolved: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -352,7 +357,14 @@ impl ReviewComment {
     pub(crate) fn snapshot_sha(&self) -> Option<&CommitSha> {
         match &self.state {
             CommentState::Draft => None,
-            CommentState::Published { snapshot_sha } => Some(snapshot_sha),
+            CommentState::Published { snapshot_sha, .. } => Some(snapshot_sha),
+        }
+    }
+
+    pub(crate) fn is_resolved(&self) -> bool {
+        match &self.state {
+            CommentState::Draft => false,
+            CommentState::Published { resolved, .. } => *resolved,
         }
     }
 }
@@ -363,6 +375,8 @@ struct CommentWire {
     created_at: String,
     severity: Severity,
     state: String,
+    #[serde(default)]
+    resolved: bool,
     body: CommentBody,
     anchor: Anchor,
     anchor_hash: Option<String>,
@@ -373,15 +387,19 @@ struct CommentWire {
 
 impl Serialize for ReviewComment {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        let (state, snapshot_sha) = match &self.state {
-            CommentState::Draft => ("draft", None),
-            CommentState::Published { snapshot_sha } => ("published", Some(snapshot_sha.clone())),
+        let (state, snapshot_sha, resolved) = match &self.state {
+            CommentState::Draft => ("draft", None, false),
+            CommentState::Published {
+                snapshot_sha,
+                resolved,
+            } => ("published", Some(snapshot_sha.clone()), *resolved),
         };
         CommentWire {
             id: self.id.clone(),
             created_at: self.created_at.clone(),
             severity: self.severity,
             state: state.to_owned(),
+            resolved,
             body: self.body.clone(),
             anchor: self.anchor.clone(),
             anchor_hash: self.anchor_hash.clone(),
@@ -396,20 +414,26 @@ impl Serialize for ReviewComment {
 impl<'de> Deserialize<'de> for ReviewComment {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let w = CommentWire::deserialize(d)?;
-        let state = match (w.state.as_str(), w.snapshot_sha) {
-            ("draft", None) => CommentState::Draft,
-            ("draft", Some(_)) => {
+        let state = match (w.state.as_str(), w.snapshot_sha, w.resolved) {
+            ("draft", None, false) => CommentState::Draft,
+            ("draft", None, true) => {
+                return Err(serde::de::Error::custom(TypeError::UnexpectedDraftResolved))
+            }
+            ("draft", Some(_), _) => {
                 return Err(serde::de::Error::custom(
                     TypeError::UnexpectedDraftSnapshotSha,
                 ))
             }
-            ("published", Some(snapshot_sha)) => CommentState::Published { snapshot_sha },
-            ("published", None) => {
+            ("published", Some(snapshot_sha), resolved) => CommentState::Published {
+                snapshot_sha,
+                resolved,
+            },
+            ("published", None, _) => {
                 return Err(serde::de::Error::custom(
                     TypeError::MissingPublishedSnapshotSha,
                 ))
             }
-            (other, _) => {
+            (other, _, _) => {
                 return Err(serde::de::Error::custom(format!(
                     "unknown comment state: {other}"
                 )))
@@ -442,6 +466,8 @@ pub(crate) enum RecordMutationError {
     NotFound,
     #[error("Published comments cannot be modified.")]
     AlreadyPublished,
+    #[error("Only published comments can be resolved or reopened.")]
+    NotPublished,
     #[error("Provide at least one of body or severity to update.")]
     EmptyUpdate,
     #[error("{0}")]
@@ -530,8 +556,35 @@ impl ReviewRecord {
         if matches!(comment.state, CommentState::Published { .. }) {
             return Ok((comment.clone(), false));
         }
-        comment.state = CommentState::Published { snapshot_sha };
+        comment.state = CommentState::Published {
+            snapshot_sha,
+            resolved: false,
+        };
         Ok((comment.clone(), true))
+    }
+
+    pub(crate) fn set_comment_resolved(
+        &mut self,
+        id: &CommentId,
+        resolved: bool,
+    ) -> Result<(ReviewComment, bool), RecordMutationError> {
+        let comment = self
+            .comments
+            .iter_mut()
+            .find(|comment| &comment.id == id)
+            .ok_or(RecordMutationError::NotFound)?;
+        match &mut comment.state {
+            CommentState::Draft => Err(RecordMutationError::NotPublished),
+            CommentState::Published {
+                resolved: current, ..
+            } => {
+                if *current == resolved {
+                    return Ok((comment.clone(), false));
+                }
+                *current = resolved;
+                Ok((comment.clone(), true))
+            }
+        }
     }
 
     pub(crate) fn publish_all(&mut self, snapshot_sha: CommitSha) -> Vec<ReviewComment> {
@@ -540,6 +593,7 @@ impl ReviewRecord {
             if matches!(comment.state, CommentState::Draft) {
                 comment.state = CommentState::Published {
                     snapshot_sha: snapshot_sha.clone(),
+                    resolved: false,
                 };
                 published.push(comment.clone());
             }
@@ -892,5 +946,126 @@ mod tests {
         assert!(!record.unmark_sections_reviewed("docs/spec.md", None, None));
         assert!(!record.sections.contains_key("docs/spec.md"));
         assert_eq!(record.section_orders["docs/spec.md"], order);
+    }
+
+    #[test]
+    fn legacy_comment_without_resolved_field_then_deserializes_as_false() {
+        use crate::review::test_support::CommentBuilder;
+
+        let sha = "a".repeat(40);
+        let published = CommentBuilder::new("01ab")
+            .published(&sha)
+            .body("legacy published")
+            .file("src/lib.rs")
+            .build();
+        let mut legacy_published_json = serde_json::to_value(&published).unwrap();
+        legacy_published_json
+            .as_object_mut()
+            .unwrap()
+            .remove("resolved");
+
+        let parsed_published: ReviewComment =
+            serde_json::from_value(legacy_published_json).unwrap();
+        assert!(!parsed_published.is_resolved());
+        assert_eq!(parsed_published, published);
+
+        let draft = CommentBuilder::new("02cd")
+            .body("legacy draft")
+            .file("src/lib.rs")
+            .build();
+        let mut legacy_draft_json = serde_json::to_value(&draft).unwrap();
+        legacy_draft_json
+            .as_object_mut()
+            .unwrap()
+            .remove("resolved");
+
+        let parsed_draft: ReviewComment = serde_json::from_value(legacy_draft_json).unwrap();
+        assert!(!parsed_draft.is_resolved());
+        assert_eq!(parsed_draft, draft);
+    }
+
+    #[test]
+    fn corrupted_draft_marked_resolved_then_fails_with_unexpected_draft_resolved() {
+        use crate::review::test_support::CommentBuilder;
+
+        let draft = CommentBuilder::new("03ef")
+            .body("bad draft")
+            .file("src/lib.rs")
+            .build();
+        let mut json = serde_json::to_value(&draft).unwrap();
+        assert_eq!(json["resolved"], false);
+        json["resolved"] = serde_json::Value::Bool(true);
+
+        let err = serde_json::from_value::<ReviewComment>(json).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains(&TypeError::UnexpectedDraftResolved.to_string()),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn set_comment_resolved_then_enforces_state_idempotency_and_field_immutability() {
+        use crate::review::test_support::CommentBuilder;
+
+        let root = WorktreeRoot::new(std::env::temp_dir()).unwrap();
+        let branch = BranchKey::named("refs/heads/main").unwrap();
+        let mut record = ReviewRecord::new(&root, branch);
+        let sha1 = CommitSha::new("a".repeat(40)).unwrap();
+        let sha2 = CommitSha::new("b".repeat(40)).unwrap();
+        let draft = CommentBuilder::new("d001")
+            .body("draft note")
+            .file("src/lib.rs")
+            .build();
+        let published = CommentBuilder::new("a001")
+            .severity(Severity::Question)
+            .published(sha1.as_str())
+            .body("published note")
+            .lines("src/lib.rs", 2, 3)
+            .anchor_hash("h1")
+            .snippet("line 2\nline 3")
+            .orphaned(true)
+            .created_at("2026-12-26T10:00:00Z")
+            .build();
+        record.comments = vec![draft.clone(), published.clone()];
+
+        assert_eq!(
+            record.set_comment_resolved(&CommentId::new("deadbeef").unwrap(), true),
+            Err(RecordMutationError::NotFound)
+        );
+        assert_eq!(
+            record.set_comment_resolved(&draft.id, true),
+            Err(RecordMutationError::NotPublished)
+        );
+
+        let (unchanged, changed_false) = record.set_comment_resolved(&published.id, false).unwrap();
+        assert!(!changed_false);
+        assert!(!unchanged.is_resolved());
+
+        let (resolved, changed_true) = record.set_comment_resolved(&published.id, true).unwrap();
+        assert!(changed_true);
+        assert!(resolved.is_resolved());
+        assert_eq!(resolved.snapshot_sha(), Some(&sha1));
+        assert_eq!(resolved.snippet, published.snippet);
+        assert_eq!(resolved.anchor, published.anchor);
+        assert_eq!(resolved.body, published.body);
+        assert_eq!(resolved.severity, published.severity);
+        assert_eq!(resolved.created_at, published.created_at);
+        assert!(resolved.orphaned);
+
+        let (repeat_resolved, changed_repeat) =
+            record.set_comment_resolved(&published.id, true).unwrap();
+        assert!(!changed_repeat);
+        assert!(repeat_resolved.is_resolved());
+
+        let (republished, pub_changed) = record.publish(&published.id, sha2).unwrap();
+        assert!(!pub_changed);
+        assert!(republished.is_resolved());
+        assert_eq!(republished.snapshot_sha(), Some(&sha1));
+
+        let (reopened, changed_reopen) = record.set_comment_resolved(&published.id, false).unwrap();
+        assert!(changed_reopen);
+        assert!(!reopened.is_resolved());
+        assert_eq!(reopened.snapshot_sha(), Some(&sha1));
     }
 }

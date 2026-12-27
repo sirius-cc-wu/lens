@@ -1,0 +1,171 @@
+(function () {
+  'use strict';
+
+  const preservation = window.LensReviewPreservation;
+
+  let bridge = null;
+  let exportModalEl = null;
+  let exportFormat = 'markdown';
+  let exportIncludeResolved = false;
+  let requestSequence = 0;
+
+  async function fetchExport(format, includeResolved) {
+    const token = bridge ? bridge.token : '';
+    const params = new URLSearchParams({
+      format,
+      include_resolved: includeResolved ? 'true' : 'false',
+    });
+    if (token) params.set('token', token);
+    const response = await fetch(`/review/export?${params.toString()}`, {
+      cache: 'no-store',
+      headers: bridge.authHeaders(),
+    });
+    if (!response.ok) {
+      throw new Error(
+        await preservation.readErrorMessage(response, 'Could not export review comments.'),
+      );
+    }
+    return response.text();
+  }
+
+  async function updateExportModalContent() {
+    if (!exportModalEl) return;
+    const preview = exportModalEl.querySelector('[data-export-preview]');
+    const mdBtn = exportModalEl.querySelector('[data-export-format="markdown"]');
+    const jsonBtn = exportModalEl.querySelector('[data-export-format="json"]');
+    const resolvedToggle = exportModalEl.querySelector('[data-export-include-resolved]');
+    if (mdBtn) mdBtn.classList.toggle('is-active', exportFormat === 'markdown');
+    if (jsonBtn) jsonBtn.classList.toggle('is-active', exportFormat === 'json');
+    if (resolvedToggle) resolvedToggle.checked = exportIncludeResolved;
+    if (!preview) return;
+    const seq = ++requestSequence;
+    preview.textContent = 'Loading...';
+    try {
+      const content = await fetchExport(exportFormat, exportIncludeResolved);
+      if (seq === requestSequence) {
+        preview.textContent = content;
+      }
+    } catch (error) {
+      if (seq === requestSequence) {
+        preview.textContent = error && error.message ? error.message : 'Export failed.';
+      }
+    }
+  }
+
+  function closeExportModal() {
+    if (exportModalEl) exportModalEl.hidden = true;
+  }
+
+  function ensureExportModal() {
+    if (exportModalEl) return exportModalEl;
+    exportModalEl = document.createElement('div');
+    exportModalEl.className = 'review-export-backdrop';
+    exportModalEl.setAttribute('role', 'dialog');
+    exportModalEl.setAttribute('aria-modal', 'true');
+    exportModalEl.setAttribute('aria-label', 'Export Review for Agent');
+
+    const panel = document.createElement('div');
+    panel.className = 'review-export-modal';
+
+    const header = document.createElement('div');
+    header.className = 'review-export-header';
+    const title = document.createElement('h2');
+    title.textContent = 'Export Review for Agent';
+    header.appendChild(title);
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'review-comment-btn';
+    closeBtn.textContent = 'Close';
+    closeBtn.addEventListener('click', closeExportModal);
+    header.appendChild(closeBtn);
+    panel.appendChild(header);
+
+    const controls = document.createElement('div');
+    controls.className = 'review-export-controls';
+
+    for (const fmt of ['markdown', 'json']) {
+      const fmtBtn = document.createElement('button');
+      fmtBtn.type = 'button';
+      fmtBtn.className = 'puml-tab';
+      fmtBtn.dataset.exportFormat = fmt;
+      fmtBtn.textContent = fmt === 'markdown' ? 'Markdown' : 'JSON';
+      fmtBtn.addEventListener('click', () => {
+        exportFormat = fmt;
+        updateExportModalContent();
+      });
+      controls.appendChild(fmtBtn);
+    }
+
+    const includeLabel = document.createElement('label');
+    includeLabel.className = 'review-export-checkbox';
+    const includeInput = document.createElement('input');
+    includeInput.type = 'checkbox';
+    includeInput.checked = exportIncludeResolved;
+    includeInput.dataset.exportIncludeResolved = '1';
+    includeInput.addEventListener('change', () => {
+      exportIncludeResolved = Boolean(includeInput.checked);
+      updateExportModalContent();
+    });
+    includeLabel.appendChild(includeInput);
+    const includeText = document.createElement('span');
+    includeText.textContent = 'Include resolved';
+    includeLabel.appendChild(includeText);
+    controls.appendChild(includeLabel);
+
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'review-comment-btn review-comment-btn-primary';
+    copyBtn.textContent = 'Copy';
+    copyBtn.addEventListener('click', async () => {
+      const preview = exportModalEl.querySelector('[data-export-preview]');
+      if (!preview || !navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+        return;
+      }
+      try {
+        await navigator.clipboard.writeText(preview.textContent || '');
+        copyBtn.textContent = 'Copied';
+        window.setTimeout(() => {
+          copyBtn.textContent = 'Copy';
+        }, 1200);
+      } catch (_err) {
+        bridge.showTransientError('Could not copy to clipboard.');
+      }
+    });
+    controls.appendChild(copyBtn);
+    panel.appendChild(controls);
+
+    const preview = document.createElement('pre');
+    preview.className = 'review-export-preview';
+    preview.dataset.exportPreview = '1';
+    panel.appendChild(preview);
+
+    exportModalEl.appendChild(panel);
+    exportModalEl.addEventListener('click', (event) => {
+      if (event.target === exportModalEl) {
+        closeExportModal();
+      }
+    });
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && exportModalEl && !exportModalEl.hidden) {
+        closeExportModal();
+      }
+    });
+    document.body.appendChild(exportModalEl);
+    return exportModalEl;
+  }
+
+  function open() {
+    if (!bridge) return;
+    const modal = ensureExportModal();
+    modal.hidden = false;
+    updateExportModalContent();
+  }
+
+  window.LensReviewExportModal = {
+    attach(api) {
+      bridge = api;
+    },
+    open,
+  };
+})();
