@@ -24,6 +24,7 @@
   let ty = 0;
   let isOpen = false;
   let didDrag = false;
+  let pointerDownOnBackdrop = false;
   let dragStart = null;
   let pinchState = null;
   const activePointers = new Map();
@@ -51,6 +52,13 @@
     return existingLabel || 'Mermaid diagram';
   }
 
+  function clearTriggerPresentation(el) {
+    el.removeAttribute('tabindex');
+    el.removeAttribute('role');
+    el.removeAttribute('aria-label');
+    el.classList.remove('review-diagram-zoomable');
+  }
+
   function syncTrigger(el) {
     if (!isDiagramElement(el)) return;
     if (overlay && overlay.backdrop.contains(el)) return;
@@ -61,10 +69,7 @@
       el.setAttribute('aria-label', label);
       el.classList.add('review-diagram-zoomable');
     } else {
-      el.removeAttribute('tabindex');
-      el.removeAttribute('role');
-      el.removeAttribute('aria-label');
-      el.classList.remove('review-diagram-zoomable');
+      clearTriggerPresentation(el);
     }
   }
 
@@ -193,10 +198,7 @@
   function buildSvgClone(sourceSvg, size) {
     const clone = sourceSvg.cloneNode(true);
     delete clone.dataset.diagramReady;
-    clone.removeAttribute('tabindex');
-    clone.removeAttribute('role');
-    clone.removeAttribute('aria-label');
-    clone.classList.remove('review-diagram-zoomable');
+    clearTriggerPresentation(clone);
     namespaceSvgIds(clone);
     if (!clone.getAttribute('viewBox')) {
       clone.setAttribute('viewBox', `0 0 ${size.width} ${size.height}`);
@@ -267,11 +269,13 @@
     closeBtn.addEventListener('click', close);
 
     backdrop.addEventListener('click', (event) => {
+      const startedOnBackdrop = pointerDownOnBackdrop;
+      pointerDownOnBackdrop = false;
       if (didDrag) {
         didDrag = false;
         return;
       }
-      if (event.target === backdrop || event.target === stage) {
+      if (startedOnBackdrop && (event.target === backdrop || event.target === stage)) {
         close();
       }
     });
@@ -360,19 +364,15 @@
   function handlePointerDown(event) {
     if (!isOpen || !overlay) return;
     if (event.pointerType === 'mouse' && event.button !== 0) return;
+    const targetIsBackdrop = event.target === overlay.backdrop || event.target === overlay.stage;
     activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
-    if (typeof overlay.stage.setPointerCapture === 'function') {
-      try {
-        overlay.stage.setPointerCapture(event.pointerId);
-      } catch (_error) {
-        void 0;
-      }
-    }
     if (activePointers.size === 1) {
       didDrag = false;
+      pointerDownOnBackdrop = targetIsBackdrop;
       dragStart = { x: event.clientX, y: event.clientY, tx, ty };
       pinchState = null;
     } else if (activePointers.size === 2) {
+      pointerDownOnBackdrop = false;
       const metrics = getTwoPointerMetrics();
       dragStart = null;
       pinchState = {
@@ -383,6 +383,17 @@
         startTx: tx,
         startTy: ty,
       };
+    } else {
+      pointerDownOnBackdrop = false;
+      dragStart = null;
+      pinchState = null;
+    }
+    if (typeof overlay.stage.setPointerCapture === 'function') {
+      try {
+        overlay.stage.setPointerCapture(event.pointerId);
+      } catch (_error) {
+        void 0;
+      }
     }
   }
 
@@ -396,6 +407,7 @@
         tx = pinchState.startTx + (metrics.midX - pinchState.startMidX);
         ty = pinchState.startTy + (metrics.midY - pinchState.startMidY);
         didDrag = true;
+        pointerDownOnBackdrop = false;
         applyTransform();
       }
       return;
@@ -403,7 +415,10 @@
     if (activePointers.size === 1 && dragStart && scale > 1) {
       const dx = event.clientX - dragStart.x;
       const dy = event.clientY - dragStart.y;
-      if (Math.hypot(dx, dy) > DRAG_THRESHOLD_PX) didDrag = true;
+      if (Math.hypot(dx, dy) > DRAG_THRESHOLD_PX) {
+        didDrag = true;
+        pointerDownOnBackdrop = false;
+      }
       tx = dragStart.tx + dx;
       ty = dragStart.ty + dy;
       applyTransform();
@@ -468,6 +483,7 @@
       triggerEl.style.display = 'block';
       triggerEl.style.objectFit = 'contain';
       ui.canvas.appendChild(triggerEl);
+      clearTriggerPresentation(triggerEl);
     } else {
       const size = measureSvgIntrinsicSize(triggerEl);
       intrinsicWidth = size.width;
@@ -479,6 +495,7 @@
     tx = 0;
     ty = 0;
     didDrag = false;
+    pointerDownOnBackdrop = false;
     isOpen = true;
     ui.backdrop.hidden = false;
 
@@ -502,6 +519,7 @@
     dragStart = null;
     pinchState = null;
     didDrag = false;
+    pointerDownOnBackdrop = false;
     overlay.backdrop.hidden = true;
 
     const triggerToFocus = activeTrigger;
@@ -520,8 +538,11 @@
     placeholder = null;
     savedStyleCssText = '';
 
-    if (triggerToFocus && triggerToFocus.isConnected && typeof triggerToFocus.focus === 'function') {
-      triggerToFocus.focus({ preventScroll: true });
+    if (triggerToFocus && triggerToFocus.isConnected) {
+      syncTrigger(triggerToFocus);
+      if (typeof triggerToFocus.focus === 'function') {
+        triggerToFocus.focus({ preventScroll: true });
+      }
     }
   }
 

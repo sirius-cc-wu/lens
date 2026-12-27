@@ -131,10 +131,18 @@ test("mermaid_lightbox_controls_pan_pinch_and_escape_then_zoom_pan_reset_and_res
   const namespacedCount = await dialog.locator('svg[id^="review-lb-"]').count();
   expect(namespacedCount).toBe(1);
 
+  await expect(zoomReadout).toHaveText("100%");
+  await canvas.click();
+  await expect(dialog).toBeVisible();
+  await expect(zoomReadout).toHaveText("100%");
+
   await dialog.locator("[data-lightbox-zoom-in]").click();
   const zoomedScale = Number(await canvas.getAttribute("data-zoom-scale"));
   expect(zoomedScale).toBeGreaterThan(1);
   await expect(zoomReadout).toHaveText("125%");
+
+  await canvas.click();
+  await expect(dialog).toBeVisible();
 
   const stageBox = await stage.boundingBox();
   const centerX = stageBox.x + stageBox.width / 2;
@@ -210,6 +218,9 @@ test("plantuml_lightbox_reuses_loaded_image_without_refetch_and_refits_on_landsc
 
   const markdownImg = page.locator('#review-document img[data-diagram][data-diagram-ready="1"]');
   await expect(markdownImg).toBeVisible();
+  await expect(markdownImg).toHaveAttribute("role", "button");
+  await expect(markdownImg).toHaveAttribute("tabindex", "0");
+  await expect(markdownImg).toHaveClass(/review-diagram-zoomable/);
 
   const markdownDiagramRequests = [];
   const markdownListener = (request) => {
@@ -224,7 +235,15 @@ test("plantuml_lightbox_reuses_loaded_image_without_refetch_and_refits_on_landsc
   const canvas = page.locator("[data-lightbox-canvas]");
   const stage = page.locator("[data-lightbox-stage]");
   await expect(dialog).toBeVisible();
-  await expect(canvas.locator("img[data-diagram]")).toBeVisible();
+  const modalImg = canvas.locator("img[data-diagram]");
+  await expect(modalImg).toBeVisible();
+  expect(await modalImg.getAttribute("role")).toBeNull();
+  expect(await modalImg.getAttribute("tabindex")).toBeNull();
+  expect(await modalImg.getAttribute("aria-label")).toBeNull();
+  await expect(modalImg).not.toHaveClass(/review-diagram-zoomable/);
+
+  await canvas.click();
+  await expect(dialog).toBeVisible();
 
   await page.setViewportSize({ width: 844, height: 390 });
   await expect
@@ -257,6 +276,9 @@ test("plantuml_lightbox_reuses_loaded_image_without_refetch_and_refits_on_landsc
   await stage.click({ position: { x: 10, y: 10 } });
   await expect(dialog).toBeHidden();
   await expect(markdownImg).toBeVisible();
+  await expect(markdownImg).toHaveAttribute("role", "button");
+  await expect(markdownImg).toHaveAttribute("tabindex", "0");
+  await expect(markdownImg).toHaveClass(/review-diagram-zoomable/);
   await expect(markdownImg).toBeFocused();
   expect(markdownDiagramRequests).toEqual([]);
   page.off("request", markdownListener);
@@ -314,5 +336,16 @@ test("failed_plantuml_and_mermaid_renders_then_keep_error_disclosure_and_never_o
 
   await errors.nth(0).click();
   await errors.nth(1).click();
+  const figures = page.locator("#review-document .diagram");
+  await expect(figures).toHaveCount(2);
+  await figures.nth(0).click({ position: { x: 8, y: 8 } });
+  await figures.nth(1).click({ position: { x: 8, y: 8 } });
+  const failedImg = page.locator("#review-document img[data-diagram]");
+  await expect(failedImg).toHaveCount(1);
+  await failedImg.click({ force: true });
+  await sources.nth(0).locator("summary").click();
+  await sources.nth(1).locator("summary").click();
+  await expect(sources.nth(0)).not.toHaveAttribute("open", "");
+  await expect(sources.nth(1)).not.toHaveAttribute("open", "");
   await expect(page.locator('[role="dialog"]:visible')).toHaveCount(0);
 });

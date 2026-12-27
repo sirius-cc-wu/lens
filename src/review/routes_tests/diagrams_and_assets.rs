@@ -192,6 +192,7 @@ async fn workbench_shell_and_view_then_escape_untrusted_strings_and_avoid_cdns()
             "/review-comments.js",
             "/review-ui.js",
             "/review-diff.js",
+            "/review-lightbox.js",
             "/review.js",
         ][..],
     ] {

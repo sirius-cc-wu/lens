@@ -163,7 +163,7 @@ section.review-section, .review-document h1, .review-document h2, .review-docume
 [data-diagram-ready="1"].review-diagram-zoomable { cursor: zoom-in; }
 [data-diagram-ready="1"].review-diagram-zoomable:focus-visible { outline: 3px solid #8b3f21; outline-offset: 2px; }
 .review-lightbox-placeholder { display: block; max-width: 100%; }
-.review-lightbox-backdrop { position: fixed; inset: 0; z-index: 120; display: flex; flex-direction: column; background: rgba(20, 28, 26, .92); color: #fffdf8; font-family: system-ui, sans-serif; }
+.review-lightbox-backdrop { position: fixed; inset: 0; z-index: 120; display: flex; flex-direction: column; overscroll-behavior: contain; background: rgba(20, 28, 26, .92); color: #fffdf8; font-family: system-ui, sans-serif; }
 .review-lightbox-backdrop[hidden] { display: none; }
 .review-lightbox-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem .75rem; padding: .6rem .9rem; background: rgba(29, 40, 38, .96); border-bottom: 1px solid rgba(255, 253, 248, .18); }
 .review-lightbox-title { min-width: 0; font-size: .9rem; font-weight: 700; overflow-wrap: anywhere; }
