@@ -61,7 +61,7 @@ flowchart LR
 | `src/review/comments.rs` | Thin HTTP comment CRUD and publish handlers delegating state transitions to `ReviewRecord`. | Controller |
 | `src/review/export.rs` | Pure deterministic sorting and JSON (`schema_version: 1`) / Markdown rendering shared by HTTP and offline CLI export. | Information Expert, High Cohesion |
 | `src/viewer/assets/{viewer-media.js,document-content.css}` | Shared root-scoped PlantUML/KaTeX/Mermaid enhancement and document-content stylesheet shared by `lens` viewer and review shells. | Protected Variations, High Cohesion |
-| `src/viewer/assets/{review.js,review-preservation.js,review-sse.js,review-comments.js,review.css}` | Modular review UI: Docs-first sidebar, sticky update banner, `Apply & Stay Here` preservation, SSE reconnect, anchored comment CRUD/export, `.puml` source toggle. | Low Coupling |
+| `src/viewer/assets/{review.js,review-ui.js,review-preservation.js,review-sse.js,review-comments.js,review.css}` | Modular review UI: pure UI/DOM builders, Docs-first sidebar, sticky update banner, `Apply & Stay Here` preservation, SSE reconnect, anchored comment CRUD/export, `.puml` source toggle. | Low Coupling |
 
 ### Minimal Integration Hooks in Existing Modules
 
@@ -171,7 +171,7 @@ Key: `<state_dir>/<sha256(canonical_worktree + "\0" + branch_key)>.json`. Writes
 | `POST /review/comments/:id/publish` | `{ snapshot_id }` → `HTTP 200 ReviewComment` (idempotent). |
 | `POST /review/comments/publish-all` | `{ snapshot_id }` → `HTTP 200 { published[] }`. |
 | `GET /review/export` | `?format=json` or `markdown` (default `markdown`); `published` only. |
-| `GET /review.{js,css}`, `/review-{preservation,sse,comments}.js`, `/viewer-media.js`, `/document-content.css`, `/katex.{css,js}`, `/mermaid.js` | Embedded assets (zero external CDNs). |
+| `GET /review.{js,css}`, `/review-{ui,preservation,sse,comments}.js`, `/viewer-media.js`, `/document-content.css`, `/katex.{css,js}`, `/mermaid.js` | Embedded assets (zero external CDNs). |
 
 For `POST /review/sections/reviewed`, `reviewed: false` removes the targeted section key(s) from `ReviewRecord.sections` (for `scope.kind == "file"`, clearing all stored keys for that file; pruning empty per-file maps while retaining `section_orders`). Both `reviewed: true` and `reviewed: false` validate `path`, `snapshot_id`, `branch_frozen`, Markdown text eligibility, and `scope` identically; storage writes and `state_synced` broadcasts run only when stored state actually changed (returning idempotent `HTTP 200` when already `Unreviewed`, or rolling back cleanly on save failure).
 

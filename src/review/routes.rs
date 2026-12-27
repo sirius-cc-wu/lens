@@ -20,7 +20,8 @@ use super::{
     export::{build_export_payload, render_export, ReviewExportFormat},
     page,
     sections::{
-        compute_section_counts, evaluate_section_statuses, EvaluatedSection, SectionCounts,
+        compute_section_counts, evaluate_section_statuses, EvaluatedSection, MarkdownSection,
+        SectionCounts,
     },
     snapshot::CachedFileEntry,
     state::{resync_sse_event, RecordUpdateError, ReloadContextError, ReviewAppState},
@@ -42,6 +43,7 @@ use crate::{
 const TOKEN_HEADER: &str = "x-lens-token";
 const SSE_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
 const REVIEW_SCRIPT: &str = include_str!("../viewer/assets/review.js");
+const REVIEW_UI_SCRIPT: &str = include_str!("../viewer/assets/review-ui.js");
 const REVIEW_PRESERVATION_SCRIPT: &str = include_str!("../viewer/assets/review-preservation.js");
 const REVIEW_SSE_SCRIPT: &str = include_str!("../viewer/assets/review-sse.js");
 const REVIEW_COMMENTS_SCRIPT: &str = include_str!("../viewer/assets/review-comments.js");
@@ -129,6 +131,7 @@ pub(crate) fn router(state: Arc<ReviewAppState>) -> Router {
         .route("/review/export", get(export_handler))
         .route("/review/events", get(events_stream))
         .route("/review/context/reload", post(context_reload))
+        .route("/review-ui.js", get(review_ui_script))
         .route("/review.js", get(review_script))
         .route("/review-preservation.js", get(review_preservation_script))
         .route("/review-sse.js", get(review_sse_script))
@@ -339,144 +342,168 @@ async fn export_handler(
     }
 }
 
-async fn mark_reviewed(
-    State(state): State<Arc<ReviewAppState>>,
-    payload: Result<Json<MarkReviewedRequest>, JsonRejection>,
-) -> Response {
-    let Json(payload) = match payload {
-        Ok(json) => json,
-        Err(rejection) => {
-            return error_response(
+enum ReviewedMutation {
+    Mark(Vec<(String, String)>),
+    Unmark(Option<Vec<String>>),
+}
+
+fn branch_changed_conflict() -> Response {
+    conflict_response(
+        "branch_changed",
+        "Branch changed; reload review context before marking sections reviewed.".to_owned(),
+    )
+}
+
+enum ResolveMarkdownError {
+    NotFound,
+    SnapshotMismatch(String),
+    InvalidScope(&'static str),
+    UnknownSection,
+}
+
+impl ResolveMarkdownError {
+    fn into_response(self) -> Response {
+        match self {
+            Self::NotFound => error_response(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "Requested file is not available in this review session.".to_owned(),
+            ),
+            Self::SnapshotMismatch(message) => conflict_response("snapshot_mismatch", message),
+            Self::InvalidScope(message) => {
+                error_response(StatusCode::BAD_REQUEST, "invalid_scope", message.to_owned())
+            }
+            Self::UnknownSection => error_response(
                 StatusCode::BAD_REQUEST,
-                "invalid_scope",
-                rejection.body_text(),
-            );
+                "unknown_section",
+                "Requested section key does not exist in this snapshot.".to_owned(),
+            ),
         }
-    };
-    let guard = state.lock_record().await;
-    if state.is_branch_frozen() {
-        return conflict_response(
-            "branch_changed",
-            "Branch changed; reload review context before marking sections reviewed.".to_owned(),
-        );
     }
-    if containment::validate_relative_path(&payload.path).is_none() {
-        return error_response(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Requested file is not available in this review session.".to_owned(),
-        );
+}
+
+async fn resolve_markdown_sections(
+    state: &ReviewAppState,
+    path: &str,
+    snapshot_id: u64,
+) -> Result<(Vec<MarkdownSection>, bool), ResolveMarkdownError> {
+    if containment::validate_relative_path(path).is_none() {
+        return Err(ResolveMarkdownError::NotFound);
     }
-    let resolved = match resolve_view_snapshot(
-        &state,
-        Some(super::types::SnapshotId::new(payload.snapshot_id)),
-        &payload.path,
-    ) {
-        Ok(resolved) => resolved,
-        Err(message) => return conflict_response("snapshot_mismatch", message),
-    };
+    let resolved = resolve_view_snapshot(
+        state,
+        Some(super::types::SnapshotId::new(snapshot_id)),
+        path,
+    )
+    .map_err(ResolveMarkdownError::SnapshotMismatch)?;
     let entry = if resolved.deleted {
         CachedFileEntry::Deleted
     } else {
-        match resolve_entry_for_view(&state, &resolved, &payload.path).await {
-            Ok(entry) => entry,
-            Err(ResolveEntryError::NotFound) => {
-                return error_response(
-                    StatusCode::NOT_FOUND,
-                    "not_found",
-                    "Requested file is not available in this review session.".to_owned(),
-                );
-            }
-            Err(ResolveEntryError::SnapshotMismatch(message)) => {
-                return conflict_response("snapshot_mismatch", message);
-            }
-        }
+        resolve_entry_for_view(state, &resolved, path)
+            .await
+            .map_err(|err| match err {
+                ResolveEntryError::NotFound => ResolveMarkdownError::NotFound,
+                ResolveEntryError::SnapshotMismatch(message) => {
+                    ResolveMarkdownError::SnapshotMismatch(message)
+                }
+            })?
     };
-    if !matches!(
-        document_kind(Path::new(&payload.path)),
-        Some(DocumentKind::Markdown)
-    ) {
-        return error_response(
-            StatusCode::BAD_REQUEST,
-            "invalid_scope",
-            "Only Markdown text files support reviewed sections.".to_owned(),
-        );
+    if !matches!(document_kind(Path::new(path)), Some(DocumentKind::Markdown)) {
+        return Err(ResolveMarkdownError::InvalidScope(
+            "Only Markdown text files support reviewed sections.",
+        ));
     }
     let CachedFileEntry::Text {
         sections: Some(sections),
         ..
     } = entry
     else {
-        return error_response(
-            StatusCode::BAD_REQUEST,
-            "invalid_scope",
-            "Deleted, oversized, or binary files cannot be marked reviewed.".to_owned(),
-        );
+        return Err(ResolveMarkdownError::InvalidScope(
+            "Deleted, oversized, or binary files cannot be marked reviewed.",
+        ));
     };
+    Ok((sections, resolved.is_head))
+}
 
-    let (updates, unmark_keys): (Vec<(String, String)>, Option<Vec<String>>) = match payload.scope {
-        MarkReviewedScope::File if payload.reviewed => (
+fn build_reviewed_mutation(
+    scope: MarkReviewedScope,
+    reviewed: bool,
+    sections: &[MarkdownSection],
+) -> Result<ReviewedMutation, ResolveMarkdownError> {
+    match scope {
+        MarkReviewedScope::File if reviewed => Ok(ReviewedMutation::Mark(
             sections
                 .iter()
                 .map(|sec| (sec.key_id.clone(), sec.hash.clone()))
                 .collect(),
-            None,
-        ),
-        MarkReviewedScope::File => (Vec::new(), None),
+        )),
+        MarkReviewedScope::File => Ok(ReviewedMutation::Unmark(None)),
         MarkReviewedScope::Section { key } => {
-            let Some(section) = sections.iter().find(|s| s.key == key) else {
-                return error_response(
-                    StatusCode::BAD_REQUEST,
-                    "unknown_section",
-                    "Requested section key does not exist in this snapshot.".to_owned(),
-                );
-            };
-            if payload.reviewed {
-                (vec![(section.key_id.clone(), section.hash.clone())], None)
+            let section = sections
+                .iter()
+                .find(|s| s.key == key)
+                .ok_or(ResolveMarkdownError::UnknownSection)?;
+            if reviewed {
+                Ok(ReviewedMutation::Mark(vec![(
+                    section.key_id.clone(),
+                    section.hash.clone(),
+                )]))
             } else {
-                (Vec::new(), Some(vec![section.key_id.clone()]))
+                Ok(ReviewedMutation::Unmark(Some(vec![section.key_id.clone()])))
             }
         }
+    }
+}
+
+async fn mark_reviewed(
+    State(state): State<Arc<ReviewAppState>>,
+    payload: Result<Json<MarkReviewedRequest>, JsonRejection>,
+) -> Response {
+    let Ok(Json(payload)) = payload else {
+        let message = payload.unwrap_err().body_text();
+        return error_response(StatusCode::BAD_REQUEST, "invalid_scope", message);
     };
-    let head_order = resolved
-        .is_head
-        .then(|| sections.iter().map(|s| s.key.clone()).collect());
+    let guard = state.lock_record().await;
+    if state.is_branch_frozen() {
+        return branch_changed_conflict();
+    }
+    let (sections, is_head) =
+        match resolve_markdown_sections(&state, &payload.path, payload.snapshot_id).await {
+            Ok(resolved) => resolved,
+            Err(err) => return err.into_response(),
+        };
+    let mutation = match build_reviewed_mutation(payload.scope, payload.reviewed, &sections) {
+        Ok(mutation) => mutation,
+        Err(err) => return err.into_response(),
+    };
+    let head_order = is_head.then(|| sections.iter().map(|s| s.key.clone()).collect());
     let path_for_update = payload.path.clone();
-    let sections_for_eval = sections;
-    let reviewed = payload.reviewed;
-    let update_result = guard
+    let result = guard
         .update_record_locked(move |record| {
-            let changed = if reviewed {
-                record.mark_sections_reviewed(&path_for_update, updates, head_order)
-            } else {
-                record.unmark_sections_reviewed(
-                    &path_for_update,
-                    unmark_keys.as_deref(),
-                    head_order,
-                )
+            let changed = match mutation {
+                ReviewedMutation::Mark(u) => {
+                    record.mark_sections_reviewed(&path_for_update, u, head_order)
+                }
+                ReviewedMutation::Unmark(k) => {
+                    record.unmark_sections_reviewed(&path_for_update, k.as_deref(), head_order)
+                }
             };
-            let evaluated = evaluate_section_statuses(
-                &sections_for_eval,
-                record.sections.get(&path_for_update),
-            );
-            let counts = compute_section_counts(&evaluated);
-            Ok::<_, Infallible>(((evaluated, counts), changed))
+            let eval = evaluate_section_statuses(&sections, record.sections.get(&path_for_update));
+            let counts = compute_section_counts(&eval);
+            Ok::<_, Infallible>(((eval, counts), changed))
         })
         .await;
-    match update_result {
-        Ok((evaluated, section_counts)) => Json(MarkReviewedResponse {
+    match result {
+        Ok((sections, section_counts)) => Json(MarkReviewedResponse {
             path: payload.path,
             snapshot_id: payload.snapshot_id,
-            sections: evaluated,
+            sections,
             section_counts,
         })
         .into_response(),
-        Err(RecordUpdateError::BranchFrozen) => conflict_response(
-            "branch_changed",
-            "Branch changed; reload review context before marking sections reviewed.".to_owned(),
-        ),
-        Err(RecordUpdateError::Store(message)) => {
-            error_response(StatusCode::INTERNAL_SERVER_ERROR, "store_error", message)
+        Err(RecordUpdateError::BranchFrozen) => branch_changed_conflict(),
+        Err(RecordUpdateError::Store(msg)) => {
+            error_response(StatusCode::INTERNAL_SERVER_ERROR, "store_error", msg)
         }
         Err(RecordUpdateError::Mutation(never)) => match never {},
     }
@@ -538,6 +565,13 @@ async fn review_script() -> impl IntoResponse {
     (
         [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
         embedded_asset(REVIEW_SCRIPT),
+    )
+}
+
+async fn review_ui_script() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        embedded_asset(REVIEW_UI_SCRIPT),
     )
 }
 

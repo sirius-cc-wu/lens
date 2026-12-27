@@ -1,0 +1,515 @@
+(function () {
+  'use strict';
+
+  function encodeReviewPath(relativePath) {
+    return relativePath
+      .split('/')
+      .map((segment) =>
+        encodeURIComponent(segment).replace(/[!'()*]/g, (ch) =>
+          '%' + ch.charCodeAt(0).toString(16).toUpperCase(),
+        ),
+      )
+      .join('/');
+  }
+
+  function formatByteSize(bytes) {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function sectionStatusLabel(status) {
+    if (status === 'reviewed') return 'Reviewed';
+    if (status === 'updated') return 'Updated';
+    return 'Unreviewed';
+  }
+
+  function computeSectionButtonState(status, frozen) {
+    const isReviewed = status === 'reviewed';
+    return {
+      label: isReviewed ? 'Mark Unreviewed' : 'Mark Reviewed',
+      ariaPressed: isReviewed ? 'true' : 'false',
+      disabled: Boolean(frozen),
+    };
+  }
+
+  function computeFileButtonState(sections, frozen) {
+    const total = Array.isArray(sections) ? sections.length : 0;
+    const allReviewed = total > 0 && sections.every((sec) => sec.status === 'reviewed');
+    return {
+      allReviewed,
+      label: allReviewed ? 'Mark File Unreviewed' : 'Mark File Reviewed',
+      ariaPressed: allReviewed ? 'true' : 'false',
+      disabled: Boolean(frozen) || total === 0,
+    };
+  }
+
+  function sectionStatusesFromDom(root) {
+    if (!root) return [];
+    return Array.from(root.querySelectorAll('section.review-section')).map((sectionEl) => ({
+      status: sectionEl.dataset.sectionState || 'unreviewed',
+    }));
+  }
+
+  function applyButtonState(button, state) {
+    button.textContent = state.label;
+    button.setAttribute('aria-pressed', state.ariaPressed);
+    button.disabled = state.disabled;
+  }
+
+  function setPlantUmlMode(view, mode) {
+    for (const tab of view.querySelectorAll('[data-puml-tab]')) {
+      const active = tab.dataset.pumlTab === mode;
+      tab.classList.toggle('is-active', active);
+      tab.setAttribute('aria-selected', active ? 'true' : 'false');
+    }
+    for (const panel of view.querySelectorAll('[data-puml-panel]')) {
+      panel.hidden = panel.dataset.pumlPanel !== mode;
+    }
+  }
+
+  function bindPlantUmlToggles(root) {
+    for (const view of root.querySelectorAll('[data-puml-view]')) {
+      if (view.dataset.pumlBound) continue;
+      view.dataset.pumlBound = '1';
+      for (const tab of view.querySelectorAll('[data-puml-tab]')) {
+        tab.addEventListener('click', () => {
+          setPlantUmlMode(view, tab.dataset.pumlTab);
+        });
+      }
+    }
+  }
+
+  function highlightSourceTarget(root, hash) {
+    for (const row of root.querySelectorAll('.source-table tr.source-line-targeted')) {
+      row.classList.remove('source-line-targeted');
+    }
+    if (!hash) return false;
+    const match = hash.match(/^#L(\d+)(?:-L(\d+))?$/);
+    if (!match) return false;
+    const rows = root.querySelectorAll('.source-table tbody tr');
+    if (rows.length === 0) return false;
+
+    const pumlView = root.querySelector('[data-puml-view]');
+    if (pumlView) setPlantUmlMode(pumlView, 'source');
+
+    const start = Number.parseInt(match[1], 10);
+    const end = match[2]
+      ? Math.min(Number.parseInt(match[2], 10), rows.length)
+      : Math.min(start, rows.length);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 1 || start > end) {
+      return false;
+    }
+
+    let matchedAny = false;
+    for (let line = start; line <= end; line += 1) {
+      const row = root.querySelector(`#L${line}`);
+      if (row) {
+        row.classList.add('source-line-targeted');
+        matchedAny = true;
+      }
+    }
+    if (!matchedAny) return false;
+    const firstRow = root.querySelector(`#L${start}`);
+    if (firstRow && typeof firstRow.scrollIntoView === 'function') {
+      firstRow.scrollIntoView({ block: 'center' });
+    }
+    return true;
+  }
+
+  function scrollToFragment(root, hash, resetOnMissing) {
+    if (!hash) {
+      highlightSourceTarget(root, '');
+      window.scrollTo(0, 0);
+      return;
+    }
+    if (highlightSourceTarget(root, hash)) return;
+    let id;
+    try {
+      id = decodeURIComponent(hash.slice(1));
+    } catch (_error) {
+      if (resetOnMissing) window.scrollTo(0, 0);
+      return;
+    }
+    if (!id) {
+      if (resetOnMissing) window.scrollTo(0, 0);
+      return;
+    }
+    const target = document.getElementById(id);
+    if (target && typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ block: 'start' });
+    } else if (resetOnMissing) {
+      window.scrollTo(0, 0);
+    }
+  }
+
+  function buildStatusBadge(status) {
+    const badge = document.createElement('span');
+    badge.className = `review-status review-status-${status}`;
+    badge.textContent = status;
+    return badge;
+  }
+
+  function buildRenamedFrom(oldPath) {
+    const from = document.createElement('span');
+    from.className = 'review-renamed-from';
+    from.textContent = `from ${oldPath}`;
+    return from;
+  }
+
+  function appendBreakablePath(target, pathText) {
+    const segments = pathText.split('/');
+    segments.forEach((segment, index) => {
+      if (index > 0) {
+        target.appendChild(document.createTextNode('/'));
+        target.appendChild(document.createElement('wbr'));
+      }
+      if (segment) {
+        target.appendChild(document.createTextNode(segment));
+      }
+    });
+  }
+
+  function renderSidebarGroup(titleText, entries, activePath, snapshotId, token) {
+    if (!entries || entries.length === 0) return null;
+    const section = document.createElement('section');
+    section.className = 'review-group';
+    const heading = document.createElement('h2');
+    heading.className = 'review-group-title';
+    heading.textContent = titleText;
+    section.appendChild(heading);
+
+    const list = document.createElement('ul');
+    list.className = 'review-file-list';
+    for (const entry of entries) {
+      const item = document.createElement('li');
+      const link = document.createElement('a');
+      link.className = 'review-file-link';
+      if (entry.path === activePath) link.classList.add('is-active');
+      link.dataset.filePath = entry.path;
+      link.href = `/review/view/${encodeReviewPath(entry.path)}?snapshot_id=${encodeURIComponent(snapshotId)}&token=${encodeURIComponent(token)}`;
+
+      const row = document.createElement('div');
+      row.className = 'review-file-row';
+      const name = document.createElement('span');
+      name.className = 'review-file-name';
+      appendBreakablePath(name, entry.path);
+      row.appendChild(name);
+      row.appendChild(buildStatusBadge(entry.status));
+      link.appendChild(row);
+      if (entry.old_path) link.appendChild(buildRenamedFrom(entry.old_path));
+
+      const badges = document.createElement('div');
+      badges.className = 'review-file-subbadges';
+      if (entry.section_counts && entry.section_counts.total > 0) {
+        const counts = entry.section_counts;
+        const rev = document.createElement('span');
+        rev.className = 'review-count-badge';
+        rev.textContent = `${counts.reviewed}/${counts.total} rev`;
+        badges.appendChild(rev);
+        if (counts.updated > 0) {
+          const upd = document.createElement('span');
+          upd.className = 'review-count-badge review-count-updated';
+          upd.textContent = `${counts.updated} upd`;
+          badges.appendChild(upd);
+        }
+      }
+      if (entry.orphaned_count && entry.orphaned_count > 0) {
+        const orph = document.createElement('span');
+        orph.className = 'review-count-badge review-count-orphaned';
+        orph.textContent = `${entry.orphaned_count} orphaned`;
+        badges.appendChild(orph);
+      }
+      if (badges.childNodes.length > 0) link.appendChild(badges);
+
+      item.appendChild(link);
+      list.appendChild(item);
+    }
+    section.appendChild(list);
+    return section;
+  }
+
+  function buildSidebarEmpty(base) {
+    const empty = document.createElement('p');
+    empty.className = 'review-sidebar-empty';
+    empty.textContent = `No changed files relative to ${base}`;
+    return empty;
+  }
+
+  function buildEmptyHeaderNodes() {
+    const heading = document.createElement('div');
+    heading.className = 'review-file-heading';
+    const title = document.createElement('h1');
+    title.id = 'review-file-title';
+    title.textContent = 'Select a file to review';
+    heading.appendChild(title);
+    const metaWrap = document.createElement('div');
+    metaWrap.className = 'review-file-actions';
+    metaWrap.id = 'review-file-meta-wrap';
+    return [heading, metaWrap];
+  }
+
+  function buildEmptyDocument(base) {
+    const empty = document.createElement('div');
+    empty.className = 'review-empty';
+    empty.appendChild(
+      document.createTextNode('Select a changed file from the sidebar to inspect it relative to '),
+    );
+    const code = document.createElement('code');
+    code.textContent = base;
+    empty.appendChild(code);
+    empty.appendChild(document.createTextNode('.'));
+    return empty;
+  }
+
+  function buildFileHeaderNodes(data) {
+    const heading = document.createElement('div');
+    heading.className = 'review-file-heading';
+    const title = document.createElement('h1');
+    title.id = 'review-file-title';
+    title.textContent = data.path;
+    heading.appendChild(title);
+    if (data.status) {
+      heading.appendChild(buildStatusBadge(data.status));
+      if (data.old_path) heading.appendChild(buildRenamedFrom(data.old_path));
+    }
+    const metaWrap = document.createElement('div');
+    metaWrap.className = 'review-file-actions';
+    metaWrap.id = 'review-file-meta-wrap';
+    if (
+      data.line_count !== null &&
+      data.line_count !== undefined &&
+      data.byte_size !== null &&
+      data.byte_size !== undefined
+    ) {
+      const meta = document.createElement('span');
+      meta.className = 'review-file-meta';
+      meta.textContent = `${data.line_count} lines • ${formatByteSize(data.byte_size)}`;
+      metaWrap.appendChild(meta);
+    }
+    if (data.kind === 'markdown') {
+      const markBtn = document.createElement('button');
+      markBtn.type = 'button';
+      markBtn.className = 'review-mark-file-btn';
+      markBtn.dataset.markFileReviewed = '1';
+      metaWrap.appendChild(markBtn);
+    }
+    return [heading, metaWrap];
+  }
+
+  function setActiveSidebarPath(sidebarList, activePath) {
+    if (!sidebarList) return;
+    for (const link of sidebarList.querySelectorAll('.review-file-link')) {
+      link.classList.toggle('is-active', link.dataset.filePath === activePath);
+    }
+  }
+
+  function renderSidebarList(sidebarList, data, activePath, snapshotId, token) {
+    if (!sidebarList) return;
+    const specs = renderSidebarGroup(
+      'Specs & Docs',
+      data.specs_and_docs,
+      activePath,
+      snapshotId,
+      token,
+    );
+    const code = renderSidebarGroup(
+      'Code & Tests',
+      data.code_and_tests,
+      activePath,
+      snapshotId,
+      token,
+    );
+    sidebarList.replaceChildren();
+    if (!specs && !code) {
+      sidebarList.appendChild(buildSidebarEmpty(data.base));
+      return;
+    }
+    if (specs) sidebarList.appendChild(specs);
+    if (code) sidebarList.appendChild(code);
+  }
+
+  function syncReviewedButtons(docRoot, sectionsOverride, frozen) {
+    const fileSections = Array.isArray(sectionsOverride)
+      ? sectionsOverride
+      : sectionStatusesFromDom(docRoot);
+    const fileState = computeFileButtonState(fileSections, frozen);
+    for (const btn of document.querySelectorAll('[data-mark-file-reviewed]')) {
+      applyButtonState(btn, fileState);
+    }
+    for (const btn of document.querySelectorAll('[data-mark-section]')) {
+      const sectionEl = btn.closest('section.review-section');
+      const state = sectionEl ? sectionEl.dataset.sectionState : 'unreviewed';
+      applyButtonState(btn, computeSectionButtonState(state, frozen));
+    }
+  }
+
+  function decorateSections(root, options) {
+    const frozen = Boolean(options.frozen);
+    for (const sectionEl of root.querySelectorAll('section.review-section')) {
+      if (sectionEl.dataset.sectionBarBound) continue;
+      sectionEl.dataset.sectionBarBound = '1';
+      const state = sectionEl.dataset.sectionState || 'unreviewed';
+      const level = Number.parseInt(sectionEl.dataset.headingLevel || '0', 10);
+      const key = options.parseSectionKey(sectionEl);
+      if (!key) continue;
+
+      const bar = document.createElement('div');
+      bar.className = 'review-section-bar';
+      if (level === 0) {
+        const label = document.createElement('span');
+        label.className = 'review-section-label';
+        label.textContent = 'Preamble';
+        bar.appendChild(label);
+      }
+
+      const pill = document.createElement('span');
+      pill.className = `review-section-status review-section-status-${state}`;
+      pill.dataset.sectionStatusPill = '1';
+      pill.textContent = sectionStatusLabel(state);
+      bar.appendChild(pill);
+
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'review-mark-btn';
+      button.dataset.markSection = '1';
+      applyButtonState(button, computeSectionButtonState(state, frozen));
+      button.addEventListener('click', () => options.onToggle(sectionEl, key));
+      bar.appendChild(button);
+      sectionEl.insertBefore(bar, sectionEl.firstChild);
+    }
+  }
+
+  function applySectionStatuses(root, sections, frozen) {
+    if (!root || !Array.isArray(sections)) return false;
+    const byKey = new Map(sections.map((sec) => [sec.key_id, sec.status]));
+    for (const sectionEl of root.querySelectorAll('section.review-section')) {
+      const status = byKey.get(sectionEl.dataset.sectionKey);
+      if (!status) continue;
+      sectionEl.dataset.sectionState = status;
+      const pill = sectionEl.querySelector('[data-section-status-pill]');
+      if (pill) {
+        pill.className = `review-section-status review-section-status-${status}`;
+        pill.textContent = sectionStatusLabel(status);
+      }
+      const button = sectionEl.querySelector('[data-mark-section]');
+      if (button) {
+        applyButtonState(button, computeSectionButtonState(status, frozen));
+      }
+    }
+    return true;
+  }
+
+  function resolveReviewLinkClick(event, token) {
+    if (
+      event.defaultPrevented ||
+      event.button !== 0 ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey
+    ) {
+      return null;
+    }
+    const link = event.target.closest('a[href]');
+    if (!link || link.target === '_blank') return null;
+    let targetUrl;
+    try {
+      targetUrl = new URL(link.href, window.location.href);
+    } catch (_error) {
+      return null;
+    }
+    if (
+      targetUrl.origin !== window.location.origin ||
+      !targetUrl.pathname.startsWith('/review/view/')
+    ) {
+      return null;
+    }
+    if (token && !targetUrl.searchParams.has('token')) {
+      targetUrl.searchParams.set('token', token);
+    }
+    return targetUrl;
+  }
+
+  function buildErrorBanner(message, onDismiss) {
+    const banner = document.createElement('div');
+    banner.className = 'review-banner review-banner-error';
+    banner.dataset.bannerKind = 'error';
+    const text = document.createElement('span');
+    text.textContent = message;
+    banner.appendChild(text);
+    const dismiss = document.createElement('button');
+    dismiss.type = 'button';
+    dismiss.className = 'review-banner-btn';
+    dismiss.textContent = 'Dismiss';
+    dismiss.addEventListener('click', () => onDismiss(banner));
+    banner.appendChild(dismiss);
+    return banner;
+  }
+
+  function buildBranchBanner(options) {
+    const banner = document.createElement('div');
+    banner.className = 'review-banner review-banner-branch';
+    banner.dataset.bannerKind = 'branch';
+    const copy = document.createElement('span');
+    copy.textContent = `Branch changed from ${options.activeBranch} to ${options.pendingBranch} — reload to switch context`;
+    banner.appendChild(copy);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'review-banner-btn review-banner-btn-primary';
+    btn.textContent = 'Switch Review Context';
+    btn.addEventListener('click', options.onSwitch);
+    banner.appendChild(btn);
+    if (options.branchError) {
+      const err = document.createElement('p');
+      err.className = 'review-banner-inline-error';
+      err.textContent = options.branchError;
+      banner.appendChild(err);
+    }
+    return banner;
+  }
+
+  function buildUpdateBanner(pendingUpdate, onApply) {
+    const banner = document.createElement('div');
+    banner.className = 'review-banner review-banner-update';
+    banner.dataset.bannerKind = 'update';
+    const filesCount = pendingUpdate.changed_file_count;
+    const secCount = pendingUpdate.updated_section_count;
+    const filesLabel = `${filesCount} ${filesCount === 1 ? 'file' : 'files'}`;
+    const secLabel = `${secCount} ${secCount === 1 ? 'section' : 'sections'}`;
+    const copy = document.createElement('span');
+    copy.textContent = pendingUpdate.head_changed
+      ? `New commit ${pendingUpdate.short_head} (${filesLabel}, ${secLabel} updated)`
+      : `Worktree updated (${filesLabel}, ${secLabel} updated)`;
+    banner.appendChild(copy);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'review-banner-btn review-banner-btn-primary';
+    btn.textContent = 'Apply & Stay Here';
+    btn.addEventListener('click', onApply);
+    banner.appendChild(btn);
+    return banner;
+  }
+
+  window.LensReviewUi = {
+    encodeReviewPath,
+    computeFileButtonState,
+    sectionStatusesFromDom,
+    applyButtonState,
+    bindPlantUmlToggles,
+    highlightSourceTarget,
+    scrollToFragment,
+    buildEmptyHeaderNodes,
+    buildEmptyDocument,
+    buildFileHeaderNodes,
+    setActiveSidebarPath,
+    renderSidebarList,
+    syncReviewedButtons,
+    decorateSections,
+    applySectionStatuses,
+    resolveReviewLinkClick,
+    buildErrorBanner,
+    buildBranchBanner,
+    buildUpdateBanner,
+  };
+})();
