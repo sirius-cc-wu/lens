@@ -59,6 +59,16 @@ fn export_http_fixture(prefix: &str) -> (TempWorktree, ReviewTestHarness) {
             .snippet("first body")
             .created_at("2026-12-26T00:00:03Z")
             .build(),
+        CommentBuilder::new("03")
+            .severity(Severity::Nit)
+            .published(&sha)
+            .resolved(true)
+            .body("resolved hidden")
+            .section("docs/guide.md", &["First"], 0)
+            .anchor_hash("h1")
+            .snippet("first body")
+            .created_at("2026-12-26T00:00:04Z")
+            .build(),
     ];
     let harness = ReviewTestHarness::with_record(ws, record);
     (wt, harness)
@@ -74,6 +84,17 @@ async fn export_http_route_then_rejects_unauthenticated_and_invalid_format() {
     let (bad_status, bad_json) = harness.get_json("/review/export?format=yaml").await;
     assert_eq!(bad_status, StatusCode::BAD_REQUEST);
     assert_eq!(bad_json["error"], "invalid_format");
+
+    for bad_flag in ["yes", "1", ""] {
+        let (flag_status, flag_json) = harness
+            .get_json(&format!("/review/export?include_resolved={bad_flag}"))
+            .await;
+        assert_eq!(flag_status, StatusCode::BAD_REQUEST, "flag {bad_flag:?}");
+        assert_eq!(
+            flag_json["error"], "invalid_include_resolved",
+            "flag {bad_flag:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -87,7 +108,15 @@ async fn export_http_route_then_serves_markdown_and_json_in_live_section_order()
             "/review/export?format=markdown",
             "text/markdown; charset=utf-8",
         ),
+        (
+            "/review/export?format=markdown&include_resolved=false",
+            "text/markdown; charset=utf-8",
+        ),
         ("/review/export?format=json", "application/json"),
+        (
+            "/review/export?format=json&include_resolved=false",
+            "application/json",
+        ),
     ] {
         let res = harness.get(uri).await;
         assert_eq!(res.status(), StatusCode::OK, "uri {uri}");
@@ -102,16 +131,16 @@ async fn export_http_route_then_serves_markdown_and_json_in_live_section_order()
         if expected_ct == "application/json" {
             let json: Value = serde_json::from_str(&body).unwrap();
             assert_eq!(json["schema_version"], 1);
-            let ids: Vec<&str> = json["comments"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|c| c["id"].as_str().unwrap())
-                .collect();
+            let rows = json["comments"].as_array().unwrap();
+            let ids: Vec<&str> = rows.iter().map(|c| c["id"].as_str().unwrap()).collect();
             assert_eq!(ids, vec!["01", "02"]);
+            for row in rows {
+                assert_eq!(row["resolved"], false);
+            }
         } else {
             assert!(body.starts_with("# Review Comments\n"));
             assert!(!body.contains("draft hidden"));
+            assert!(!body.contains("resolved hidden"));
             assert!(body.find("§ First").unwrap() < body.find("§ Second").unwrap());
             if let Some(expected) = &default_md {
                 assert_eq!(&body, expected);
@@ -120,4 +149,24 @@ async fn export_http_route_then_serves_markdown_and_json_in_live_section_order()
             }
         }
     }
+
+    let (json_inc_status, json_inc) = harness
+        .get_json("/review/export?format=json&include_resolved=true")
+        .await;
+    assert_eq!(json_inc_status, StatusCode::OK);
+    assert_eq!(json_inc["schema_version"], 1);
+    let inc_rows = json_inc["comments"].as_array().unwrap();
+    let inc_ids: Vec<&str> = inc_rows.iter().map(|c| c["id"].as_str().unwrap()).collect();
+    assert_eq!(inc_ids, vec!["01", "02", "03"]);
+    assert_eq!(inc_rows[0]["resolved"], false);
+    assert_eq!(inc_rows[1]["resolved"], false);
+    assert_eq!(inc_rows[2]["resolved"], true);
+
+    let md_inc_res = harness
+        .get("/review/export?format=markdown&include_resolved=true")
+        .await;
+    assert_eq!(md_inc_res.status(), StatusCode::OK);
+    let md_inc = response_text(md_inc_res).await;
+    assert!(md_inc.contains("resolved hidden"));
+    assert!(!md_inc.contains("draft hidden"));
 }

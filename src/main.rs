@@ -52,6 +52,9 @@ enum ReviewCommand {
 
         #[arg(long, conflicts_with = "json")]
         markdown: bool,
+
+        #[arg(long)]
+        include_resolved: bool,
     },
 }
 
@@ -113,7 +116,13 @@ async fn main() -> anyhow::Result<()> {
     } else if let Some(command) = arguments.command {
         match command {
             Command::Review {
-                command: Some(ReviewCommand::Export { path, json, .. }),
+                command:
+                    Some(ReviewCommand::Export {
+                        path,
+                        json,
+                        include_resolved,
+                        ..
+                    }),
                 ..
             } => {
                 let format = if json {
@@ -121,7 +130,7 @@ async fn main() -> anyhow::Result<()> {
                 } else {
                     lens::ReviewExportFormat::Markdown
                 };
-                lens::review_export(path, format).await
+                lens::review_export(path, format, include_resolved).await
             }
             Command::Review {
                 path,
@@ -185,6 +194,7 @@ mod tests {
                         path: None,
                         json: false,
                         markdown: false,
+                        include_resolved: false,
                     }),
                 },
             ),
@@ -197,6 +207,7 @@ mod tests {
                         path: None,
                         json: true,
                         markdown: false,
+                        include_resolved: false,
                     }),
                 },
             ),
@@ -209,6 +220,7 @@ mod tests {
                         path: None,
                         json: false,
                         markdown: true,
+                        include_resolved: false,
                     }),
                 },
             ),
@@ -221,6 +233,27 @@ mod tests {
                         path: Some(PathBuf::from("/repo")),
                         json: true,
                         markdown: false,
+                        include_resolved: false,
+                    }),
+                },
+            ),
+            (
+                &[
+                    "lens",
+                    "review",
+                    "export",
+                    "/repo",
+                    "--json",
+                    "--include-resolved",
+                ],
+                Command::Review {
+                    path: None,
+                    base: None,
+                    command: Some(ReviewCommand::Export {
+                        path: Some(PathBuf::from("/repo")),
+                        json: true,
+                        markdown: false,
+                        include_resolved: true,
                     }),
                 },
             ),

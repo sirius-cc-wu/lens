@@ -42,8 +42,9 @@ pub async fn review(path: Option<std::path::PathBuf>, base: Option<String>) -> a
 pub async fn review_export(
     path: Option<std::path::PathBuf>,
     format: ReviewExportFormat,
+    include_resolved: bool,
 ) -> anyhow::Result<()> {
-    let rendered = review::export_review(path, format).await?;
+    let rendered = review::export_review(path, format, include_resolved).await?;
     print!("{rendered}");
     if matches!(format, ReviewExportFormat::Json) && !rendered.ends_with('\n') {
         println!();

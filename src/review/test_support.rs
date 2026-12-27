@@ -423,7 +423,20 @@ impl CommentBuilder {
     pub(crate) fn published(mut self, sha: impl Into<String>) -> Self {
         self.state = CommentState::Published {
             snapshot_sha: CommitSha::new(sha.into()).expect("sha should be valid"),
+            resolved: false,
         };
+        self
+    }
+
+    pub(crate) fn resolved(mut self, resolved: bool) -> Self {
+        if let CommentState::Published {
+            resolved: current, ..
+        } = &mut self.state
+        {
+            *current = resolved;
+        } else {
+            panic!("cannot mark a draft comment resolved");
+        }
         self
     }
 
@@ -611,6 +624,21 @@ impl ReviewTestHarness {
         self.router
             .clone()
             .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap()
+    }
+
+    pub(crate) async fn unauthed_post_json(&self, uri: &str, body: Value) -> Response {
+        self.router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
             .await
             .unwrap()
     }

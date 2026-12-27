@@ -27,6 +27,7 @@ use super::{
 };
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct CreateCommentRequest {
     anchor: Anchor,
     severity: Severity,
@@ -35,9 +36,16 @@ pub(super) struct CreateCommentRequest {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct UpdateCommentRequest {
     body: Option<String>,
     severity: Option<Severity>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ResolveCommentRequest {
+    resolved: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -98,6 +106,9 @@ fn record_mutation_response(err: RecordMutationError, published_message: &str) -
         ),
         RecordMutationError::AlreadyPublished => {
             conflict_response("comment_published", published_message.to_owned())
+        }
+        RecordMutationError::NotPublished => {
+            conflict_response("comment_not_published", err.to_string())
         }
         RecordMutationError::EmptyUpdate => {
             error_response(StatusCode::BAD_REQUEST, "empty_update", err.to_string())
@@ -366,6 +377,36 @@ pub(super) async fn publish_comment(
             conflict_response("snapshot_mismatch", message)
         }
         Err(RecordUpdateError::Mutation(PublishCommentError::Record(err))) => {
+            record_mutation_response(err, "Published comments cannot be modified.")
+        }
+    }
+}
+
+pub(super) async fn resolve_comment(
+    State(state): State<Arc<ReviewAppState>>,
+    AxumPath(id): AxumPath<String>,
+    payload: Result<Json<ResolveCommentRequest>, JsonRejection>,
+) -> Response {
+    let payload = match decode_comment_json(payload) {
+        Ok(value) => value,
+        Err(response) => return *response,
+    };
+    let comment_id = match parse_comment_id(id) {
+        Ok(id) => id,
+        Err(response) => return *response,
+    };
+    let result = state
+        .update_record_if_unfrozen(move |record| {
+            record.set_comment_resolved(&comment_id, payload.resolved)
+        })
+        .await;
+    match result {
+        Ok(comment) => Json(comment).into_response(),
+        Err(RecordUpdateError::BranchFrozen) => branch_frozen_response(),
+        Err(RecordUpdateError::Store(message)) => {
+            error_response(StatusCode::INTERNAL_SERVER_ERROR, "store_error", message)
+        }
+        Err(RecordUpdateError::Mutation(err)) => {
             record_mutation_response(err, "Published comments cannot be modified.")
         }
     }

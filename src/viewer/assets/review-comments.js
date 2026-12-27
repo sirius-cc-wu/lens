@@ -3,13 +3,13 @@
 
   const SEVERITIES = ['Blocker', 'Question', 'Nit'];
   const preservation = window.LensReviewPreservation;
+  const exportModal = window.LensReviewExportModal || null;
 
   let bridge = null;
   let allComments = [];
   let lastClickedLine = null;
   const openDraftEditors = new Map();
-  let exportModalEl = null;
-  let exportFormat = 'markdown';
+  const showResolvedByPath = new Set();
 
   function commentAnchorPath(comment) {
     return comment && comment.anchor ? comment.anchor.path || '' : '';
@@ -67,10 +67,16 @@
   }
 
   async function requestCommentMutation(url, options, fallbackMessage, refreshSidebar) {
-    const response = await fetch(url, {
-      cache: 'no-store',
-      ...options,
-    });
+    let response;
+    try {
+      response = await fetch(url, {
+        cache: 'no-store',
+        ...options,
+      });
+    } catch (_err) {
+      bridge.showTransientError(fallbackMessage);
+      return false;
+    }
     if (!response.ok) {
       const message = await preservation.readErrorMessage(response, fallbackMessage);
       bridge.showTransientError(message);
@@ -138,6 +144,19 @@
         }),
       },
       'Could not publish comment.',
+      true,
+    );
+  }
+
+  function setCommentResolved(commentId, resolved) {
+    return requestCommentMutation(
+      `/review/comments/${encodeURIComponent(commentId)}/resolve`,
+      {
+        method: 'POST',
+        headers: bridge.authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ resolved: Boolean(resolved) }),
+      },
+      resolved ? 'Could not resolve comment.' : 'Could not reopen comment.',
       true,
     );
   }
@@ -274,6 +293,13 @@
     stateBadge.textContent = comment.state;
     meta.appendChild(stateBadge);
 
+    if (comment.resolved) {
+      const resolvedBadge = document.createElement('span');
+      resolvedBadge.className = 'review-comment-state review-comment-state-resolved';
+      resolvedBadge.textContent = 'resolved';
+      meta.appendChild(resolvedBadge);
+    }
+
     if (comment.orphaned) {
       const orphanBadge = document.createElement('span');
       orphanBadge.className = 'review-comment-orphaned-badge';
@@ -354,6 +380,33 @@
     return actions;
   }
 
+  function buildPublishedActions(comment) {
+    const actions = document.createElement('div');
+    actions.className = 'review-comment-actions';
+    const frozen = bridge ? bridge.getBranchFrozen() : false;
+    const isResolved = Boolean(comment.resolved);
+
+    const toggleBtn = document.createElement('button');
+    toggleBtn.type = 'button';
+    toggleBtn.className = 'review-comment-btn';
+    toggleBtn.dataset.commentWriteControl = '1';
+    toggleBtn.dataset.resolveToggle = isResolved ? 'reopen' : 'resolve';
+    toggleBtn.textContent = isResolved ? 'Reopen' : 'Resolve';
+    toggleBtn.disabled = frozen;
+    toggleBtn.addEventListener('click', async () => {
+      if (!bridge || bridge.getBranchFrozen()) return;
+      toggleBtn.disabled = true;
+      const ok = await setCommentResolved(comment.id, !isResolved);
+      if (ok) {
+        await refreshComments();
+      } else {
+        toggleBtn.disabled = bridge.getBranchFrozen();
+      }
+    });
+    actions.appendChild(toggleBtn);
+    return actions;
+  }
+
   function buildCommentCard(comment) {
     const editKey = draftKeyForEdit(comment.id);
     if (comment.state === 'draft' && openDraftEditors.has(editKey)) {
@@ -379,8 +432,10 @@
     const card = document.createElement('article');
     card.className = 'review-comment-card';
     if (comment.orphaned) card.classList.add('is-orphaned');
+    if (comment.resolved) card.classList.add('is-resolved');
     card.dataset.commentId = comment.id;
     card.dataset.commentState = comment.state;
+    card.dataset.commentResolved = comment.resolved ? 'true' : 'false';
     card.dataset.commentSeverity = comment.severity;
     card.appendChild(buildCommentMeta(comment));
 
@@ -398,127 +453,15 @@
 
     if (comment.state === 'draft') {
       card.appendChild(buildDraftActions(comment, editKey));
+    } else if (comment.state === 'published') {
+      card.appendChild(buildPublishedActions(comment));
     }
 
     return card;
   }
 
-  async function fetchExport(format) {
-    const token = bridge ? bridge.token : '';
-    const params = new URLSearchParams({ format });
-    if (token) params.set('token', token);
-    const response = await fetch(`/review/export?${params.toString()}`, {
-      cache: 'no-store',
-      headers: bridge.authHeaders(),
-    });
-    if (!response.ok) {
-      throw new Error(
-        await preservation.readErrorMessage(response, 'Could not export review comments.'),
-      );
-    }
-    return response.text();
-  }
-
-  async function updateExportModalContent() {
-    if (!exportModalEl) return;
-    const preview = exportModalEl.querySelector('[data-export-preview]');
-    const mdBtn = exportModalEl.querySelector('[data-export-format="markdown"]');
-    const jsonBtn = exportModalEl.querySelector('[data-export-format="json"]');
-    if (mdBtn) mdBtn.classList.toggle('is-active', exportFormat === 'markdown');
-    if (jsonBtn) jsonBtn.classList.toggle('is-active', exportFormat === 'json');
-    if (!preview) return;
-    preview.textContent = 'Loading...';
-    try {
-      preview.textContent = await fetchExport(exportFormat);
-    } catch (error) {
-      preview.textContent = error && error.message ? error.message : 'Export failed.';
-    }
-  }
-
-  function ensureExportModal() {
-    if (exportModalEl) return exportModalEl;
-    exportModalEl = document.createElement('div');
-    exportModalEl.className = 'review-export-backdrop';
-    exportModalEl.setAttribute('role', 'dialog');
-    exportModalEl.setAttribute('aria-modal', 'true');
-    exportModalEl.setAttribute('aria-label', 'Export Review for Agent');
-
-    const panel = document.createElement('div');
-    panel.className = 'review-export-modal';
-
-    const header = document.createElement('div');
-    header.className = 'review-export-header';
-    const title = document.createElement('h2');
-    title.textContent = 'Export Review for Agent';
-    header.appendChild(title);
-
-    const closeBtn = document.createElement('button');
-    closeBtn.type = 'button';
-    closeBtn.className = 'review-comment-btn';
-    closeBtn.textContent = 'Close';
-    closeBtn.addEventListener('click', () => {
-      if (exportModalEl) exportModalEl.hidden = true;
-    });
-    header.appendChild(closeBtn);
-    panel.appendChild(header);
-
-    const controls = document.createElement('div');
-    controls.className = 'review-export-controls';
-
-    for (const fmt of ['markdown', 'json']) {
-      const fmtBtn = document.createElement('button');
-      fmtBtn.type = 'button';
-      fmtBtn.className = 'puml-tab';
-      fmtBtn.dataset.exportFormat = fmt;
-      fmtBtn.textContent = fmt === 'markdown' ? 'Markdown' : 'JSON';
-      fmtBtn.addEventListener('click', () => {
-        exportFormat = fmt;
-        updateExportModalContent();
-      });
-      controls.appendChild(fmtBtn);
-    }
-
-    const copyBtn = document.createElement('button');
-    copyBtn.type = 'button';
-    copyBtn.className = 'review-comment-btn review-comment-btn-primary';
-    copyBtn.textContent = 'Copy';
-    copyBtn.addEventListener('click', async () => {
-      const preview = exportModalEl.querySelector('[data-export-preview]');
-      if (!preview || !navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
-        return;
-      }
-      try {
-        await navigator.clipboard.writeText(preview.textContent || '');
-        copyBtn.textContent = 'Copied';
-        window.setTimeout(() => {
-          copyBtn.textContent = 'Copy';
-        }, 1200);
-      } catch (_err) {
-        bridge.showTransientError('Could not copy to clipboard.');
-      }
-    });
-    controls.appendChild(copyBtn);
-    panel.appendChild(controls);
-
-    const preview = document.createElement('pre');
-    preview.className = 'review-export-preview';
-    preview.dataset.exportPreview = '1';
-    panel.appendChild(preview);
-
-    exportModalEl.appendChild(panel);
-    exportModalEl.addEventListener('click', (event) => {
-      if (event.target === exportModalEl) {
-        exportModalEl.hidden = true;
-      }
-    });
-    document.body.appendChild(exportModalEl);
-    return exportModalEl;
-  }
-
   function openExportModal() {
-    const modal = ensureExportModal();
-    modal.hidden = false;
-    updateExportModalContent();
+    if (exportModal) exportModal.open();
   }
 
   function mountToolbar() {
@@ -630,20 +573,25 @@
 
   function clearRenderedCommentNodes(root) {
     const selector =
-      '.review-section-comments, .review-file-comments, .review-orphaned-panel, .review-line-comments-row';
+      '.review-section-comments, .review-file-comments, .review-orphaned-panel, .review-resolved-panel, .review-line-comments-row';
     for (const node of root.querySelectorAll(selector)) {
       node.remove();
     }
   }
 
-  function renderFileComments(root, activePath, activeComments) {
-    const openNewFileEditors = Array.from(openDraftEditors.values()).filter(
+  function matchingNewDraftEditors(activePath, kind, predicate) {
+    return Array.from(openDraftEditors.values()).filter(
       (entry) =>
         !entry.commentId &&
         entry.path === activePath &&
         entry.anchor &&
-        entry.anchor.kind === 'file',
+        entry.anchor.kind === kind &&
+        (!predicate || predicate(entry)),
     );
+  }
+
+  function renderFileComments(root, activePath, activeComments) {
+    const openNewFileEditors = matchingNewDraftEditors(activePath, 'file');
     const fileComments = activeComments.filter((comment) => comment.anchor.kind === 'file');
     if (fileComments.length === 0 && openNewFileEditors.length === 0) return;
 
@@ -665,13 +613,10 @@
         (comment) =>
           comment.anchor.kind === 'section' && sectionKeyIdFromAnchor(comment.anchor) === rawKey,
       );
-      const matchingEditors = Array.from(openDraftEditors.values()).filter(
-        (entry) =>
-          !entry.commentId &&
-          entry.path === activePath &&
-          entry.anchor &&
-          entry.anchor.kind === 'section' &&
-          sectionKeyIdFromAnchor(entry.anchor) === rawKey,
+      const matchingEditors = matchingNewDraftEditors(
+        activePath,
+        'section',
+        (entry) => sectionKeyIdFromAnchor(entry.anchor) === rawKey,
       );
       if (matching.length === 0 && matchingEditors.length === 0) continue;
 
@@ -700,15 +645,7 @@
         if (comment.anchor.kind !== 'lines') continue;
         bucketFor(comment.anchor.end_line).comments.push(comment);
       }
-      for (const entry of openDraftEditors.values()) {
-        if (
-          entry.commentId ||
-          entry.path !== activePath ||
-          !entry.anchor ||
-          entry.anchor.kind !== 'lines'
-        ) {
-          continue;
-        }
+      for (const entry of matchingNewDraftEditors(activePath, 'lines')) {
         bucketFor(entry.anchor.end_line).editors.push(entry);
       }
       const lineNumbers = Array.from(byEndLine.keys()).sort((a, b) => a - b);
@@ -746,6 +683,47 @@
     root.appendChild(panel);
   }
 
+  function renderResolvedComments(root, activePath, resolvedComments) {
+    if (resolvedComments.length === 0) {
+      showResolvedByPath.delete(activePath);
+      return;
+    }
+    const panel = document.createElement('section');
+    panel.className = 'review-resolved-panel';
+    panel.dataset.resolvedPanel = '1';
+
+    const isOpen = showResolvedByPath.has(activePath);
+    const toggleBtn = document.createElement('button');
+    toggleBtn.type = 'button';
+    toggleBtn.className = 'review-resolved-toggle';
+    toggleBtn.dataset.showResolvedToggle = '1';
+    toggleBtn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+    toggleBtn.textContent = `Show Resolved (${resolvedComments.length})`;
+
+    const list = document.createElement('div');
+    list.className = 'review-resolved-list';
+    list.dataset.resolvedList = '1';
+    list.hidden = !isOpen;
+    for (const comment of resolvedComments) {
+      list.appendChild(buildCommentCard(comment));
+    }
+
+    toggleBtn.addEventListener('click', () => {
+      const nextOpen = !showResolvedByPath.has(activePath);
+      if (nextOpen) {
+        showResolvedByPath.add(activePath);
+      } else {
+        showResolvedByPath.delete(activePath);
+      }
+      toggleBtn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+      list.hidden = !nextOpen;
+    });
+
+    panel.appendChild(toggleBtn);
+    panel.appendChild(list);
+    root.appendChild(panel);
+  }
+
   function renderActiveComments(root) {
     if (!root || !bridge) return;
     clearRenderedCommentNodes(root);
@@ -753,13 +731,16 @@
     if (!activePath) return;
 
     const pathComments = allComments.filter((comment) => commentAnchorPath(comment) === activePath);
-    const activeComments = pathComments.filter((comment) => !comment.orphaned);
-    const orphanedComments = pathComments.filter((comment) => comment.orphaned);
+    const unresolvedComments = pathComments.filter((comment) => !comment.resolved);
+    const resolvedComments = pathComments.filter((comment) => Boolean(comment.resolved));
+    const activeComments = unresolvedComments.filter((comment) => !comment.orphaned);
+    const orphanedComments = unresolvedComments.filter((comment) => comment.orphaned);
 
     renderFileComments(root, activePath, activeComments);
     renderSectionComments(root, activePath, activeComments);
     renderLineComments(root, activePath, activeComments);
     renderOrphanedComments(root, orphanedComments);
+    renderResolvedComments(root, activePath, resolvedComments);
   }
 
   function rerenderActiveComments() {
@@ -825,11 +806,14 @@
     allComments = [];
     lastClickedLine = null;
     openDraftEditors.clear();
+    showResolvedByPath.clear();
+    if (exportModal && typeof exportModal.reset === 'function') exportModal.reset();
   }
 
   window.LensReviewComments = {
     attach(api) {
       bridge = api;
+      if (exportModal) exportModal.attach(api);
       mountToolbar();
     },
     enhanceDocument,

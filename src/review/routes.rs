@@ -46,6 +46,7 @@ const REVIEW_SCRIPT: &str = include_str!("../viewer/assets/review.js");
 const REVIEW_UI_SCRIPT: &str = include_str!("../viewer/assets/review-ui.js");
 const REVIEW_PRESERVATION_SCRIPT: &str = include_str!("../viewer/assets/review-preservation.js");
 const REVIEW_SSE_SCRIPT: &str = include_str!("../viewer/assets/review-sse.js");
+const REVIEW_EXPORT_MODAL_SCRIPT: &str = include_str!("../viewer/assets/review-export-modal.js");
 const REVIEW_COMMENTS_SCRIPT: &str = include_str!("../viewer/assets/review-comments.js");
 const REVIEW_STYLESHEET: &str = include_str!("../viewer/assets/review.css");
 
@@ -128,6 +129,10 @@ pub(crate) fn router(state: Arc<ReviewAppState>) -> Router {
             "/review/comments/:id/publish",
             post(comments::publish_comment),
         )
+        .route(
+            "/review/comments/:id/resolve",
+            post(comments::resolve_comment),
+        )
         .route("/review/export", get(export_handler))
         .route("/review/events", get(events_stream))
         .route("/review/context/reload", post(context_reload))
@@ -135,6 +140,7 @@ pub(crate) fn router(state: Arc<ReviewAppState>) -> Router {
         .route("/review.js", get(review_script))
         .route("/review-preservation.js", get(review_preservation_script))
         .route("/review-sse.js", get(review_sse_script))
+        .route("/review-export-modal.js", get(review_export_modal_script))
         .route("/review-comments.js", get(review_comments_script))
         .route("/review.css", get(review_stylesheet))
         .route("/viewer-media.js", get(viewer_media_script_route))
@@ -225,7 +231,7 @@ fn build_files_response(
     let record = state.record_snapshot();
     let mut orphaned_counts = HashMap::<String, usize>::new();
     for comment in &record.comments {
-        if comment.orphaned {
+        if comment.orphaned && !comment.is_resolved() {
             *orphaned_counts
                 .entry(comment.anchor.path().to_owned())
                 .or_insert(0) += 1;
@@ -321,9 +327,20 @@ async fn export_handler(
             );
         }
     };
+    let include_resolved = match query_param(&uri, "include_resolved") {
+        None | Some("false") => false,
+        Some("true") => true,
+        Some(other) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_include_resolved",
+                format!("Invalid include_resolved value '{other}'; expected 'true' or 'false'."),
+            );
+        }
+    };
     let record = state.record_snapshot();
     let section_orders = state.live_section_orders(&record);
-    let payload = build_export_payload(&record, &section_orders, &HashMap::new());
+    let payload = build_export_payload(&record, &section_orders, &HashMap::new(), include_resolved);
     let content_type = match format {
         ReviewExportFormat::Json => "application/json",
         ReviewExportFormat::Markdown => "text/markdown; charset=utf-8",
@@ -586,6 +603,13 @@ async fn review_sse_script() -> impl IntoResponse {
     (
         [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
         embedded_asset(REVIEW_SSE_SCRIPT),
+    )
+}
+
+async fn review_export_modal_script() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        embedded_asset(REVIEW_EXPORT_MODAL_SCRIPT),
     )
 }
 

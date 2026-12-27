@@ -138,6 +138,7 @@ pub(crate) async fn start_review_session(request: ReviewLaunchRequest) -> Result
 pub(crate) async fn export_review(
     path: Option<PathBuf>,
     format: ReviewExportFormat,
+    include_resolved: bool,
 ) -> Result<String> {
     let invocation_directory = std::env::current_dir()?;
     let identity = GitCliAdapter
@@ -170,7 +171,12 @@ pub(crate) async fn export_review(
         };
         let (section_orders, orphaned_overrides) =
             evaluate_record_for_offline_export(scope, &record);
-        build_export_payload(&record, &section_orders, &orphaned_overrides)
+        build_export_payload(
+            &record,
+            &section_orders,
+            &orphaned_overrides,
+            include_resolved,
+        )
     })
     .await?;
     Ok(render_export(&payload, format)?)
