@@ -332,9 +332,6 @@
         }
       }
       const metaWrap = document.getElementById('review-file-meta-wrap');
-      if (diffUI && metaWrap) {
-        diffUI.decorateHeader(metaWrap);
-      }
       if (commentsUI && metaWrap && viewState.activePath) {
         commentsUI.decorateHeader(metaWrap, {
           path: viewState.activePath,
@@ -813,7 +810,6 @@
     if (diffUI) {
       diffUI.attach({
         beginProgrammaticScroll,
-        revealStickyHeader: () => setHeaderHidden(false),
       });
     }
     if (commentsUI) {

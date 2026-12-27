@@ -7,8 +7,8 @@ use super::{
     BaseObject, BaseUnavailableReason,
 };
 
-pub(crate) const CONTEXT_LINES: usize = 3;
-pub(crate) const MAX_MYERS_EDIT_DISTANCE: usize = 2048;
+const CONTEXT_LINES: usize = 3;
+const MAX_MYERS_EDIT_DISTANCE: usize = 2048;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -540,11 +540,7 @@ fn build_unified_hunks_with_limit(
     hunks
 }
 
-pub(crate) fn build_unified_hunks(
-    old_text: &str,
-    new_text: &str,
-    context_lines: usize,
-) -> Vec<UnifiedHunk> {
+fn build_unified_hunks(old_text: &str, new_text: &str, context_lines: usize) -> Vec<UnifiedHunk> {
     build_unified_hunks_with_limit(old_text, new_text, context_lines, MAX_MYERS_EDIT_DISTANCE)
 }
 

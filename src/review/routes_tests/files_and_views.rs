@@ -285,15 +285,19 @@ async fn deleted_oversized_and_binary_views_then_return_notice_json() {
         .await;
     assert_eq!(del_status, StatusCode::OK);
     assert_eq!(del_json["kind"], "deleted");
+    assert!(del_json.get("base_comparison").is_none());
 
     let (big_status, big_json) = harness.get_json("/review/view/big.bin?format=json").await;
     assert_eq!(big_status, StatusCode::OK);
     assert_eq!(big_json["kind"], "oversized");
     assert!(big_json["html"].as_str().unwrap().contains("2097153 B"));
+    assert!(big_json.get("base_comparison").is_none());
 
     let (bin_status, bin_json) = harness.get_json("/review/view/small.bin?format=json").await;
     assert_eq!(bin_status, StatusCode::OK);
     assert_eq!(bin_json["kind"], "binary");
+    assert!(bin_json.get("base_comparison").is_none());
+    assert!(harness.git().read_base_calls().is_empty());
 }
 
 #[tokio::test]
@@ -433,4 +437,15 @@ async fn markdown_view_base_comparison_then_handles_modified_renamed_unchanged_s
     assert_eq!(err_status, StatusCode::OK);
     assert_eq!(err_json["base_comparison"]["kind"], "unavailable");
     assert_eq!(err_json["base_comparison"]["reason"], "git_error");
+
+    err_harness.git().set_base_object(
+        "docs/fail.md",
+        BaseObject::Utf8Text("# Fail\nBody.\n".to_owned()),
+    );
+    let (retry_status, retry_json) = err_harness
+        .get_json("/review/view/docs/fail.md?format=json")
+        .await;
+    assert_eq!(retry_status, StatusCode::OK);
+    assert_eq!(retry_json["base_comparison"]["kind"], "markdown");
+    assert_eq!(retry_json["base_comparison"]["has_changes"], false);
 }

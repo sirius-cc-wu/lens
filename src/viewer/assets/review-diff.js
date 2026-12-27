@@ -102,36 +102,7 @@
   }
 
   function ensureSectionBody(sectionEl) {
-    let bodyEl = null;
-    for (const child of sectionEl.children) {
-      if (child.classList && child.classList.contains('review-section-body')) {
-        bodyEl = child;
-        break;
-      }
-    }
-    if (bodyEl) return bodyEl;
-
-    bodyEl = document.createElement('div');
-    bodyEl.className = 'review-section-body';
-    const bar = sectionEl.querySelector(':scope > .review-section-bar');
-    const footer = sectionEl.querySelector(':scope > .review-section-footer');
-    const comments = sectionEl.querySelector(':scope > .review-section-comments');
-    const stopNode = footer || comments || null;
-
-    let cursor = bar ? bar.nextSibling : sectionEl.firstChild;
-    while (cursor && cursor !== stopNode) {
-      const next = cursor.nextSibling;
-      bodyEl.appendChild(cursor);
-      cursor = next;
-    }
-    if (bar && bar.nextSibling) {
-      sectionEl.insertBefore(bodyEl, bar.nextSibling);
-    } else if (stopNode) {
-      sectionEl.insertBefore(bodyEl, stopNode);
-    } else {
-      sectionEl.appendChild(bodyEl);
-    }
-    return bodyEl;
+    return sectionEl.querySelector(':scope > .review-section-body');
   }
 
   function linePrefixForKind(kind) {
@@ -201,6 +172,7 @@
 
   function toggleSectionDiff(sectionEl, button, hunks) {
     const bodyEl = ensureSectionBody(sectionEl);
+    if (!bodyEl) return;
     const enteringDiff = sectionEl.dataset.diffMode !== 'diff';
     let diffView = sectionEl.querySelector(':scope > .review-section-diff-view');
     if (enteringDiff) {
@@ -246,6 +218,7 @@
     const details = document.createElement('details');
     details.className = 'review-removed-sections';
     details.dataset.removedSections = '1';
+    details.dataset.detailsKey = 'review-removed-sections';
 
     const summary = document.createElement('summary');
     summary.className = 'review-removed-sections-summary';
@@ -261,7 +234,10 @@
       const heading = document.createElement('h3');
       heading.className = 'review-removed-section-title';
       const pathParts = Array.isArray(removed.heading_path) ? removed.heading_path : [];
-      heading.textContent = pathParts.length > 0 ? pathParts.join(' > ') : removed.title || 'Preamble';
+      const baseTitle =
+        pathParts.length > 0 ? pathParts.join(' > ') : removed.title || 'Preamble';
+      heading.textContent =
+        removed.occurrence > 0 ? `${baseTitle} (#${removed.occurrence + 1})` : baseTitle;
       item.appendChild(heading);
 
       const pre = document.createElement('pre');
@@ -302,8 +278,6 @@
     const target = targets[lastChangedIndex];
     if (bridge && typeof bridge.beginProgrammaticScroll === 'function') {
       bridge.beginProgrammaticScroll(500);
-    } else if (bridge && typeof bridge.revealStickyHeader === 'function') {
-      bridge.revealStickyHeader();
     }
     const stickyOffset = readStickyOffset();
     const targetTop = Math.max(0, window.scrollY + target.getBoundingClientRect().top - stickyOffset);
@@ -338,19 +312,17 @@
 
     const anchor = targetWrap.querySelector('[data-mark-file-reviewed]') || null;
 
-    if (counts.totalDiffCount > 0) {
-      const changedOnlyBtn = document.createElement('button');
-      changedOnlyBtn.type = 'button';
-      changedOnlyBtn.className = 'review-comment-btn review-changed-only-btn';
-      changedOnlyBtn.dataset.changedOnlyToggle = '1';
-      changedOnlyBtn.setAttribute('aria-pressed', changedOnly ? 'true' : 'false');
-      changedOnlyBtn.textContent = 'Changed Only';
-      changedOnlyBtn.addEventListener('click', () => {
-        setChangedOnly(!changedOnly);
-        if (changedOnly) lastChangedIndex = -1;
-      });
-      targetWrap.insertBefore(changedOnlyBtn, anchor);
-    }
+    const changedOnlyBtn = document.createElement('button');
+    changedOnlyBtn.type = 'button';
+    changedOnlyBtn.className = 'review-comment-btn review-changed-only-btn';
+    changedOnlyBtn.dataset.changedOnlyToggle = '1';
+    changedOnlyBtn.setAttribute('aria-pressed', changedOnly ? 'true' : 'false');
+    changedOnlyBtn.textContent = 'Changed Only';
+    changedOnlyBtn.addEventListener('click', () => {
+      setChangedOnly(!changedOnly);
+      if (changedOnly) lastChangedIndex = -1;
+    });
+    targetWrap.insertBefore(changedOnlyBtn, anchor);
 
     if (counts.activeChangedCount > 0) {
       const nextBtn = document.createElement('button');
@@ -458,8 +430,6 @@
     enhanceDocument,
     decorateHeader,
     revealFragmentTarget,
-    resetForNavigation,
     clearComparison,
-    getComparison: () => currentComparison,
   };
 })();

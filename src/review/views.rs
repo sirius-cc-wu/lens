@@ -194,6 +194,7 @@ enum PendingBaseInput {
     Cached(BaseComparison),
     Unchanged,
     Read(BaseObject),
+    FreshUnavailable(BaseComparison),
 }
 
 async fn resolve_base_input(
@@ -225,7 +226,7 @@ async fn resolve_base_input(
         Ok(base_object) => PendingBaseInput::Read(base_object),
         Err(err) => {
             eprintln!("Base diff unavailable for '{relative_path}': {err}");
-            PendingBaseInput::Cached(unavailable_base_comparison(
+            PendingBaseInput::FreshUnavailable(unavailable_base_comparison(
                 BaseUnavailableWireReason::GitError,
                 "Base diff unavailable",
             ))
@@ -269,23 +270,15 @@ async fn render_cached_entry(
             revision,
             sections,
         } => {
-            let needs_store;
-            let base_input = if sections.is_some() {
+            let (base_input, needs_store) = if sections.is_some() {
                 let input = resolve_base_input(state, snapshot, relative_path, file_status).await;
-                needs_store = matches!(
+                let should_store = matches!(
                     &input,
                     PendingBaseInput::Unchanged | PendingBaseInput::Read(_)
-                ) || matches!(
-                    &input,
-                    PendingBaseInput::Cached(BaseComparison::Unavailable {
-                        reason: BaseUnavailableWireReason::GitError,
-                        ..
-                    })
                 );
-                Some(input)
+                (Some(input), should_store)
             } else {
-                needs_store = false;
-                None
+                (None, false)
             };
             let (evaluated, section_counts) = match sections {
                 Some(ref list) => {
@@ -309,7 +302,13 @@ async fn render_cached_entry(
                     (Some(list), Some(PendingBaseInput::Read(base_obj))) => {
                         Some(compare_markdown_with_base(&content, list, &base_obj))
                     }
-                    (_, Some(PendingBaseInput::Cached(cached))) => Some(cached),
+                    (
+                        _,
+                        Some(
+                            PendingBaseInput::Cached(cached)
+                            | PendingBaseInput::FreshUnavailable(cached),
+                        ),
+                    ) => Some(cached),
                     _ => None,
                 };
                 let scope = snapshot_for_render.contained_scope();

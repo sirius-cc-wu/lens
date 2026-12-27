@@ -724,6 +724,16 @@ mod tests {
         assert!(cache
             .base_comparison(SnapshotId::new(1), &branch, "three.md")
             .is_some());
+        let other_branch = BranchKey::named("refs/heads/other").unwrap();
+        assert!(!cache.store_base_comparison(
+            SnapshotId::new(1),
+            &other_branch,
+            "mismatched.md".to_owned(),
+            first.clone(),
+        ));
+        assert!(cache
+            .base_comparison(SnapshotId::new(1), &other_branch, "three.md")
+            .is_none());
         assert!(cache.total_bytes <= MAX_SNAPSHOT_BYTES);
 
         cache.clear_and_reset(synthetic_snapshot(2, "refs/heads/main", "b.rs", 16));

@@ -82,12 +82,18 @@
     return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
   }
 
+  function isVisibleSection(el) {
+    return Boolean(el) && el.getClientRects().length > 0;
+  }
+
   function captureActiveAnchor(docRoot) {
     if (/^#L\d+(?:-L\d+)?$/.test(window.location.hash)) {
       return { kind: 'line', hash: window.location.hash };
     }
     const stickyOffset = readStickyOffset(140);
-    const sections = Array.from(docRoot.querySelectorAll('section.review-section'));
+    const sections = Array.from(docRoot.querySelectorAll('section.review-section')).filter(
+      isVisibleSection,
+    );
     let best = null;
     for (const sec of sections) {
       if (sec.getBoundingClientRect().top <= stickyOffset) best = sec;
@@ -139,7 +145,9 @@
   }
 
   function restoreSectionAnchor(docRoot, saved) {
-    const sections = Array.from(docRoot.querySelectorAll('section.review-section'));
+    const sections = Array.from(docRoot.querySelectorAll('section.review-section')).filter(
+      isVisibleSection,
+    );
     const exactKey = JSON.stringify([saved.anchor.heading_path, saved.anchor.occurrence]);
     const exact = sections.find((s) => s.dataset.sectionKey === exactKey);
     if (exact) {

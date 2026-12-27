@@ -579,8 +579,8 @@ mod tests {
         let _ = watcher.await;
     }
 
-    #[test]
-    fn fingerprint_merge_base_change_then_triggers_change_detection() {
+    #[tokio::test]
+    async fn fingerprint_merge_base_change_then_triggers_change_detection() {
         let wt = TempWorktree::new("fp-merge-base");
         let base_ws = SnapshotBuilder::new()
             .merge_base("1".repeat(40))
@@ -588,23 +588,12 @@ mod tests {
         let moved_ws = SnapshotBuilder::new()
             .merge_base("2".repeat(40))
             .build(wt.root());
-        let fp_one = super::WorktreeFingerprint {
-            branch: base_ws.branch.clone(),
-            head_sha: base_ws.head_sha.clone(),
-            merge_base: base_ws.merge_base.clone(),
-            changed_statuses: Vec::new(),
-            changed_metadata: Vec::new(),
-            viewed_metadata: std::collections::HashMap::new(),
-        };
-        let fp_two = super::WorktreeFingerprint {
-            branch: moved_ws.branch.clone(),
-            head_sha: moved_ws.head_sha.clone(),
-            merge_base: moved_ws.merge_base.clone(),
-            changed_statuses: Vec::new(),
-            changed_metadata: Vec::new(),
-            viewed_metadata: std::collections::HashMap::new(),
-        };
+        let base_snap =
+            super::build_review_snapshot(crate::review::types::SnapshotId::new(1), base_ws.clone());
+        let fp_one = super::build_fingerprint_from_snapshot(&base_snap, Vec::new());
+        let fp_same = super::compute_fingerprint(&base_ws, Vec::new()).await;
+        let fp_two = super::compute_fingerprint(&moved_ws, Vec::new()).await;
         assert!(fp_two.has_change_from(&fp_one));
-        assert!(!fp_one.has_change_from(&fp_one));
+        assert!(!fp_same.has_change_from(&fp_one));
     }
 }
