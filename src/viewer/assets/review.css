@@ -157,6 +157,27 @@ section.review-section, .review-document h1, .review-document h2, .review-docume
 .review-export-controls { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
 .review-export-checkbox { display: inline-flex; align-items: center; gap: .35rem; margin-left: .35rem; margin-right: auto; font-size: .82rem; font-weight: 600; color: #3a3731; cursor: pointer; }
 .review-export-preview { margin: 0; padding: .75rem; border: 1px solid #b6b0a4; border-radius: 4px; background: #f4f1ea; overflow: auto; max-height: 55vh; font-size: .8rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.review-section, .review-section-body { min-width: 0; max-width: 100%; }
+.review-document .math-display, .review-document .math-block, .review-document .katex-display { max-width: 100%; overflow-x: auto; overflow-y: hidden; }
+.review-document .diagram { max-width: 100%; overflow-x: auto; }
+[data-diagram-ready="1"].review-diagram-zoomable { cursor: zoom-in; }
+[data-diagram-ready="1"].review-diagram-zoomable:focus-visible { outline: 3px solid #8b3f21; outline-offset: 2px; }
+.review-lightbox-placeholder { display: block; max-width: 100%; }
+.review-lightbox-backdrop { position: fixed; inset: 0; z-index: 120; display: flex; flex-direction: column; background: rgba(20, 28, 26, .92); color: #fffdf8; font-family: system-ui, sans-serif; }
+.review-lightbox-backdrop[hidden] { display: none; }
+.review-lightbox-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem .75rem; padding: .6rem .9rem; background: rgba(29, 40, 38, .96); border-bottom: 1px solid rgba(255, 253, 248, .18); }
+.review-lightbox-title { min-width: 0; font-size: .9rem; font-weight: 700; overflow-wrap: anywhere; }
+.review-lightbox-controls { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .35rem; }
+.review-lightbox-zoom { min-width: 3.1rem; text-align: right; font-size: .82rem; font-variant-numeric: tabular-nums; color: #dfd9cd; }
+.review-lightbox-btn { padding: .3rem .65rem; border: 1px solid #8f897d; border-radius: 3px; background: #fffdf8; color: #1d2826; font-family: system-ui, sans-serif; font-size: .8rem; font-weight: 600; cursor: pointer; }
+.review-lightbox-btn:focus-visible { outline: 3px solid #f4c27a; outline-offset: 2px; }
+.review-lightbox-stage { flex: 1 1 auto; min-height: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; padding: 24px; touch-action: none; user-select: none; }
+.review-lightbox-canvas { display: flex; align-items: center; justify-content: center; flex: none; background: #fffdf8; border-radius: 4px; box-shadow: 0 12px 36px rgba(0, 0, 0, .4); transform-origin: center center; will-change: transform; }
+.review-lightbox-canvas img, .review-lightbox-canvas svg { display: block; width: 100%; height: 100%; max-width: none; max-height: none; }
+@media (max-height: 500px) {
+  .review-lightbox-toolbar { padding: .35rem .7rem; gap: .35rem .5rem; }
+  .review-lightbox-btn { padding: .2rem .55rem; font-size: .76rem; }
+}
 @media (max-width: 768px) {
   .review-shell { grid-template-columns: minmax(0, 1fr); }
   .review-drawer-backdrop { position: fixed; inset: 0; z-index: 40; display: block; background: rgba(29, 40, 38, .42); }

@@ -138,6 +138,7 @@
 
     const commentsUI = window.LensReviewComments || null;
     const diffUI = window.LensReviewDiff || null;
+    const lightboxUI = window.LensReviewLightbox || null;
 
     function isNarrowViewport() {
       return mobileQuery ? mobileQuery.matches : window.innerWidth <= 768;
@@ -317,6 +318,7 @@
         media.renderMath(root);
         media.renderMermaid(root, { idPrefix: 'review-mermaid-svg' });
       }
+      if (lightboxUI) lightboxUI.enhanceDocument(root);
       syncStickyOffset();
       if (!preserveScroll) {
         const targetHash = hash === undefined ? window.location.hash : hash;
@@ -465,6 +467,7 @@
       viewState.setActiveStatus(viewData.status || '');
       renderBanners();
       updateHeader(viewData);
+      if (lightboxUI) lightboxUI.close();
       if (media) media.revokeMermaidBlobUrls(docRoot);
       docRoot.innerHTML = viewData.html;
       enhanceDocument(
@@ -547,6 +550,7 @@
       syncDrawerToggleState();
       syncStickyOffset();
       if (docRoot) {
+        if (lightboxUI) lightboxUI.close();
         if (media) media.revokeMermaidBlobUrls(docRoot);
         docRoot.replaceChildren(ui.buildEmptyDocument(viewState.base));
       }
@@ -705,6 +709,7 @@
         document.title = `Lens Review: ${data.path}`;
         updateHeader(data);
         ui.setActiveSidebarPath(sidebarList, data.path);
+        if (lightboxUI) lightboxUI.close();
         if (media) media.revokeMermaidBlobUrls(docRoot);
         docRoot.innerHTML = data.html;
         if (pushState) window.history.pushState({ reviewPath: data.path }, '', targetUrl.toString());
@@ -855,6 +860,7 @@
         revealStickyHeader: () => setHeaderHidden(false),
       });
     }
+    if (lightboxUI && docRoot) lightboxUI.attach(docRoot);
     syncDrawerToggleState();
     bindHeaderActions();
     renderBanners();

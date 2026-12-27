@@ -389,6 +389,7 @@ pub(super) fn render_workbench_shell(
   <script src="/review-comments.js?token={token}"></script>
   <script src="/review-ui.js?token={token}"></script>
   <script src="/review-diff.js?token={token}"></script>
+  <script src="/review-lightbox.js?token={token}"></script>
   <script src="/review.js?token={token}"></script>
 </body>
 </html>"#

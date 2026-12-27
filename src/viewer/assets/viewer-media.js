@@ -41,13 +41,18 @@
       const errorEl = figure.querySelector('.diagram-error');
       const retry = figure.querySelector('[data-diagram-retry]');
       const source = figure.querySelector('.diagram-source');
+      const markReady = () => {
+        image.dataset.diagramReady = '1';
+      };
       const revealFailure = () => {
+        delete image.dataset.diagramReady;
         if (errorEl) errorEl.hidden = false;
         if (retry) retry.hidden = false;
         if (source) source.open = true;
       };
       if (retry) {
         retry.addEventListener('click', () => {
+          delete image.dataset.diagramReady;
           if (errorEl) errorEl.hidden = true;
           retry.hidden = true;
           const retryUrl = new URL(image.src, window.location.origin);
@@ -55,9 +60,14 @@
           image.src = retryUrl.toString();
         });
       }
+      image.addEventListener('load', markReady);
       image.addEventListener('error', revealFailure);
-      if (image.complete && image.naturalWidth === 0) {
-        revealFailure();
+      if (image.complete) {
+        if (image.naturalWidth > 0) {
+          markReady();
+        } else {
+          revealFailure();
+        }
       }
     }
   }
@@ -172,6 +182,9 @@
   }
 
   function revealMermaidFailure(target, openLink, errorMsg, details) {
+    for (const readyEl of target.querySelectorAll('[data-diagram-ready]')) {
+      delete readyEl.dataset.diagramReady;
+    }
     target.hidden = true;
     if (openLink) openLink.hidden = true;
     if (errorMsg) errorMsg.hidden = false;
@@ -194,6 +207,8 @@
         .then(({ svg }) => {
           if (!target.isConnected) return;
           target.innerHTML = svg;
+          const svgEl = target.querySelector('svg');
+          if (svgEl) svgEl.dataset.diagramReady = '1';
           attachMermaidBlobLink(openLink, svg);
         })
         .catch(() => {

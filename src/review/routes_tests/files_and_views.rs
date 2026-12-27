@@ -21,6 +21,7 @@ async fn unauthenticated_requests_including_unknown_paths_then_return_401_with_h
         "/review/events",
         "/review-ui.js",
         "/review-diff.js",
+        "/review-lightbox.js",
         "/review.js",
         "/review-preservation.js",
         "/review-sse.js",

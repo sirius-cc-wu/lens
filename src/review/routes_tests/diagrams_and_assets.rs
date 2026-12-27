@@ -175,6 +175,7 @@ async fn workbench_shell_and_view_then_escape_untrusted_strings_and_avoid_cdns()
         "/review-comments.js",
         "/review-ui.js",
         "/review-diff.js",
+        "/review-lightbox.js",
         "/review.js",
     ] {
         assert!(shell_html.contains(&format!(r#"{asset}?token={TEST_TOKEN}"#)));
@@ -227,6 +228,7 @@ async fn static_workbench_assets_then_return_expected_content_types_and_headers(
     for (asset, content_type) in [
         ("/review-ui.js", "text/javascript; charset=utf-8"),
         ("/review-diff.js", "text/javascript; charset=utf-8"),
+        ("/review-lightbox.js", "text/javascript; charset=utf-8"),
         ("/review.js", "text/javascript; charset=utf-8"),
         ("/review-preservation.js", "text/javascript; charset=utf-8"),
         ("/review-sse.js", "text/javascript; charset=utf-8"),
