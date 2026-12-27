@@ -18,6 +18,7 @@ async fn unauthenticated_requests_including_unknown_paths_then_return_401_with_h
         "/review/view/docs/a.md",
         "/review/diagrams/1/0123456789abcdef",
         "/review/events",
+        "/review-ui.js",
         "/review.js",
         "/review-preservation.js",
         "/review-sse.js",

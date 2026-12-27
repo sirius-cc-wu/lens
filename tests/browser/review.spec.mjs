@@ -225,6 +225,35 @@ test("branch_switch_mid_session_then_shows_sticky_banner_and_switches_context_on
   expect(conflictResponses).toEqual([]);
 });
 
+test("rapid_switch_context_clicks_then_sends_single_reload_request", async ({
+  page,
+  reviewFixture,
+}) => {
+  await page.goto(reviewFixture.session.url);
+  await expect(page.locator("#review-branch")).toHaveText("refs/heads/feat");
+
+  await runGit(reviewFixture.repoDir, ["checkout", "-b", "double-click-branch"]);
+  const branchBanner = page.locator('.review-banner[data-banner-kind="branch"]');
+  await expect(branchBanner).toBeVisible();
+
+  let reloadRequests = 0;
+  await page.route("**/review/context/reload", async (route) => {
+    reloadRequests += 1;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    await route.continue();
+  });
+
+  const switchButton = branchBanner.getByRole("button", { name: "Switch Review Context" });
+  await switchButton.evaluate((btn) => {
+    btn.click();
+    btn.click();
+  });
+
+  await expect(branchBanner).toHaveCount(0);
+  await expect(page.locator("#review-branch")).toHaveText("refs/heads/double-click-branch");
+  expect(reloadRequests).toBe(1);
+});
+
 test("section_and_file_toggle_mark_unmark_then_persist_and_sync_across_navigation", async ({
   page,
   reviewFixture,
