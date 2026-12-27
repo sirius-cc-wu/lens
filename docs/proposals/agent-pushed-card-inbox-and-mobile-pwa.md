@@ -167,7 +167,7 @@ previous persisted snapshot.
 
 ### Workbench Extensions (`lens review`, Slice 2)
 
-Two improvements work immediately in standalone `lens review` before Slice 3:
+Three improvements work immediately in standalone `lens review` before Slice 3:
 
 - **Mobile-first responsive layout:** Collapse the fixed changed-file sidebar
   into a slide-over drawer on narrow screens, auto-hide the top bar during
@@ -186,6 +186,14 @@ Two improvements work immediately in standalone `lens review` before Slice 3:
     side-by-side diffs excluded). `R6` `lines` comment anchors remain strictly
     on existing working-tree lines (`1..=line_count`); deleted diff lines render
     as read-only context, preserving `R6`/`R7` schema v1 compatibility.
+- **Resolve and reopen published comments:** Add a **Resolve** / **Reopen**
+  toggle on `published` comments so already-addressed questions, nits, and
+  blockers collapse out of the active inline view (remaining inspectable under
+  a resolved toggle) and are excluded by default from `lens review export`
+  across multi-round reviews. Exact comment-lifecycle and export-filtering
+  rules are formalized in Slice 2 `docs/requirements/review-workbench.md`,
+  extending `R6`/`R7` additively while keeping `draft` exclusion and immutable
+  `snapshot_sha`/`snippet` intact.
 
 ## Architecture, Authentication, and Trust Boundaries
 
@@ -305,7 +313,7 @@ implementation, and Gate 2 stay within the human review budget:
 | Slice | Scope | Living Specification | Status |
 |---|---|---|---|
 | **Slice 1** | Single-worktree `lens review` workbench, per-section `Reviewed`/`Updated`, anchored comments (`Draft` → `Published`), and offline `lens review export` | [`docs/requirements/review-workbench.md`](../requirements/review-workbench.md) | Shipped in `v0.4.0` ([`ADR-029`](../decisions/adr-029-review-workbench-boundaries.md)) |
-| **Slice 2** | Mobile-first `lens review` (drawer, auto-hiding header, SVG zoom lightbox), distinct `Updated` Markdown section highlight, and single-column unified diff / changed-line view for unpushed code (`R6`/`R7` schema v1 preserved) | Extends [`docs/requirements/review-workbench.md`](../requirements/review-workbench.md) | Proposed |
+| **Slice 2** | Mobile-first `lens review` (drawer, auto-hiding header, inline SVG + zoom lightbox), distinct `Updated` Markdown section highlight, single-column unified diff / changed-line view for unpushed code (`lines` anchors preserved on surviving lines), and Resolve/Reopen for published comments (excluded from default export; additive `R6`/`R7` extension) | Extends [`docs/requirements/review-workbench.md`](../requirements/review-workbench.md) | Proposed |
 | **Slice 3** | Dedicated single-port `lens deck` gateway (new Layer 3 ADR for scoped `ADR-002`/`ADR-022` exception), one-time pairing cookie auth over `tailscale serve` HTTPS, PWA manifest, **Waiting for You** & **Essence Progress** views, `lens card` CLI (`{review, progress}`, fail-closed on deferred kinds and `progress --wait`), **Complete Review** action, and `--wait` lifecycle | New `docs/requirements/worktree-deck.md` | Proposed |
 | **Slice 4** | Declarative `decision` cards in `lens card` starting with `{schema: "design-blast-radius", schema_version: 1}`, interactive `Keep` / `Drop / Delegate` / `Defer to Proposal` toggles, live budget/dependency/boundary-leak checks, and decision return | New `docs/requirements/decision-cards.md` | Proposed |
 | **Slice 5** | Multi-computer host switcher in the PWA across multiple paired Tailscale Lens hosts, per-host reachability status, and offline-host independence | Extends `docs/requirements/worktree-deck.md` (or new `docs/requirements/multi-host-deck.md`) | Proposed |
