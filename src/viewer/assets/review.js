@@ -127,6 +127,7 @@
     let programmaticScrollUntil = 0;
 
     const commentsUI = window.LensReviewComments || null;
+    const diffUI = window.LensReviewDiff || null;
 
     function isNarrowViewport() {
       return mobileQuery ? mobileQuery.matches : window.innerWidth <= 768;
@@ -277,7 +278,7 @@
       }
     }
 
-    function enhanceDocument(root, hash, preserveScroll) {
+    function enhanceDocument(root, hash, preserveScroll, baseComparison) {
       ui.decorateSections(root, {
         frozen: viewState.branchFrozen,
         parseSectionKey: preservation.parseSectionKey,
@@ -290,6 +291,7 @@
           );
         },
       });
+      if (diffUI) diffUI.enhanceDocument(root, baseComparison);
       if (media) media.bindPlantUmlDiagrams(root);
       ui.bindPlantUmlToggles(root);
       if (commentsUI) commentsUI.enhanceDocument(root);
@@ -297,8 +299,10 @@
         media.renderMath(root);
         media.renderMermaid(root, { idPrefix: 'review-mermaid-svg' });
       }
+      syncStickyOffset();
       if (!preserveScroll) {
         const targetHash = hash === undefined ? window.location.hash : hash;
+        if (diffUI && targetHash) diffUI.revealFragmentTarget(root, targetHash);
         if (targetHash) {
           beginProgrammaticScroll();
         } else {
@@ -328,6 +332,9 @@
         }
       }
       const metaWrap = document.getElementById('review-file-meta-wrap');
+      if (diffUI && metaWrap) {
+        diffUI.decorateHeader(metaWrap);
+      }
       if (commentsUI && metaWrap && viewState.activePath) {
         commentsUI.decorateHeader(metaWrap, {
           path: viewState.activePath,
@@ -444,7 +451,12 @@
       updateHeader(viewData);
       if (media) media.revokeMermaidBlobUrls(docRoot);
       docRoot.innerHTML = viewData.html;
-      enhanceDocument(docRoot, window.location.hash, viewData.kind !== 'deleted');
+      enhanceDocument(
+        docRoot,
+        window.location.hash,
+        viewData.kind !== 'deleted',
+        viewData.base_comparison || null,
+      );
       await refreshCommentsSafe();
       if (viewData.kind === 'deleted') {
         setHeaderHidden(false);
@@ -510,6 +522,7 @@
     function renderEmptyState() {
       cancelActiveNavigation();
       viewState.clearActiveFile();
+      if (diffUI) diffUI.clearComparison();
       document.title = `Lens Review: ${viewState.base}`;
       if (headerEl) headerEl.replaceChildren(...ui.buildEmptyHeaderNodes());
       syncDrawerToggleState();
@@ -668,6 +681,7 @@
         const data = await response.json();
         if (requestId !== navigationId) return;
         viewState.commitSnapshot(data.snapshot_id, data.head_sha);
+        if (diffUI && data.path !== viewState.activePath) diffUI.clearComparison();
         viewState.setActiveFile(data.path, data.kind);
         document.title = `Lens Review: ${data.path}`;
         updateHeader(data);
@@ -675,7 +689,7 @@
         if (media) media.revokeMermaidBlobUrls(docRoot);
         docRoot.innerHTML = data.html;
         if (pushState) window.history.pushState({ reviewPath: data.path }, '', targetUrl.toString());
-        enhanceDocument(docRoot, targetUrl.hash, false);
+        enhanceDocument(docRoot, targetUrl.hash, false, data.base_comparison || null);
       } catch (error) {
         if (error && error.name === 'AbortError') return;
         if (requestId !== navigationId) return;
@@ -790,11 +804,18 @@
 
     window.addEventListener('hashchange', () => {
       if (docRoot) {
+        if (diffUI) diffUI.revealFragmentTarget(docRoot, window.location.hash);
         beginProgrammaticScroll();
         ui.scrollToFragment(docRoot, window.location.hash, false);
       }
     });
 
+    if (diffUI) {
+      diffUI.attach({
+        beginProgrammaticScroll,
+        revealStickyHeader: () => setHeaderHidden(false),
+      });
+    }
     if (commentsUI) {
       commentsUI.attach({
         token,
@@ -816,7 +837,10 @@
     bindHeaderActions();
     renderBanners();
     syncStickyOffset();
-    if (docRoot) enhanceDocument(docRoot, undefined, false);
+    if (docRoot) {
+      const initialComparison = diffUI ? diffUI.readEmbeddedComparison() : null;
+      enhanceDocument(docRoot, undefined, false, initialComparison);
+    }
     refreshCommentsSafe();
     reconcileFromHead();
     if (sse) {

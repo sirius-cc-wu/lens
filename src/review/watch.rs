@@ -42,6 +42,7 @@ type FileMeta = Option<(u64, Option<SystemTime>)>;
 struct WorktreeFingerprint {
     branch: BranchKey,
     head_sha: CommitSha,
+    merge_base: CommitSha,
     changed_statuses: Vec<(String, FileStatus)>,
     changed_metadata: Vec<(String, FileMeta)>,
     viewed_metadata: HashMap<String, FileMeta>,
@@ -51,6 +52,7 @@ impl WorktreeFingerprint {
     fn has_change_from(&self, previous: &Self) -> bool {
         if self.branch != previous.branch
             || self.head_sha != previous.head_sha
+            || self.merge_base != previous.merge_base
             || self.changed_statuses != previous.changed_statuses
             || self.changed_metadata != previous.changed_metadata
         {
@@ -131,6 +133,7 @@ async fn compute_fingerprint(
     WorktreeFingerprint {
         branch: worktree_snapshot.branch.clone(),
         head_sha: worktree_snapshot.head_sha.clone(),
+        merge_base: worktree_snapshot.merge_base.clone(),
         changed_statuses,
         changed_metadata,
         viewed_metadata,
@@ -149,6 +152,7 @@ fn build_fingerprint_from_snapshot(
     WorktreeFingerprint {
         branch: snapshot.branch.clone(),
         head_sha: snapshot.head_sha.clone(),
+        merge_base: snapshot.merge_base.clone(),
         changed_statuses,
         changed_metadata,
         viewed_metadata,
@@ -573,5 +577,34 @@ mod tests {
 
         harness.shutdown();
         let _ = watcher.await;
+    }
+
+    #[test]
+    fn fingerprint_merge_base_change_then_triggers_change_detection() {
+        let wt = TempWorktree::new("fp-merge-base");
+        let base_ws = SnapshotBuilder::new()
+            .merge_base("1".repeat(40))
+            .build(wt.root());
+        let moved_ws = SnapshotBuilder::new()
+            .merge_base("2".repeat(40))
+            .build(wt.root());
+        let fp_one = super::WorktreeFingerprint {
+            branch: base_ws.branch.clone(),
+            head_sha: base_ws.head_sha.clone(),
+            merge_base: base_ws.merge_base.clone(),
+            changed_statuses: Vec::new(),
+            changed_metadata: Vec::new(),
+            viewed_metadata: std::collections::HashMap::new(),
+        };
+        let fp_two = super::WorktreeFingerprint {
+            branch: moved_ws.branch.clone(),
+            head_sha: moved_ws.head_sha.clone(),
+            merge_base: moved_ws.merge_base.clone(),
+            changed_statuses: Vec::new(),
+            changed_metadata: Vec::new(),
+            viewed_metadata: std::collections::HashMap::new(),
+        };
+        assert!(fp_two.has_change_from(&fp_one));
+        assert!(!fp_one.has_change_from(&fp_one));
     }
 }

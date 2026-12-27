@@ -17,6 +17,7 @@ generated: { by: "agent/thinker", at: "2026-12-26T14:23:00+08:00" }
 - `RW-4`: Renders changed code files with line numbers and clickable line-comment triggers.
 - `RW-5`: Toggles per-section (`Mark Reviewed` ↔ `Mark Unreviewed` in the section bottom footer) and per-file (`Mark File Reviewed` ↔ `Mark File Unreviewed` in the sticky file header) reviewed status with `aria-pressed`, disabled states on zero-section files and frozen branches, and persistence across navigation.
 - `RW-6`: Adapts cleanly to narrow viewports (`<= 768px`) with a slide-over `Files` drawer, backdrop, close button, and transform-based auto-hiding sticky file header.
+- `RW-7`: Highlights Markdown `Changed vs base` and `Added vs base` sections against `merge-base`, provides sticky `Changed Only` and `Next Changed` controls, renders collapsed read-only `Removed sections from base (N)` disclosures, swaps individual changed sections between `Rendered` and single-column unified `Diff` while keeping `Mark Reviewed` and `Add Comment` active, and degrades gracefully to `Base diff unavailable` when the base entry cannot be diffed.
 
 ## How to get to it (user POV)
 1. Inside a Git worktree on a feature branch (or passing `[PATH]` and optional `--base <REF>`), run `lens review`.

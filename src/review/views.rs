@@ -10,7 +10,11 @@ use percent_encoding::percent_decode_str;
 use serde::Serialize;
 
 use super::{
-    containment,
+    containment::{self, MAX_REVIEW_FILE_BYTES},
+    diff::{
+        compare_markdown_with_base, unavailable_base_comparison, unchanged_markdown_comparison,
+        BaseComparison, BaseUnavailableWireReason,
+    },
     page::{self, PreloadedView, RenderedFileView, TextViewInput},
     sections::{
         compute_section_counts, evaluate_section_statuses, EvaluatedSection, SectionCounts,
@@ -18,6 +22,7 @@ use super::{
     snapshot::{load_cached_file_entry, CachedFileEntry, ReviewSnapshot},
     state::{DiagramLookup, ReviewAppState},
     types::{FileStatus, SnapshotId},
+    BaseObject,
 };
 use crate::{source_link::has_valid_percent_encoding, viewer::request_diagram};
 
@@ -35,6 +40,8 @@ pub(super) struct FileViewResponse {
     sections: Option<Vec<EvaluatedSection>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     section_counts: Option<SectionCounts>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    base_comparison: Option<BaseComparison>,
     html: String,
 }
 
@@ -183,21 +190,66 @@ pub(super) async fn resolve_entry_for_view(
     Ok(entry)
 }
 
+enum PendingBaseInput {
+    Cached(BaseComparison),
+    Unchanged,
+    Read(BaseObject),
+}
+
+async fn resolve_base_input(
+    state: &ReviewAppState,
+    snapshot: &Arc<ReviewSnapshot>,
+    relative_path: &str,
+    file_status: Option<&FileStatus>,
+) -> PendingBaseInput {
+    if let Some(cached) = state.base_comparison(snapshot.id, &snapshot.branch, relative_path) {
+        return PendingBaseInput::Cached(cached);
+    }
+    let Some(status) = file_status else {
+        return PendingBaseInput::Unchanged;
+    };
+    let base_path = match status {
+        FileStatus::Renamed { old_path } => old_path.as_str(),
+        _ => relative_path,
+    };
+    match state
+        .git
+        .read_base_text(
+            &snapshot.worktree,
+            &snapshot.merge_base,
+            base_path,
+            MAX_REVIEW_FILE_BYTES as usize,
+        )
+        .await
+    {
+        Ok(base_object) => PendingBaseInput::Read(base_object),
+        Err(err) => {
+            eprintln!("Base diff unavailable for '{relative_path}': {err}");
+            PendingBaseInput::Cached(unavailable_base_comparison(
+                BaseUnavailableWireReason::GitError,
+                "Base diff unavailable",
+            ))
+        }
+    }
+}
+
 async fn render_cached_entry(
     state: &ReviewAppState,
     snapshot: &Arc<ReviewSnapshot>,
     relative_path: &str,
+    file_status: Option<&FileStatus>,
     entry: CachedFileEntry,
 ) -> Result<
     (
         RenderedFileView,
         Option<Vec<EvaluatedSection>>,
         Option<SectionCounts>,
+        Option<BaseComparison>,
     ),
     String,
 > {
     match entry {
-        CachedFileEntry::Deleted => Ok((page::deleted_notice_view(), None, None)),
+        CachedFileEntry::Deleted => Ok((page::deleted_notice_view(), None, None, None)),
         CachedFileEntry::Oversized {
             byte_size,
             max_allowed,
@@ -206,9 +258,10 @@ async fn render_cached_entry(
             page::oversized_notice_view(byte_size, max_allowed, revision),
             None,
             None,
+            None,
         )),
         CachedFileEntry::Binary { revision } => {
-            Ok((page::binary_notice_view(revision), None, None))
+            Ok((page::binary_notice_view(revision), None, None, None))
         }
         CachedFileEntry::Text {
             content,
@@ -216,6 +269,24 @@ async fn render_cached_entry(
             revision,
             sections,
         } => {
+            let needs_store;
+            let base_input = if sections.is_some() {
+                let input = resolve_base_input(state, snapshot, relative_path, file_status).await;
+                needs_store = matches!(
+                    &input,
+                    PendingBaseInput::Unchanged | PendingBaseInput::Read(_)
+                ) || matches!(
+                    &input,
+                    PendingBaseInput::Cached(BaseComparison::Unavailable {
+                        reason: BaseUnavailableWireReason::GitError,
+                        ..
+                    })
+                );
+                Some(input)
+            } else {
+                needs_store = false;
+                None
+            };
             let (evaluated, section_counts) = match sections {
                 Some(ref list) => {
                     let record = state.record_snapshot();
@@ -230,9 +301,19 @@ async fn render_cached_entry(
             let snapshot_for_render = snapshot.clone();
             let path_owned = relative_path.to_owned();
             let eval_for_render = evaluated.clone();
-            let (rendered, diagrams) = tokio::task::spawn_blocking(move || {
+            let (rendered, diagrams, base_comparison) = tokio::task::spawn_blocking(move || {
+                let computed_base = match (sections.as_deref(), base_input) {
+                    (Some(list), Some(PendingBaseInput::Unchanged)) => {
+                        Some(unchanged_markdown_comparison(list))
+                    }
+                    (Some(list), Some(PendingBaseInput::Read(base_obj))) => {
+                        Some(compare_markdown_with_base(&content, list, &base_obj))
+                    }
+                    (_, Some(PendingBaseInput::Cached(cached))) => Some(cached),
+                    _ => None,
+                };
                 let scope = snapshot_for_render.contained_scope();
-                page::render_text_view(
+                let (rendered, diagrams) = page::render_text_view(
                     TextViewInput {
                         session_token: &session_token,
                         snapshot_id: snapshot_for_render.id.get(),
@@ -246,12 +327,23 @@ async fn render_cached_entry(
                         scope.allows(candidate)
                             || snapshot_for_render.deleted_paths.contains(candidate)
                     },
-                )
+                );
+                (rendered, diagrams, computed_base)
             })
             .await
             .map_err(|err| err.to_string())?;
+            if needs_store {
+                if let Some(ref comparison) = base_comparison {
+                    state.store_base_comparison(
+                        snapshot.id,
+                        &snapshot.branch,
+                        relative_path.to_owned(),
+                        comparison.clone(),
+                    );
+                }
+            }
             state.store_diagrams(snapshot.id, &snapshot.branch, diagrams);
-            Ok((rendered, evaluated, section_counts))
+            Ok((rendered, evaluated, section_counts, base_comparison))
         }
     }
 }
@@ -274,8 +366,8 @@ pub(super) async fn file_view(
         Err(message) => return snapshot_conflict_response(&state, wants_json, message),
     };
 
-    let (rendered, sections, section_counts) = if resolved.deleted {
-        (page::deleted_notice_view(), None, None)
+    let (rendered, sections, section_counts, base_comparison) = if resolved.deleted {
+        (page::deleted_notice_view(), None, None, None)
     } else {
         let entry = match resolve_entry_for_view(&state, &resolved, &relative_path).await {
             Ok(entry) => entry,
@@ -286,7 +378,15 @@ pub(super) async fn file_view(
                 return snapshot_conflict_response(&state, wants_json, message);
             }
         };
-        match render_cached_entry(&state, &resolved.snapshot, &relative_path, entry).await {
+        match render_cached_entry(
+            &state,
+            &resolved.snapshot,
+            &relative_path,
+            resolved.file_status.as_ref(),
+            entry,
+        )
+        .await
+        {
             Ok(result) => result,
             Err(err) => {
                 return error_response(StatusCode::INTERNAL_SERVER_ERROR, "render_error", err);
@@ -313,6 +413,7 @@ pub(super) async fn file_view(
             byte_size: rendered.byte_size,
             sections,
             section_counts,
+            base_comparison,
             html: rendered.html,
         })
         .into_response();
@@ -325,6 +426,7 @@ pub(super) async fn file_view(
         old_path: old_path.as_deref(),
         rendered: &rendered,
         section_counts,
+        base_comparison: base_comparison.as_ref(),
     };
     Html(page::render_workbench_shell(
         &shell.as_ref(&state.session_token),

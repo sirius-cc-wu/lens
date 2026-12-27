@@ -6,19 +6,26 @@ use std::{
     os::unix::ffi::OsStringExt,
     path::{Path, PathBuf},
     pin::Pin,
-    process::Output,
+    process::{Output, Stdio},
 };
 
-use tokio::process::Command;
+use tokio::{
+    io::AsyncReadExt,
+    process::{ChildStderr, Command},
+};
 
 use super::{
     containment::is_visible_untracked_regular_file,
     types::{BranchKey, ChangedFile, CommitSha, FileStatus, WorktreeRoot},
-    GitError, GitPort, WorktreeIdentity, WorktreeSnapshot,
+    BaseObject, BaseUnavailableReason, GitError, GitPort, WorktreeIdentity, WorktreeSnapshot,
 };
 
+const REGULAR_FILE_MODE: &str = "100644";
+const EXECUTABLE_FILE_MODE: &str = "100755";
+const TREE_MODE: &str = "040000";
 const SYMLINK_MODE: &str = "120000";
 const SUBMODULE_MODE: &str = "160000";
+const MAX_STDERR_CAPTURE_BYTES: usize = 4096;
 const DEFAULT_BASE_CANDIDATES: [(&str, &str); 4] = [
     ("refs/remotes/origin/main", "origin/main"),
     ("refs/heads/main", "main"),
@@ -55,6 +62,16 @@ impl GitPort for GitCliAdapter {
         worktree: &'a Path,
     ) -> Pin<Box<dyn Future<Output = Result<BranchKey, GitError>> + Send + 'a>> {
         Box::pin(resolve_branch_key(worktree))
+    }
+
+    fn read_base_text<'a>(
+        &'a self,
+        root: &'a WorktreeRoot,
+        merge_base: &'a CommitSha,
+        path: &'a str,
+        max_bytes: usize,
+    ) -> Pin<Box<dyn Future<Output = Result<BaseObject, GitError>> + Send + 'a>> {
+        Box::pin(read_base_text_impl(root, merge_base, path, max_bytes))
     }
 }
 
@@ -162,6 +179,7 @@ async fn inspect_worktree_impl(
         git_common_dir: header.git_common_dir,
         branch: header.branch,
         base,
+        merge_base,
         head_sha,
         tracked_paths,
         visible_untracked_paths,
@@ -451,6 +469,150 @@ fn next_utf8<'a, P: FnMut(&u8) -> bool>(
 
 fn is_special_mode(mode: &str) -> bool {
     mode == SYMLINK_MODE || mode == SUBMODULE_MODE
+}
+
+fn is_regular_file_mode(mode: &str) -> bool {
+    mode == REGULAR_FILE_MODE || mode == EXECUTABLE_FILE_MODE
+}
+
+struct LsTreeEntry {
+    mode: String,
+    object_type: String,
+    oid: String,
+}
+
+fn parse_ls_tree_entry(stdout: &[u8]) -> Result<Option<LsTreeEntry>, GitError> {
+    let Some(first) = stdout.split(|b| *b == 0).find(|entry| !entry.is_empty()) else {
+        return Ok(None);
+    };
+    let Some(tab) = first.iter().position(|b| *b == b'\t') else {
+        return Err(GitError::InvalidOutput(
+            "ls-tree entry missing tab delimiter".to_owned(),
+        ));
+    };
+    let meta =
+        std::str::from_utf8(&first[..tab]).map_err(|e| GitError::InvalidOutput(e.to_string()))?;
+    let mut parts = meta.split_whitespace();
+    let (Some(mode), Some(object_type), Some(oid)) = (parts.next(), parts.next(), parts.next())
+    else {
+        return Err(GitError::InvalidOutput(
+            "ls-tree entry missing mode, type, or object id".to_owned(),
+        ));
+    };
+    Ok(Some(LsTreeEntry {
+        mode: mode.to_owned(),
+        object_type: object_type.to_owned(),
+        oid: oid.to_owned(),
+    }))
+}
+
+async fn drain_capped_stderr(mut stderr: ChildStderr) -> Vec<u8> {
+    let mut captured = Vec::new();
+    let mut chunk = [0u8; 4096];
+    while let Ok(read) = stderr.read(&mut chunk).await {
+        if read == 0 {
+            break;
+        }
+        let remaining = MAX_STDERR_CAPTURE_BYTES.saturating_sub(captured.len());
+        captured.extend_from_slice(&chunk[..read.min(remaining)]);
+    }
+    captured
+}
+
+async fn read_base_text_impl(
+    root: &WorktreeRoot,
+    merge_base: &CommitSha,
+    path: &str,
+    max_bytes: usize,
+) -> Result<BaseObject, GitError> {
+    let dir = root.as_path();
+    let ls_out = Command::new("git")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .arg("--literal-pathspecs")
+        .arg("-C")
+        .arg(dir)
+        .args(["ls-tree", "-z", merge_base.as_str(), "--", path])
+        .output()
+        .await
+        .map_err(|e| GitError::CommandFailed(e.to_string()))?;
+    if !ls_out.status.success() {
+        return Err(GitError::CommandFailed(
+            String::from_utf8_lossy(&ls_out.stderr).trim().to_owned(),
+        ));
+    }
+    let Some(entry) = parse_ls_tree_entry(&ls_out.stdout)? else {
+        return Ok(BaseObject::Absent);
+    };
+    if entry.mode == TREE_MODE && entry.object_type == "tree" {
+        return Ok(BaseObject::Absent);
+    }
+    if !is_regular_file_mode(&entry.mode) || entry.object_type != "blob" {
+        return Ok(BaseObject::Unavailable(BaseUnavailableReason::NonRegular));
+    }
+
+    let size_out = git_bytes(dir, &["cat-file", "-s", &entry.oid]).await?;
+    let size_text =
+        String::from_utf8(size_out).map_err(|e| GitError::InvalidOutput(e.to_string()))?;
+    let byte_size: u64 = size_text
+        .trim()
+        .parse()
+        .map_err(|e| GitError::InvalidOutput(format!("invalid blob size: {e}")))?;
+    if byte_size > max_bytes as u64 {
+        return Ok(BaseObject::Unavailable(BaseUnavailableReason::Oversized));
+    }
+
+    let mut child = Command::new("git")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .arg("-C")
+        .arg(dir)
+        .args(["cat-file", "blob", &entry.oid])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| GitError::CommandFailed(e.to_string()))?;
+
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| GitError::CommandFailed("missing git cat-file stdout".to_owned()))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| GitError::CommandFailed("missing git cat-file stderr".to_owned()))?;
+    let err_task = tokio::spawn(drain_capped_stderr(stderr));
+    let limit = (max_bytes as u64).saturating_add(1);
+    let mut buffer = Vec::new();
+    let read_result = stdout.take(limit).read_to_end(&mut buffer).await;
+    if buffer.len() > max_bytes {
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+        let _ = err_task.await;
+        return Ok(BaseObject::Unavailable(BaseUnavailableReason::Oversized));
+    }
+    if let Err(err) = read_result {
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+        let _ = err_task.await;
+        return Err(GitError::CommandFailed(err.to_string()));
+    }
+    let status = child
+        .wait()
+        .await
+        .map_err(|e| GitError::CommandFailed(e.to_string()))?;
+    let err_buf = err_task.await.unwrap_or_default();
+    if !status.success() {
+        return Err(GitError::CommandFailed(
+            String::from_utf8_lossy(&err_buf).trim().to_owned(),
+        ));
+    }
+    if buffer.contains(&0) {
+        return Ok(BaseObject::Unavailable(BaseUnavailableReason::Binary));
+    }
+    match String::from_utf8(buffer) {
+        Ok(text) => Ok(BaseObject::Utf8Text(text)),
+        Err(_) => Ok(BaseObject::Unavailable(BaseUnavailableReason::Binary)),
+    }
 }
 
 async fn git_in(dir: &Path, args: &[&str]) -> Result<Output, GitError> {
@@ -791,5 +953,102 @@ mod tests {
                 .await,
             Err(GitError::NoMergeBase { .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn read_base_text_then_classifies_regular_absent_tree_symlink_oversized_binary_and_pathspecs(
+    ) {
+        let f = GitFixture::new("read-base-text");
+        f.write("regular.md", "# Base\nHello\n");
+        f.write("dir_to_file/inside.txt", "nested\n");
+        f.write(":(top)a.md", "# Top Literal\n");
+        f.write(":!a.md", "# Bang Literal\n");
+        symlink("regular.md", f.root().join("link.md")).unwrap();
+        let wt_bin = f.root().join("binary.bin");
+        fs::write(&wt_bin, [0x61u8, 0x00, 0x62]).unwrap();
+        let wt_utf8_bad = f.root().join("invalid-utf8.txt");
+        fs::write(&wt_utf8_bad, [0xffu8, 0xfe, 0xfd]).unwrap();
+        f.write("big.md", &"x".repeat(256));
+        let exec_path = f.write("script.sh", "#!/bin/sh\necho hi\n");
+        fs::set_permissions(
+            &exec_path,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        f.commit_all("initial");
+
+        let base_sha = CommitSha::new(f.git(&["rev-parse", "HEAD"]).trim().to_owned()).unwrap();
+        let root = WorktreeRoot::new(f.root().to_path_buf()).unwrap();
+
+        assert_eq!(
+            GitCliAdapter
+                .read_base_text(&root, &base_sha, "regular.md", 1024)
+                .await
+                .unwrap(),
+            BaseObject::Utf8Text("# Base\nHello\n".to_owned())
+        );
+        assert_eq!(
+            GitCliAdapter
+                .read_base_text(&root, &base_sha, "script.sh", 1024)
+                .await
+                .unwrap(),
+            BaseObject::Utf8Text("#!/bin/sh\necho hi\n".to_owned())
+        );
+        assert_eq!(
+            GitCliAdapter
+                .read_base_text(&root, &base_sha, "missing.md", 1024)
+                .await
+                .unwrap(),
+            BaseObject::Absent
+        );
+        assert_eq!(
+            GitCliAdapter
+                .read_base_text(&root, &base_sha, "dir_to_file", 1024)
+                .await
+                .unwrap(),
+            BaseObject::Absent
+        );
+        assert_eq!(
+            GitCliAdapter
+                .read_base_text(&root, &base_sha, "link.md", 1024)
+                .await
+                .unwrap(),
+            BaseObject::Unavailable(BaseUnavailableReason::NonRegular)
+        );
+        assert_eq!(
+            GitCliAdapter
+                .read_base_text(&root, &base_sha, "big.md", 128)
+                .await
+                .unwrap(),
+            BaseObject::Unavailable(BaseUnavailableReason::Oversized)
+        );
+        assert_eq!(
+            GitCliAdapter
+                .read_base_text(&root, &base_sha, "binary.bin", 1024)
+                .await
+                .unwrap(),
+            BaseObject::Unavailable(BaseUnavailableReason::Binary)
+        );
+        assert_eq!(
+            GitCliAdapter
+                .read_base_text(&root, &base_sha, "invalid-utf8.txt", 1024)
+                .await
+                .unwrap(),
+            BaseObject::Unavailable(BaseUnavailableReason::Binary)
+        );
+        assert_eq!(
+            GitCliAdapter
+                .read_base_text(&root, &base_sha, ":(top)a.md", 1024)
+                .await
+                .unwrap(),
+            BaseObject::Utf8Text("# Top Literal\n".to_owned())
+        );
+        assert_eq!(
+            GitCliAdapter
+                .read_base_text(&root, &base_sha, ":!a.md", 1024)
+                .await
+                .unwrap(),
+            BaseObject::Utf8Text("# Bang Literal\n".to_owned())
+        );
     }
 }

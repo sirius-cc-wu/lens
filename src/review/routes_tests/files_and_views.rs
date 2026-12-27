@@ -6,6 +6,7 @@ use crate::review::{
     containment::MAX_REVIEW_FILE_BYTES,
     page::diagram_key,
     test_support::{response_text, ReviewTestHarness, SnapshotBuilder, TempWorktree, TEST_TOKEN},
+    BaseObject,
 };
 
 #[tokio::test]
@@ -19,6 +20,7 @@ async fn unauthenticated_requests_including_unknown_paths_then_return_401_with_h
         "/review/diagrams/1/0123456789abcdef",
         "/review/events",
         "/review-ui.js",
+        "/review-diff.js",
         "/review.js",
         "/review-preservation.js",
         "/review-sse.js",
@@ -322,8 +324,113 @@ async fn containment_violations_then_return_404_without_leaking_content() {
         "/review/view/dir",
         "/review/view/../../etc/passwd",
         "/review/view/../../etc/passwd?snapshot_id=999",
+        "/review/view/.git/config?snapshot_id=999",
     ] {
         let res = harness.get(blocked).await;
         assert_eq!(res.status(), StatusCode::NOT_FOUND, "blocked {blocked}");
     }
+}
+
+#[tokio::test]
+async fn markdown_view_base_comparison_then_handles_modified_renamed_unchanged_script_escape_and_git_error(
+) {
+    let wt = TempWorktree::new("routes-base-comparison");
+    wt.write("docs/spec.md", b"# One\nSame.\n# Two\nNew.\n");
+    wt.write("docs/new.md", b"# Alpha\nKeep.\n# Beta\nEdited.\n");
+    wt.write("docs/linked.md", b"# Linked\nUnchanged.\n");
+    wt.write("docs/escape.md", b"# Script\nAfter.\n");
+    let ws = SnapshotBuilder::new()
+        .tracked([
+            "docs/spec.md",
+            "docs/new.md",
+            "docs/linked.md",
+            "docs/escape.md",
+        ])
+        .modified("docs/spec.md")
+        .renamed("docs/new.md", "docs/old.md")
+        .modified("docs/escape.md")
+        .build(wt.root());
+    let harness = ReviewTestHarness::new(ws);
+    harness.git().set_base_object(
+        "docs/spec.md",
+        BaseObject::Utf8Text("# One\nSame.\n# Two\nOld.\n".to_owned()),
+    );
+    harness.git().set_base_object(
+        "docs/old.md",
+        BaseObject::Utf8Text("# Alpha\nKeep.\n# Beta\nOriginal.\n".to_owned()),
+    );
+    harness.git().set_base_object(
+        "docs/escape.md",
+        BaseObject::Utf8Text("# Script\nBefore.\n# Gone\n<!-- <script></script>\n".to_owned()),
+    );
+
+    let (linked_status, linked_json) = harness
+        .get_json("/review/view/docs/linked.md?format=json")
+        .await;
+    assert_eq!(linked_status, StatusCode::OK);
+    assert_eq!(linked_json["base_comparison"]["kind"], "markdown");
+    assert_eq!(linked_json["base_comparison"]["has_changes"], false);
+    assert!(harness.git().read_base_calls().is_empty());
+
+    let (mod_status, mod_json) = harness
+        .get_json("/review/view/docs/spec.md?format=json")
+        .await;
+    assert_eq!(mod_status, StatusCode::OK);
+    assert_eq!(mod_json["base_comparison"]["kind"], "markdown");
+    assert_eq!(mod_json["base_comparison"]["has_changes"], true);
+    assert_eq!(
+        mod_json["base_comparison"]["sections"]["[[\"One\"],0]"]["base_status"],
+        "unchanged"
+    );
+    assert_eq!(
+        mod_json["base_comparison"]["sections"]["[[\"Two\"],0]"]["base_status"],
+        "modified"
+    );
+
+    let (ren_status, ren_json) = harness
+        .get_json("/review/view/docs/new.md?format=json")
+        .await;
+    assert_eq!(ren_status, StatusCode::OK);
+    assert_eq!(
+        ren_json["base_comparison"]["sections"]["[[\"Alpha\"],0]"]["base_status"],
+        "unchanged"
+    );
+    assert_eq!(
+        ren_json["base_comparison"]["sections"]["[[\"Beta\"],0]"]["base_status"],
+        "modified"
+    );
+    assert!(harness
+        .git()
+        .read_base_calls()
+        .iter()
+        .any(|(_, path)| path == "docs/old.md"));
+
+    let html_res = harness.get("/review/view/docs/escape.md").await;
+    assert_eq!(html_res.status(), StatusCode::OK);
+    let html = response_text(html_res).await;
+    assert!(html.contains(r#"<script type="application/json" id="review-base-comparison">"#));
+    assert!(html.contains(r"\u003c!-- \u003cscript\u003e\u003c/script\u003e"));
+    assert!(!html.contains("<!-- <script></script>"));
+
+    let (mismatch_status, mismatch_json) = harness
+        .get_json("/review/view/docs/spec.md?format=json&snapshot_id=999")
+        .await;
+    assert_eq!(mismatch_status, StatusCode::CONFLICT);
+    assert_eq!(mismatch_json["error"], "snapshot_mismatch");
+
+    wt.write("docs/fail.md", b"# Fail\nBody.\n");
+    let ws2 = SnapshotBuilder::new()
+        .tracked(["docs/fail.md"])
+        .modified("docs/fail.md")
+        .build(wt.root());
+    let err_harness = ReviewTestHarness::new(ws2);
+    err_harness
+        .git()
+        .set_base_error("docs/fail.md", "git cat-file failed");
+    let (err_status, err_json) = err_harness
+        .get_json("/review/view/docs/fail.md?format=json")
+        .await;
+    assert_eq!(err_status, StatusCode::OK);
+    assert_eq!(err_json["base_comparison"]["kind"], "unavailable");
+    assert_eq!(err_json["base_comparison"]["reason"], "git_error");
 }

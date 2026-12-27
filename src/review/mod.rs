@@ -10,6 +10,7 @@ use thiserror::Error;
 pub(crate) mod anchors;
 pub(crate) mod comments;
 pub(crate) mod containment;
+pub(crate) mod diff;
 pub(crate) mod export;
 pub(crate) mod git;
 mod page;
@@ -79,12 +80,27 @@ pub(crate) enum StoreError {
     Io { path: String, reason: String },
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum BaseUnavailableReason {
+    NonRegular,
+    Oversized,
+    Binary,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum BaseObject {
+    Absent,
+    Utf8Text(String),
+    Unavailable(BaseUnavailableReason),
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct WorktreeSnapshot {
     pub(crate) worktree: WorktreeRoot,
     pub(crate) git_common_dir: PathBuf,
     pub(crate) branch: BranchKey,
     pub(crate) base: String,
+    pub(crate) merge_base: CommitSha,
     pub(crate) head_sha: CommitSha,
     pub(crate) tracked_paths: HashSet<String>,
     pub(crate) visible_untracked_paths: HashSet<String>,
@@ -118,6 +134,14 @@ pub(crate) trait GitPort: Send + Sync {
         &'a self,
         worktree: &'a Path,
     ) -> Pin<Box<dyn Future<Output = Result<BranchKey, GitError>> + Send + 'a>>;
+
+    fn read_base_text<'a>(
+        &'a self,
+        root: &'a WorktreeRoot,
+        merge_base: &'a CommitSha,
+        path: &'a str,
+        max_bytes: usize,
+    ) -> Pin<Box<dyn Future<Output = Result<BaseObject, GitError>> + Send + 'a>>;
 }
 
 pub(crate) trait ReviewStorePort: Send + Sync {
