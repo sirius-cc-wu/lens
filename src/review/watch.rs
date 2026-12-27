@@ -42,6 +42,7 @@ type FileMeta = Option<(u64, Option<SystemTime>)>;
 struct WorktreeFingerprint {
     branch: BranchKey,
     head_sha: CommitSha,
+    merge_base: CommitSha,
     changed_statuses: Vec<(String, FileStatus)>,
     changed_metadata: Vec<(String, FileMeta)>,
     viewed_metadata: HashMap<String, FileMeta>,
@@ -51,6 +52,7 @@ impl WorktreeFingerprint {
     fn has_change_from(&self, previous: &Self) -> bool {
         if self.branch != previous.branch
             || self.head_sha != previous.head_sha
+            || self.merge_base != previous.merge_base
             || self.changed_statuses != previous.changed_statuses
             || self.changed_metadata != previous.changed_metadata
         {
@@ -131,6 +133,7 @@ async fn compute_fingerprint(
     WorktreeFingerprint {
         branch: worktree_snapshot.branch.clone(),
         head_sha: worktree_snapshot.head_sha.clone(),
+        merge_base: worktree_snapshot.merge_base.clone(),
         changed_statuses,
         changed_metadata,
         viewed_metadata,
@@ -149,6 +152,7 @@ fn build_fingerprint_from_snapshot(
     WorktreeFingerprint {
         branch: snapshot.branch.clone(),
         head_sha: snapshot.head_sha.clone(),
+        merge_base: snapshot.merge_base.clone(),
         changed_statuses,
         changed_metadata,
         viewed_metadata,
@@ -573,5 +577,23 @@ mod tests {
 
         harness.shutdown();
         let _ = watcher.await;
+    }
+
+    #[tokio::test]
+    async fn fingerprint_merge_base_change_then_triggers_change_detection() {
+        let wt = TempWorktree::new("fp-merge-base");
+        let base_ws = SnapshotBuilder::new()
+            .merge_base("1".repeat(40))
+            .build(wt.root());
+        let moved_ws = SnapshotBuilder::new()
+            .merge_base("2".repeat(40))
+            .build(wt.root());
+        let base_snap =
+            super::build_review_snapshot(crate::review::types::SnapshotId::new(1), base_ws.clone());
+        let fp_one = super::build_fingerprint_from_snapshot(&base_snap, Vec::new());
+        let fp_same = super::compute_fingerprint(&base_ws, Vec::new()).await;
+        let fp_two = super::compute_fingerprint(&moved_ws, Vec::new()).await;
+        assert!(fp_two.has_change_from(&fp_one));
+        assert!(!fp_same.has_change_from(&fp_one));
     }
 }

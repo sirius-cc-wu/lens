@@ -8,6 +8,7 @@ use indexmap::IndexMap;
 
 use super::{
     containment::{self, ContainedFileResolution, ContainedScope},
+    diff::BaseComparison,
     sections::{partition_markdown_sections, MarkdownSection},
     types::{BranchKey, ChangedFile, CommitSha, FileStatus, SectionKey, SnapshotId, WorktreeRoot},
     WorktreeSnapshot,
@@ -84,6 +85,7 @@ pub(crate) struct ReviewSnapshot {
     pub(crate) worktree: WorktreeRoot,
     pub(crate) branch: BranchKey,
     pub(crate) base: String,
+    pub(crate) merge_base: CommitSha,
     pub(crate) head_sha: CommitSha,
     pub(crate) tracked_paths: HashSet<String>,
     pub(crate) visible_untracked_paths: HashSet<String>,
@@ -179,6 +181,7 @@ pub(crate) fn build_review_snapshot(
         worktree: worktree_snapshot.worktree,
         branch: worktree_snapshot.branch,
         base: worktree_snapshot.base,
+        merge_base: worktree_snapshot.merge_base,
         head_sha: worktree_snapshot.head_sha,
         tracked_paths: worktree_snapshot.tracked_paths,
         visible_untracked_paths: worktree_snapshot.visible_untracked_paths,
@@ -193,6 +196,7 @@ pub(crate) fn build_review_snapshot(
 pub(crate) struct SnapshotCache {
     snapshots: IndexMap<SnapshotId, Arc<ReviewSnapshot>>,
     viewed_files: HashMap<SnapshotId, IndexMap<String, CachedFileEntry>>,
+    base_comparisons: HashMap<SnapshotId, IndexMap<String, BaseComparison>>,
     diagrams: HashMap<SnapshotId, HashMap<String, Diagram>>,
     head_id: SnapshotId,
     next_id: u64,
@@ -209,6 +213,7 @@ impl SnapshotCache {
         Self {
             snapshots,
             viewed_files: HashMap::new(),
+            base_comparisons: HashMap::new(),
             diagrams: HashMap::new(),
             head_id,
             next_id,
@@ -264,6 +269,18 @@ impl SnapshotCache {
         self.diagrams.get(&id)?.get(key).cloned()
     }
 
+    pub(crate) fn base_comparison(
+        &self,
+        id: SnapshotId,
+        branch: &BranchKey,
+        path: &str,
+    ) -> Option<BaseComparison> {
+        self.snapshots
+            .get(&id)
+            .filter(|snapshot| &snapshot.branch == branch)?;
+        self.base_comparisons.get(&id)?.get(path).cloned()
+    }
+
     pub(crate) fn section_orders_for(&self, id: SnapshotId) -> BTreeMap<String, Vec<SectionKey>> {
         let mut orders = BTreeMap::new();
         let Some(snapshot) = self.snapshots.get(&id) else {
@@ -312,6 +329,9 @@ impl SnapshotCache {
         }
         let added = path.len() + entry.estimated_bytes();
         while self.total_bytes.saturating_add(added) > MAX_SNAPSHOT_BYTES {
+            if self.evict_oldest_base_comparison() {
+                continue;
+            }
             if self.evict_oldest_viewed_file() {
                 continue;
             }
@@ -328,6 +348,50 @@ impl SnapshotCache {
             .or_default()
             .insert(path, entry);
         self.total_bytes = self.total_bytes.saturating_add(added);
+    }
+
+    pub(crate) fn store_base_comparison(
+        &mut self,
+        id: SnapshotId,
+        branch: &BranchKey,
+        path: String,
+        comparison: BaseComparison,
+    ) -> bool {
+        if !self
+            .snapshots
+            .get(&id)
+            .is_some_and(|snapshot| &snapshot.branch == branch)
+        {
+            return false;
+        }
+        if let Some(entries) = self.base_comparisons.get_mut(&id) {
+            if let Some(prev) = entries.shift_remove(&path) {
+                let removed = path.len() + prev.estimated_bytes();
+                self.total_bytes = self.total_bytes.saturating_sub(removed);
+            }
+        }
+        let added = path.len() + comparison.estimated_bytes();
+        while self.total_bytes.saturating_add(added) > MAX_SNAPSHOT_BYTES {
+            if self.evict_oldest_base_comparison() {
+                continue;
+            }
+            if self.evict_oldest_viewed_file() {
+                continue;
+            }
+            if self.evict_oldest_non_head_snapshot(Some(id)) {
+                continue;
+            }
+            break;
+        }
+        if self.total_bytes.saturating_add(added) > MAX_SNAPSHOT_BYTES {
+            return false;
+        }
+        self.base_comparisons
+            .entry(id)
+            .or_default()
+            .insert(path, comparison);
+        self.total_bytes = self.total_bytes.saturating_add(added);
+        true
     }
 
     pub(crate) fn store_diagram_for_branch(
@@ -370,6 +434,7 @@ impl SnapshotCache {
         self.head_id = id;
         self.snapshots.clear();
         self.viewed_files.clear();
+        self.base_comparisons.clear();
         self.diagrams.clear();
         self.snapshots.insert(id, Arc::new(new_head));
     }
@@ -382,6 +447,11 @@ impl SnapshotCache {
         if let Some(viewed) = self.viewed_files.remove(&id) {
             for (path, entry) in viewed {
                 freed = freed.saturating_add(path.len() + entry.estimated_bytes());
+            }
+        }
+        if let Some(comparisons) = self.base_comparisons.remove(&id) {
+            for (path, comparison) in comparisons {
+                freed = freed.saturating_add(path.len() + comparison.estimated_bytes());
             }
         }
         if let Some(diagrams) = self.diagrams.remove(&id) {
@@ -409,6 +479,9 @@ impl SnapshotCache {
             }
         }
         while self.total_bytes > MAX_SNAPSHOT_BYTES {
+            if self.evict_oldest_base_comparison() {
+                continue;
+            }
             if self.evict_oldest_viewed_file() {
                 continue;
             }
@@ -428,6 +501,20 @@ impl SnapshotCache {
             Some(victim_id) => self.remove_snapshot_entries(victim_id),
             None => false,
         }
+    }
+
+    fn evict_oldest_base_comparison(&mut self) -> bool {
+        let ids: Vec<SnapshotId> = self.snapshots.keys().copied().collect();
+        for id in ids {
+            if let Some(entries) = self.base_comparisons.get_mut(&id) {
+                if let Some((path, comparison)) = entries.shift_remove_index(0) {
+                    let removed = path.len() + comparison.estimated_bytes();
+                    self.total_bytes = self.total_bytes.saturating_sub(removed);
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     fn evict_oldest_viewed_file(&mut self) -> bool {
@@ -470,6 +557,7 @@ mod tests {
             worktree,
             branch: BranchKey::named(branch).unwrap(),
             base: "origin/main".to_owned(),
+            merge_base: CommitSha::new("0".repeat(40)).unwrap(),
             head_sha: CommitSha::new("a".repeat(40)).unwrap(),
             tracked_paths: HashSet::from([file_name.to_owned()]),
             visible_untracked_paths: HashSet::new(),
@@ -580,7 +668,76 @@ mod tests {
             cache.insert(synthetic_snapshot(id, "refs/heads/main", "a.rs", 16));
         }
         assert!(!cache.viewed_files.contains_key(&SnapshotId::new(1)));
+        assert!(!cache.base_comparisons.contains_key(&SnapshotId::new(1)));
         assert!(!cache.diagrams.contains_key(&SnapshotId::new(1)));
+    }
+
+    #[test]
+    fn base_comparison_cache_then_accounts_evicts_oldest_and_clears_with_snapshot() {
+        use crate::review::diff::{BaseComparison, BaseUnavailableWireReason};
+
+        let branch = BranchKey::named("refs/heads/main").unwrap();
+        let mut cache = SnapshotCache::new(synthetic_snapshot(
+            1,
+            "refs/heads/main",
+            "a.rs",
+            MAX_SNAPSHOT_BYTES - 2048,
+        ));
+        let baseline_bytes = cache.total_bytes;
+        let first = BaseComparison::Unavailable {
+            reason: BaseUnavailableWireReason::Binary,
+            message: "1".repeat(800),
+        };
+        let second = BaseComparison::Unavailable {
+            reason: BaseUnavailableWireReason::Binary,
+            message: "2".repeat(800),
+        };
+        let third = BaseComparison::Unavailable {
+            reason: BaseUnavailableWireReason::Binary,
+            message: "3".repeat(800),
+        };
+        assert!(cache.store_base_comparison(
+            SnapshotId::new(1),
+            &branch,
+            "one.md".to_owned(),
+            first.clone(),
+        ));
+        assert_eq!(
+            cache.total_bytes,
+            baseline_bytes + "one.md".len() + first.estimated_bytes()
+        );
+        assert!(cache.store_base_comparison(
+            SnapshotId::new(1),
+            &branch,
+            "two.md".to_owned(),
+            second.clone(),
+        ));
+        assert!(cache.store_base_comparison(
+            SnapshotId::new(1),
+            &branch,
+            "three.md".to_owned(),
+            third.clone(),
+        ));
+        assert!(cache
+            .base_comparison(SnapshotId::new(1), &branch, "one.md")
+            .is_none());
+        assert!(cache
+            .base_comparison(SnapshotId::new(1), &branch, "three.md")
+            .is_some());
+        let other_branch = BranchKey::named("refs/heads/other").unwrap();
+        assert!(!cache.store_base_comparison(
+            SnapshotId::new(1),
+            &other_branch,
+            "mismatched.md".to_owned(),
+            first.clone(),
+        ));
+        assert!(cache
+            .base_comparison(SnapshotId::new(1), &other_branch, "three.md")
+            .is_none());
+        assert!(cache.total_bytes <= MAX_SNAPSHOT_BYTES);
+
+        cache.clear_and_reset(synthetic_snapshot(2, "refs/heads/main", "b.rs", 16));
+        assert!(cache.base_comparisons.is_empty());
     }
 
     #[test]

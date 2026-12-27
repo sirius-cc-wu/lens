@@ -6,9 +6,12 @@ use axum::{
 };
 use sha2::{Digest, Sha256};
 
-use super::sections::{
-    render_review_markdown_with_sections, EvaluatedSection, ReviewMarkdownRender, SectionCounts,
-    SectionWrapper,
+use super::{
+    diff::BaseComparison,
+    sections::{
+        render_review_markdown_with_sections, EvaluatedSection, ReviewMarkdownRender,
+        SectionCounts, SectionWrapper,
+    },
 };
 use crate::{
     markdown::{escape_html, render_standalone_plantuml_with_url, Diagram},
@@ -33,6 +36,7 @@ pub(super) struct PreloadedView<'a> {
     pub(super) old_path: Option<&'a str>,
     pub(super) rendered: &'a RenderedFileView,
     pub(super) section_counts: Option<SectionCounts>,
+    pub(super) base_comparison: Option<&'a BaseComparison>,
 }
 
 pub(super) struct ShellContext<'a> {
@@ -297,6 +301,10 @@ fn build_shell_body_parts(
     }
 }
 
+fn escape_json_for_script_tag(json: &str) -> String {
+    json.replace('<', r"\u003c").replace('>', r"\u003e")
+}
+
 pub(super) fn render_workbench_shell(
     context: &ShellContext<'_>,
     preloaded: Option<PreloadedView<'_>>,
@@ -316,6 +324,12 @@ pub(super) fn render_workbench_shell(
         .pending_branch
         .map(|branch| format!(r#" data-pending-branch="{}""#, escape_html(branch)))
         .unwrap_or_default();
+    let base_comparison_json = preloaded
+        .as_ref()
+        .and_then(|view| view.base_comparison)
+        .and_then(|cmp| serde_json::to_string(cmp).ok())
+        .map(|json| escape_json_for_script_tag(&json))
+        .unwrap_or_else(|| "null".to_owned());
     let ShellBodyParts {
         title,
         active_attrs,
@@ -361,6 +375,7 @@ pub(super) fn render_workbench_shell(
       <article id="review-document" class="review-document">{body_html}</article>
     </main>
   </div>
+  <script type="application/json" id="review-base-comparison">{base_comparison_json}</script>
   <script src="/katex.js?token={token}"></script>
   <script src="/mermaid.js?token={token}"></script>
   <script src="/viewer-media.js?token={token}"></script>
@@ -369,6 +384,7 @@ pub(super) fn render_workbench_shell(
   <script src="/review-export-modal.js?token={token}"></script>
   <script src="/review-comments.js?token={token}"></script>
   <script src="/review-ui.js?token={token}"></script>
+  <script src="/review-diff.js?token={token}"></script>
   <script src="/review.js?token={token}"></script>
 </body>
 </html>"#
@@ -409,6 +425,7 @@ pub(super) fn not_found_html(context: &ShellContext<'_>) -> Response {
                 old_path: None,
                 rendered: &rendered,
                 section_counts: None,
+                base_comparison: None,
             }),
         )),
     )
@@ -427,6 +444,7 @@ pub(super) fn conflict_html(context: &ShellContext<'_>, message: &str) -> Respon
                 old_path: None,
                 rendered: &rendered,
                 section_counts: None,
+                base_comparison: None,
             }),
         )),
     )

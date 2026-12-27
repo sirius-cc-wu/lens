@@ -367,6 +367,12 @@
       const key = options.parseSectionKey(sectionEl);
       if (!key) continue;
 
+      const bodyWrap = document.createElement('div');
+      bodyWrap.className = 'review-section-body';
+      while (sectionEl.firstChild) {
+        bodyWrap.appendChild(sectionEl.firstChild);
+      }
+
       const bar = document.createElement('div');
       bar.className = 'review-section-bar';
       if (level === 0) {
@@ -386,7 +392,6 @@
       topActions.className = 'review-section-bar-actions';
       topActions.dataset.sectionTopActions = '1';
       bar.appendChild(topActions);
-      sectionEl.insertBefore(bar, sectionEl.firstChild);
 
       const footer = document.createElement('div');
       footer.className = 'review-section-footer';
@@ -402,6 +407,9 @@
       applyButtonState(button, computeSectionButtonState(state, frozen));
       button.addEventListener('click', () => options.onToggle(sectionEl, key));
       footer.appendChild(button);
+
+      sectionEl.appendChild(bar);
+      sectionEl.appendChild(bodyWrap);
       sectionEl.appendChild(footer);
     }
   }
@@ -504,9 +512,15 @@
     const filesLabel = `${filesCount} ${filesCount === 1 ? 'file' : 'files'}`;
     const secLabel = `${secCount} ${secCount === 1 ? 'section' : 'sections'}`;
     const copy = document.createElement('span');
-    copy.textContent = pendingUpdate.head_changed
-      ? `New commit ${pendingUpdate.short_head} (${filesLabel}, ${secLabel} updated)`
-      : `Worktree updated (${filesLabel}, ${secLabel} updated)`;
+    if (filesCount === 0 && secCount === 0) {
+      copy.textContent = pendingUpdate.head_changed
+        ? `New commit ${pendingUpdate.short_head} (base comparison updated)`
+        : 'Base comparison updated';
+    } else {
+      copy.textContent = pendingUpdate.head_changed
+        ? `New commit ${pendingUpdate.short_head} (${filesLabel}, ${secLabel} updated)`
+        : `Worktree updated (${filesLabel}, ${secLabel} updated)`;
+    }
     banner.appendChild(copy);
     const btn = document.createElement('button');
     btn.type = 'button';

@@ -13,6 +13,7 @@ use super::{
         build_synced_snapshot, collect_uncached_comment_paths, load_uncached_comment_entries,
         recompute_orphaned_comments_with_extra, sync_section_orders,
     },
+    diff::BaseComparison,
     page::ShellContext,
     snapshot::{CachedFileEntry, ReviewSnapshot, SnapshotCache},
     types::{BranchKey, ReviewRecord, SectionKey, SnapshotId, WorktreeRoot},
@@ -316,6 +317,31 @@ impl ReviewAppState {
             .read()
             .expect("snapshot cache lock should not poison")
             .file_entry(snapshot_id, path)
+    }
+
+    pub(crate) fn base_comparison(
+        &self,
+        id: SnapshotId,
+        branch: &BranchKey,
+        path: &str,
+    ) -> Option<BaseComparison> {
+        self.snapshots
+            .read()
+            .expect("snapshot cache lock should not poison")
+            .base_comparison(id, branch, path)
+    }
+
+    pub(crate) fn store_base_comparison(
+        &self,
+        id: SnapshotId,
+        branch: &BranchKey,
+        path: String,
+        comparison: BaseComparison,
+    ) -> bool {
+        self.snapshots
+            .write()
+            .expect("snapshot cache lock should not poison")
+            .store_base_comparison(id, branch, path, comparison)
     }
 
     pub(crate) fn cache_viewed_file_if_current(

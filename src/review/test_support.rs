@@ -30,7 +30,8 @@ use super::{
         FileStatus, LineRange, ReviewComment, ReviewRecord, SectionKey, Severity, SnapshotId,
         WorktreeRoot,
     },
-    ClockPort, GitError, GitPort, ReviewStorePort, StoreError, WorktreeIdentity, WorktreeSnapshot,
+    BaseObject, ClockPort, GitError, GitPort, ReviewStorePort, StoreError, WorktreeIdentity,
+    WorktreeSnapshot,
 };
 use crate::viewer::{content_security_policy, renderer_client};
 
@@ -42,6 +43,8 @@ static NEXT_TEMP_DIR_ID: AtomicU64 = AtomicU64::new(1);
 pub(crate) struct ConfigurableGit {
     state: Mutex<Result<WorktreeSnapshot, String>>,
     current_branch: Mutex<BranchKey>,
+    base_objects: Mutex<HashMap<String, Result<BaseObject, String>>>,
+    read_base_calls: Mutex<Vec<(CommitSha, String)>>,
     poll_observer: Option<Arc<Notify>>,
 }
 
@@ -51,6 +54,8 @@ impl ConfigurableGit {
         Self {
             state: Mutex::new(Ok(snapshot)),
             current_branch: Mutex::new(branch),
+            base_objects: Mutex::new(HashMap::new()),
+            read_base_calls: Mutex::new(Vec::new()),
             poll_observer: None,
         }
     }
@@ -71,6 +76,24 @@ impl ConfigurableGit {
 
     pub(crate) fn set_inspect_error(&self, message: &str) {
         *self.state.lock().unwrap() = Err(message.to_owned());
+    }
+
+    pub(crate) fn set_base_object(&self, path: &str, object: BaseObject) {
+        self.base_objects
+            .lock()
+            .unwrap()
+            .insert(path.to_owned(), Ok(object));
+    }
+
+    pub(crate) fn set_base_error(&self, path: &str, message: &str) {
+        self.base_objects
+            .lock()
+            .unwrap()
+            .insert(path.to_owned(), Err(message.to_owned()));
+    }
+
+    pub(crate) fn read_base_calls(&self) -> Vec<(CommitSha, String)> {
+        self.read_base_calls.lock().unwrap().clone()
     }
 }
 
@@ -117,6 +140,27 @@ impl GitPort for ConfigurableGit {
     ) -> Pin<Box<dyn Future<Output = Result<BranchKey, GitError>> + Send + 'a>> {
         let branch = self.current_branch.lock().unwrap().clone();
         Box::pin(async move { Ok(branch) })
+    }
+
+    fn read_base_text<'a>(
+        &'a self,
+        _root: &'a WorktreeRoot,
+        merge_base: &'a CommitSha,
+        path: &'a str,
+        _max_bytes: usize,
+    ) -> Pin<Box<dyn Future<Output = Result<BaseObject, GitError>> + Send + 'a>> {
+        self.read_base_calls
+            .lock()
+            .unwrap()
+            .push((merge_base.clone(), path.to_owned()));
+        let result = self
+            .base_objects
+            .lock()
+            .unwrap()
+            .get(path)
+            .cloned()
+            .unwrap_or(Ok(BaseObject::Absent));
+        Box::pin(async move { result.map_err(GitError::CommandFailed) })
     }
 }
 
@@ -281,6 +325,7 @@ impl Drop for TempWorktree {
 pub(crate) struct SnapshotBuilder {
     branch: BranchKey,
     base: String,
+    merge_base: CommitSha,
     head_sha: CommitSha,
     tracked_paths: HashSet<String>,
     visible_untracked_paths: HashSet<String>,
@@ -292,6 +337,7 @@ impl SnapshotBuilder {
         Self {
             branch: BranchKey::named("refs/heads/main").expect("default branch should be valid"),
             base: "origin/main".to_owned(),
+            merge_base: CommitSha::new("0".repeat(40)).expect("default merge base should be valid"),
             head_sha: CommitSha::new("a".repeat(40)).expect("default sha should be valid"),
             tracked_paths: HashSet::new(),
             visible_untracked_paths: HashSet::new(),
@@ -306,6 +352,11 @@ impl SnapshotBuilder {
 
     pub(crate) fn base(mut self, base: &str) -> Self {
         self.base = base.to_owned();
+        self
+    }
+
+    pub(crate) fn merge_base(mut self, sha: impl Into<String>) -> Self {
+        self.merge_base = CommitSha::new(sha.into()).expect("merge base sha should be valid");
         self
     }
 
@@ -373,6 +424,7 @@ impl SnapshotBuilder {
             git_common_dir: worktree.as_path().join(".git"),
             branch: self.branch,
             base: self.base,
+            merge_base: self.merge_base,
             head_sha: self.head_sha,
             tracked_paths: self.tracked_paths,
             visible_untracked_paths: self.visible_untracked_paths,

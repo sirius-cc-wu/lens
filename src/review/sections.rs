@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, HashMap},
+    ops::Range,
     path::Path,
 };
 
@@ -114,6 +115,7 @@ pub(crate) struct MarkdownSection {
     pub(crate) level: u8,
     pub(crate) hash: String,
     pub(crate) snippet: String,
+    pub(crate) byte_range: Range<usize>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -242,7 +244,11 @@ fn collect_top_level_headings(body: &str) -> Vec<(usize, u8, String)> {
     headings
 }
 
-fn build_preamble_section(frontmatter_raw: &str, leading_body: &str) -> Option<MarkdownSection> {
+fn build_preamble_section(
+    frontmatter_raw: &str,
+    leading_body: &str,
+    byte_range: Range<usize>,
+) -> Option<MarkdownSection> {
     if frontmatter_raw.trim().is_empty() && leading_body.trim().is_empty() {
         return None;
     }
@@ -268,10 +274,15 @@ fn build_preamble_section(frontmatter_raw: &str, leading_body: &str) -> Option<M
         level: 0,
         hash,
         snippet,
+        byte_range,
     })
 }
 
-fn build_heading_sections(body: &str, headings: &[(usize, u8, String)]) -> Vec<MarkdownSection> {
+fn build_heading_sections(
+    body: &str,
+    frontmatter_len: usize,
+    headings: &[(usize, u8, String)],
+) -> Vec<MarkdownSection> {
     let mut path_stack: Vec<(u8, String)> = Vec::new();
     let mut occurrences: HashMap<Vec<String>, usize> = HashMap::new();
     let mut sections = Vec::with_capacity(headings.len());
@@ -300,6 +311,7 @@ fn build_heading_sections(body: &str, headings: &[(usize, u8, String)]) -> Vec<M
             level: *level,
             hash: hash_normalized_section(&body[*start..end]),
             snippet: build_section_snippet(&body[*start..end]),
+            byte_range: (frontmatter_len + start)..(frontmatter_len + end),
         });
     }
     sections
@@ -309,11 +321,16 @@ pub(crate) fn partition_markdown_sections(markdown: &str) -> Vec<MarkdownSection
     let (frontmatter_raw, body) = split_frontmatter_body(markdown);
     let headings = collect_top_level_headings(body);
     let first_heading_start = headings.first().map(|h| h.0).unwrap_or(body.len());
+    let frontmatter_len = frontmatter_raw.len();
     let mut sections = Vec::new();
-    if let Some(preamble) = build_preamble_section(frontmatter_raw, &body[..first_heading_start]) {
+    if let Some(preamble) = build_preamble_section(
+        frontmatter_raw,
+        &body[..first_heading_start],
+        0..(frontmatter_len + first_heading_start),
+    ) {
         sections.push(preamble);
     }
-    sections.extend(build_heading_sections(body, &headings));
+    sections.extend(build_heading_sections(body, frontmatter_len, &headings));
     sections
 }
 
@@ -740,5 +757,25 @@ mod tests {
             .find(r#"data-section-key="[[&quot;Top&quot;,&quot;Next&quot;],0]""#)
             .unwrap();
         assert!(note_pos < next_section_pos);
+    }
+
+    #[test]
+    fn partition_markdown_sections_then_records_exact_full_document_byte_ranges() {
+        let markdown =
+            "---\ntitle: Spec\n---\n\nIntro.\n\n# First\nBody one.\n## Child\nBody two.\n";
+        let sections = partition_markdown_sections(markdown);
+        assert_eq!(sections.len(), 3);
+        assert_eq!(
+            &markdown[sections[0].byte_range.clone()],
+            "---\ntitle: Spec\n---\n\nIntro.\n\n"
+        );
+        assert_eq!(
+            &markdown[sections[1].byte_range.clone()],
+            "# First\nBody one.\n"
+        );
+        assert_eq!(
+            &markdown[sections[2].byte_range.clone()],
+            "## Child\nBody two.\n"
+        );
     }
 }
