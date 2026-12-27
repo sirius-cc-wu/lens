@@ -107,7 +107,7 @@ test("mid_review_commit_and_apply_then_preserves_open_details_and_unsaved_draft_
   await disclosure.locator("summary").click();
   await expect(disclosure).toHaveJSProperty("open", true);
 
-  await rulesSection.getByRole("button", { name: "Add Comment" }).click();
+  await rulesSection.locator('[data-add-section-comment="top"]').click();
   const draftBox = rulesSection.locator("textarea[data-draft-key]");
   await draftBox.fill("Unsaved draft thought on rules");
 
@@ -156,7 +156,7 @@ test("comments_publish_export_and_stop_reopen_then_detect_orphans_and_persist_st
 
   await page.locator('.review-file-link[data-file-path="docs/requirements/auth.md"]').click();
   const rulesSection = page.locator('section.review-section[data-section-key*="Rules"]');
-  await rulesSection.getByRole("button", { name: "Add Comment" }).click();
+  await rulesSection.locator('[data-add-section-comment="top"]').click();
   await rulesSection.locator("select[data-severity-select]").selectOption("Blocker");
   await rulesSection.locator("textarea[data-draft-key]").fill("Clarify token rotation.");
   await rulesSection.getByRole("button", { name: "Save Draft" }).click();

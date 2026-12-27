@@ -15,13 +15,14 @@ generated: { by: "agent/thinker", at: "2026-12-26T14:23:00+08:00" }
 - `RW-2`: Renders changed Markdown natively with frontmatter, KaTeX, Mermaid, PlantUML, and per-section headers.
 - `RW-3`: Renders standalone `.puml` files with accessible `Diagram` and `Source` tabs showing line numbers in source mode.
 - `RW-4`: Renders changed code files with line numbers and clickable line-comment triggers.
-- `RW-5`: Toggles per-section (`Mark Reviewed` ↔ `Mark Unreviewed`) and per-file (`Mark File Reviewed` ↔ `Mark File Unreviewed`) reviewed status with `aria-pressed`, disabled states on zero-section files and frozen branches, and persistence across navigation.
+- `RW-5`: Toggles per-section (`Mark Reviewed` ↔ `Mark Unreviewed` in the section bottom footer) and per-file (`Mark File Reviewed` ↔ `Mark File Unreviewed` in the sticky file header) reviewed status with `aria-pressed`, disabled states on zero-section files and frozen branches, and persistence across navigation.
+- `RW-6`: Adapts cleanly to narrow viewports (`<= 768px`) with a slide-over `Files` drawer, backdrop, close button, and transform-based auto-hiding sticky file header.
 
 ## How to get to it (user POV)
 1. Inside a Git worktree on a feature branch (or passing `[PATH]` and optional `--base <REF>`), run `lens review`.
 2. Open the loopback URL launched by Lens.
-3. Click entries in the **Changed files** sidebar to view Markdown specs, standalone `.puml` diagrams, or source code.
-4. Click **Source** / **Diagram** tabs on a `.puml` file and **Mark Reviewed** on a Markdown section.
+3. Click entries in the **Changed files** sidebar (or open the **Files** drawer on viewports `<= 768px`) to view Markdown specs, standalone `.puml` diagrams, or source code.
+4. Click **Source** / **Diagram** tabs on a `.puml` file, **Add Comment** in a section top bar or bottom footer, and **Mark Reviewed** in a section bottom footer.
 
 ## Driving it with `scripts/verify-lens.mjs`
 1. Run `node scripts/verify-lens.mjs prove-workbench` (or `prove-all`).

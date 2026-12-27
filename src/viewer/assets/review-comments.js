@@ -515,30 +515,72 @@
     metaWrap.appendChild(btn);
   }
 
+  function findCommentForm(sectionEl, draftKey) {
+    for (const form of sectionEl.querySelectorAll('form[data-comment-form]')) {
+      if (form.dataset.commentForm === draftKey) return form;
+    }
+    return null;
+  }
+
+  function scrollAndFocusDraftEditor(sectionEl, draftKey) {
+    if (bridge && typeof bridge.revealStickyHeader === 'function') {
+      bridge.revealStickyHeader();
+    }
+    const form = findCommentForm(sectionEl, draftKey);
+    if (!form) return;
+    const stickyOffset = preservation.readStickyOffset(96);
+    const rect = form.getBoundingClientRect();
+    if (rect.top < stickyOffset || rect.bottom > window.innerHeight) {
+      if (bridge && typeof bridge.beginProgrammaticScroll === 'function') {
+        bridge.beginProgrammaticScroll(450);
+      }
+      const targetTop = Math.max(0, window.scrollY + rect.top - stickyOffset);
+      window.scrollTo({ top: targetTop, behavior: 'auto' });
+    }
+    const textarea = form.querySelector('textarea');
+    if (textarea && typeof textarea.focus === 'function') {
+      textarea.focus({ preventScroll: true });
+    }
+  }
+
+  function openSectionDraftEditor(sectionEl, path, rawKey, parsedKey) {
+    const draftKey = draftKeyForNewSection(path, rawKey);
+    if (!findCommentForm(sectionEl, draftKey)) {
+      openNewDraftEditor(draftKey, path, {
+        kind: 'section',
+        path,
+        heading_path: parsedKey.heading_path,
+        occurrence: parsedKey.occurrence,
+      });
+    }
+    scrollAndFocusDraftEditor(sectionEl, draftKey);
+  }
+
+  function mountAddCommentButton(slot, position, sectionEl, path, rawKey, parsedKey) {
+    if (!slot || slot.querySelector('[data-add-section-comment]')) return;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'review-comment-btn';
+    btn.dataset.addSectionComment = position;
+    btn.dataset.commentWriteControl = '1';
+    btn.textContent = 'Add Comment';
+    btn.disabled = bridge ? bridge.getBranchFrozen() : false;
+    btn.addEventListener('click', () => {
+      openSectionDraftEditor(sectionEl, path, rawKey, parsedKey);
+    });
+    slot.appendChild(btn);
+  }
+
   function bindSectionButtons(root, path) {
     for (const sectionEl of root.querySelectorAll('section.review-section')) {
-      const bar = sectionEl.querySelector('.review-section-bar');
-      if (!bar || bar.querySelector('[data-add-section-comment]')) continue;
       const rawKey = sectionEl.dataset.sectionKey;
       const parsedKey = preservation.parseSectionKey(sectionEl);
       if (!rawKey || !parsedKey) continue;
 
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'review-comment-btn';
-      btn.dataset.addSectionComment = '1';
-      btn.dataset.commentWriteControl = '1';
-      btn.textContent = 'Add Comment';
-      btn.disabled = bridge ? bridge.getBranchFrozen() : false;
-      btn.addEventListener('click', () => {
-        openNewDraftEditor(draftKeyForNewSection(path, rawKey), path, {
-          kind: 'section',
-          path,
-          heading_path: parsedKey.heading_path,
-          occurrence: parsedKey.occurrence,
-        });
-      });
-      bar.appendChild(btn);
+      const topSlot = sectionEl.querySelector('[data-section-top-actions]');
+      const footerSlot = sectionEl.querySelector('[data-section-footer-actions]');
+      mountAddCommentButton(topSlot, 'top', sectionEl, path, rawKey, parsedKey);
+      mountAddCommentButton(footerSlot, 'bottom', sectionEl, path, rawKey, parsedKey);
     }
   }
 
@@ -630,7 +672,12 @@
           buildEditorForm(entry.draftKey, entry, { onClose: rerenderActiveComments }),
         );
       }
-      sectionEl.appendChild(container);
+      const footer = sectionEl.querySelector('.review-section-footer');
+      if (footer && footer.nextSibling) {
+        sectionEl.insertBefore(container, footer.nextSibling);
+      } else {
+        sectionEl.appendChild(container);
+      }
     }
   }
 

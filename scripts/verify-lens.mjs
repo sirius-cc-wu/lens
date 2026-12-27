@@ -791,7 +791,7 @@ async function runProveLiveUpdates(options) {
       "Rules details block opened",
     );
 
-    await rulesSection.getByRole("button", { name: "Add Comment" }).click();
+    await rulesSection.locator('[data-add-section-comment="top"]').click();
     const draftBox = rulesSection.locator("textarea[data-draft-key]");
     const draftText = "Unsaved draft thought on rules";
     await draftBox.fill(draftText);
@@ -861,7 +861,7 @@ async function runProveComments(options) {
     await page.locator('.review-file-link[data-file-path="docs/requirements/auth.md"]').click();
     const rulesSection = page.locator('section.review-section[data-section-key*="Rules"]');
     await waitForVisible(rulesSection, "Rules review section");
-    await rulesSection.getByRole("button", { name: "Add Comment" }).click();
+    await rulesSection.locator('[data-add-section-comment="top"]').click();
     await rulesSection.getByLabel("Comment severity").selectOption("Blocker");
     await rulesSection.locator("textarea[data-draft-key]").fill("Clarify token rotation.");
     await rulesSection.getByRole("button", { name: "Save Draft" }).click();

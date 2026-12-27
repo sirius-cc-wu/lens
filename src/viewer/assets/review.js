@@ -104,19 +104,121 @@
     const viewState = createViewState(shell);
     let pendingUpdate = null;
 
+    const sidebarEl = document.getElementById('review-sidebar') || shell.querySelector('.review-sidebar');
     const sidebarHeader = shell.querySelector('.review-sidebar-header');
     const sidebarList = document.getElementById('review-sidebar-list');
+    const backdropEl = document.getElementById('review-drawer-backdrop');
+    const closeDrawerBtn = shell.querySelector('[data-mobile-drawer-close]');
+    const stickyTopEl = document.getElementById('review-sticky-top');
     const docRoot = document.getElementById('review-document');
     const headerEl = document.getElementById('review-file-header');
     const bannersEl = document.getElementById('review-banners');
     const branchEl = document.getElementById('review-branch');
     const baseEl = document.getElementById('review-base');
     const headEl = document.getElementById('review-head');
+    const mobileQuery =
+      typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 768px)') : null;
     let navigationId = 0;
     let activeNavigationController = null;
     let reloadInFlight = false;
+    let drawerOpen = false;
+    let headerHidden = false;
+    let lastScrollY = Math.max(0, window.scrollY);
+    let programmaticScrollUntil = 0;
 
     const commentsUI = window.LensReviewComments || null;
+
+    function isNarrowViewport() {
+      return mobileQuery ? mobileQuery.matches : window.innerWidth <= 768;
+    }
+
+    function hasVisibleBanners() {
+      return Boolean(bannersEl && bannersEl.children.length > 0);
+    }
+
+    function isEditableElement(el) {
+      return Boolean(
+        el &&
+          typeof el.matches === 'function' &&
+          el.matches('input, textarea, select, [contenteditable="true"]'),
+      );
+    }
+
+    function isStickyHeaderFocused(el) {
+      return Boolean(el && stickyTopEl && stickyTopEl.contains(el));
+    }
+
+    function shouldKeepHeaderVisible() {
+      const active = document.activeElement;
+      return (
+        !isNarrowViewport() ||
+        drawerOpen ||
+        hasVisibleBanners() ||
+        window.scrollY <= 48 ||
+        isEditableElement(active)
+      );
+    }
+
+    function setHeaderHidden(hidden) {
+      const nextHidden = Boolean(hidden) && !shouldKeepHeaderVisible();
+      if (nextHidden === headerHidden) return;
+      headerHidden = nextHidden;
+      if (stickyTopEl) {
+        stickyTopEl.classList.toggle('is-header-hidden', headerHidden);
+      }
+      if (nextHidden && isStickyHeaderFocused(document.activeElement)) {
+        if (typeof document.activeElement.blur === 'function') document.activeElement.blur();
+      }
+    }
+
+    function beginProgrammaticScroll(durationMs) {
+      const windowMs = typeof durationMs === 'number' && durationMs > 0 ? durationMs : 450;
+      programmaticScrollUntil = Date.now() + windowMs;
+      setHeaderHidden(false);
+    }
+
+    function syncStickyOffset() {
+      if (!stickyTopEl) return;
+      const height = stickyTopEl.getBoundingClientRect().height;
+      const offset = height > 0 ? Math.ceil(height + 12) : 96;
+      document.documentElement.style.setProperty('--review-sticky-offset', `${offset}px`);
+    }
+
+    function syncDrawerToggleState() {
+      for (const toggle of document.querySelectorAll('[data-mobile-drawer-toggle]')) {
+        toggle.setAttribute('aria-expanded', drawerOpen ? 'true' : 'false');
+      }
+    }
+
+    function setDrawerOpen(open, restoreFocus) {
+      const nextOpen = Boolean(open) && isNarrowViewport();
+      drawerOpen = nextOpen;
+      if (sidebarEl) sidebarEl.classList.toggle('is-open', drawerOpen);
+      if (backdropEl) backdropEl.hidden = !drawerOpen;
+      syncDrawerToggleState();
+      if (drawerOpen) {
+        setHeaderHidden(false);
+        const target =
+          closeDrawerBtn || (sidebarList ? sidebarList.querySelector('.review-file-link.is-active') : null);
+        if (target && typeof target.focus === 'function') {
+          target.focus({ preventScroll: true });
+        }
+      } else if (restoreFocus) {
+        const toggle = headerEl ? headerEl.querySelector('[data-mobile-drawer-toggle]') : null;
+        if (toggle && typeof toggle.focus === 'function') {
+          toggle.focus({ preventScroll: true });
+        }
+      }
+    }
+
+    function handleViewportChange() {
+      lastScrollY = Math.max(0, window.scrollY);
+      if (!isNarrowViewport()) {
+        if (drawerOpen) setDrawerOpen(false, false);
+        setHeaderHidden(false);
+      }
+      syncStickyOffset();
+    }
 
     function authHeaders(extra) {
       const headers = Object.assign({}, extra || {});
@@ -196,7 +298,14 @@
         media.renderMermaid(root, { idPrefix: 'review-mermaid-svg' });
       }
       if (!preserveScroll) {
-        ui.scrollToFragment(root, hash === undefined ? window.location.hash : hash, true);
+        const targetHash = hash === undefined ? window.location.hash : hash;
+        if (targetHash) {
+          beginProgrammaticScroll();
+        } else {
+          setHeaderHidden(false);
+          lastScrollY = 0;
+        }
+        ui.scrollToFragment(root, targetHash, true);
       }
     }
 
@@ -259,7 +368,12 @@
       if (!bannersEl) return;
       const existing = bannersEl.querySelector('[data-banner-kind="error"]');
       if (existing) existing.remove();
-      bannersEl.appendChild(ui.buildErrorBanner(message, (banner) => banner.remove()));
+      bannersEl.appendChild(ui.buildErrorBanner(message, (banner) => {
+        banner.remove();
+        syncStickyOffset();
+      }));
+      setHeaderHidden(false);
+      syncStickyOffset();
     }
 
     function renderBanners(branchError) {
@@ -284,6 +398,10 @@
           }),
         );
       }
+      if (hasVisibleBanners()) {
+        setHeaderHidden(false);
+      }
+      syncStickyOffset();
     }
 
     async function applyLatestUpdate() {
@@ -329,8 +447,11 @@
       enhanceDocument(docRoot, window.location.hash, viewData.kind !== 'deleted');
       await refreshCommentsSafe();
       if (viewData.kind === 'deleted') {
+        setHeaderHidden(false);
+        lastScrollY = 0;
         window.scrollTo(0, 0);
       } else {
+        beginProgrammaticScroll();
         preservation.restoreState(docRoot, saved, ui.highlightSourceTarget);
       }
       applySidebarData(filesData);
@@ -391,18 +512,24 @@
       viewState.clearActiveFile();
       document.title = `Lens Review: ${viewState.base}`;
       if (headerEl) headerEl.replaceChildren(...ui.buildEmptyHeaderNodes());
+      syncDrawerToggleState();
+      syncStickyOffset();
       if (docRoot) {
         if (media) media.revokeMermaidBlobUrls(docRoot);
         docRoot.replaceChildren(ui.buildEmptyDocument(viewState.base));
       }
       ui.setActiveSidebarPath(sidebarList, '');
+      setHeaderHidden(false);
+      lastScrollY = 0;
       window.scrollTo(0, 0);
     }
 
     function updateHeader(data) {
       if (!headerEl) return;
       headerEl.replaceChildren(...ui.buildFileHeaderNodes(data));
+      syncDrawerToggleState();
       bindHeaderActions(data.sections);
+      syncStickyOffset();
     }
 
     function applySidebarData(data) {
@@ -583,10 +710,72 @@
       }
     }
 
+    if (headerEl) {
+      headerEl.addEventListener('click', (event) => {
+        if (event.target.closest('[data-mobile-drawer-toggle]')) {
+          setDrawerOpen(!drawerOpen, drawerOpen);
+        }
+      });
+    }
+    if (closeDrawerBtn) {
+      closeDrawerBtn.addEventListener('click', () => setDrawerOpen(false, true));
+    }
+    if (backdropEl) {
+      backdropEl.addEventListener('click', () => setDrawerOpen(false, true));
+    }
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && drawerOpen) {
+        if (
+          event.defaultPrevented ||
+          document.querySelector('[role="dialog"][aria-modal="true"]:not([hidden])')
+        ) {
+          return;
+        }
+        event.preventDefault();
+        setDrawerOpen(false, true);
+      }
+    });
+    document.addEventListener('focusin', (event) => {
+      const target = event.target;
+      if (isEditableElement(target) || isStickyHeaderFocused(target)) {
+        setHeaderHidden(false);
+      }
+    });
+    window.addEventListener(
+      'scroll',
+      () => {
+        const currentY = Math.max(0, window.scrollY);
+        const delta = currentY - lastScrollY;
+        lastScrollY = currentY;
+        if (Date.now() < programmaticScrollUntil) return;
+        if (shouldKeepHeaderVisible()) {
+          setHeaderHidden(false);
+          return;
+        }
+        if (delta > 0 && currentY > 48) {
+          setHeaderHidden(true);
+        } else if (delta < 0) {
+          setHeaderHidden(false);
+        }
+      },
+      { passive: true },
+    );
+    if (mobileQuery && typeof mobileQuery.addEventListener === 'function') {
+      mobileQuery.addEventListener('change', handleViewportChange);
+    }
+    window.addEventListener('resize', handleViewportChange, { passive: true });
+    if (stickyTopEl && typeof ResizeObserver === 'function') {
+      const stickyObserver = new ResizeObserver(() => syncStickyOffset());
+      stickyObserver.observe(stickyTopEl);
+    }
+
     document.addEventListener('click', (event) => {
       const targetUrl = ui.resolveReviewLinkClick(event, token);
       if (!targetUrl) return;
       event.preventDefault();
+      if (drawerOpen && sidebarEl && sidebarEl.contains(event.target)) {
+        setDrawerOpen(false, false);
+      }
       navigateToUrl(targetUrl, true).catch(() => window.location.assign(targetUrl.toString()));
     });
 
@@ -600,7 +789,10 @@
     });
 
     window.addEventListener('hashchange', () => {
-      if (docRoot) ui.scrollToFragment(docRoot, window.location.hash, false);
+      if (docRoot) {
+        beginProgrammaticScroll();
+        ui.scrollToFragment(docRoot, window.location.hash, false);
+      }
     });
 
     if (commentsUI) {
@@ -616,10 +808,14 @@
         authHeaders,
         showTransientError,
         loadSidebar,
+        beginProgrammaticScroll,
+        revealStickyHeader: () => setHeaderHidden(false),
       });
     }
+    syncDrawerToggleState();
     bindHeaderActions();
     renderBanners();
+    syncStickyOffset();
     if (docRoot) enhanceDocument(docRoot, undefined, false);
     refreshCommentsSafe();
     reconcileFromHead();
