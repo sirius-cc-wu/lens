@@ -1,9 +1,10 @@
 ---
 type: "Improvement Proposal"
 title: "Agent-Pushed Card Inbox, Essence Progress Deck, and Mobile PWA"
-description: "Supersedes the deferred Slice 2/3 plans of PROP-MULTI-PROJECT-ESSENCE-REVIEW with a pull-based, agent-pushed card inbox, Essence alpha progress deck, declarative decision cards (including /design-blast-radius), single-column unpushed code diffs, and a PC-hosted mobile PWA over Tailscale with zero push notifications or GitHub PR sync."
+description: "Proposes a pull-based, agent-pushed card inbox, Essence alpha progress deck, declarative decision cards (including /design-blast-radius), single-column unpushed code diffs, and a PC-hosted mobile PWA over Tailscale without push notifications or GitHub PR sync."
 id: "PROP-AGENT-PUSHED-CARD-INBOX"
 status: "proposed"
+supersedes_in_part: "PROP-MULTI-PROJECT-ESSENCE-REVIEW"
 generated: { by: "agent/thinker", at: "2026-12-27T18:12:00+08:00" }
 tags: [proposal, cards, essence, decision-cards, blast-radius, mobile-pwa, pre-pr-review, workbench]
 ---
@@ -71,10 +72,11 @@ checkouts, three gaps break flow away from the desk:
    analyses, and unpushed code edits scatter across sessions and ephemeral
    local-only network endpoint (`loopback`) URLs with no single stack to drain
    one card at a time.
-2. **Pre-push artifacts are trapped on desktop.** Long Markdown specs with
-   PlantUML, Mermaid, and math diagrams are awkward on phones, and interactive
-   `/design-blast-radius` HTML simulators live as throwaway scratch files that
-   require manual copy-paste back into chat.
+2. **Pre-push artifacts are trapped on desktop.** Today's desktop-only layout
+   shrinks wide PlantUML, Mermaid, and math diagrams into hard-to-read text on
+   phone screens without zoom or pan controls (diagrams remain required on
+   mobile), and interactive `/design-blast-radius` HTML simulators live as
+   throwaway scratch files that require manual copy-paste back into chat.
 3. **Unpushed code changes lack single-column change visibility.** Reviewing
    local code changes before pushing requires seeing changed lines without
    cramped side-by-side diffs that break readability on both desktop and phone.
@@ -169,8 +171,11 @@ Two improvements work immediately in standalone `lens review` before Slice 3:
 
 - **Mobile-first responsive layout:** Collapse the fixed changed-file sidebar
   into a slide-over drawer on narrow screens, auto-hide the top bar during
-  downward scroll, and add a tap-to-zoom/pan Scalable Vector Graphics (`SVG`)
-  lightbox for PlantUML, Mermaid, and dependency diagrams.
+  downward scroll, render all PlantUML, Mermaid, math, and dependency Scalable
+  Vector Graphics (`SVG`) inline without breaking the single-column flow, allow
+  horizontal scrolling for wide math equations, and add a tap-to-zoom fullscreen
+  lightbox supporting pinch-to-zoom, pan/drag, Reset/Close controls, and
+  landscape orientation.
 - **Changed-section highlight and single-column unpushed diff:**
   - Highlight sections in the existing `R5` `Updated` state (previously
     `Reviewed` sections whose normalized hash changed in a newer snapshot) with
