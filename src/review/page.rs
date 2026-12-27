@@ -243,6 +243,8 @@ fn render_file_toggle_button(section_counts: Option<SectionCounts>, branch_froze
     )
 }
 
+const MOBILE_DRAWER_TOGGLE_HTML: &str = r#"<button type="button" class="review-mobile-drawer-toggle" data-mobile-drawer-toggle="1" aria-expanded="false" aria-controls="review-sidebar">Files</button>"#;
+
 fn build_shell_body_parts(
     escaped_base: &str,
     branch_frozen: bool,
@@ -252,7 +254,9 @@ fn build_shell_body_parts(
         return ShellBodyParts {
             title: format!("Lens Review: {escaped_base}"),
             active_attrs: String::new(),
-            header_html: r#"<div class="review-file-heading"><h1 id="review-file-title">Select a file to review</h1></div><div class="review-file-actions" id="review-file-meta-wrap"></div>"#.to_owned(),
+            header_html: format!(
+                r#"<div class="review-file-heading">{MOBILE_DRAWER_TOGGLE_HTML}<h1 id="review-file-title">Select a file to review</h1></div><div class="review-file-actions" id="review-file-meta-wrap"></div>"#
+            ),
             body_html: format!(
                 r#"<div class="review-empty">Select a changed file from the sidebar to inspect it relative to <code>{escaped_base}</code>.</div>"#
             ),
@@ -283,7 +287,7 @@ fn build_shell_body_parts(
         String::new()
     };
     let header_html = format!(
-        r#"<div class="review-file-heading"><h1 id="review-file-title">{escaped_path}</h1>{status_html}</div><div class="review-file-actions" id="review-file-meta-wrap">{meta_html}{mark_file_btn}</div>"#
+        r#"<div class="review-file-heading">{MOBILE_DRAWER_TOGGLE_HTML}<h1 id="review-file-title">{escaped_path}</h1>{status_html}</div><div class="review-file-actions" id="review-file-meta-wrap">{meta_html}{mark_file_btn}</div>"#
     );
     ShellBodyParts {
         title: format!("Lens Review: {escaped_path}"),
@@ -334,9 +338,13 @@ pub(super) fn render_workbench_shell(
 </head>
 <body>
   <div class="review-shell" data-session-token="{token}" data-snapshot-id="{snapshot_id}" data-base="{escaped_base}" data-branch="{escaped_branch}" data-head-sha="{escaped_head}" data-branch-frozen="{frozen_attr}"{pending_branch_attr}{active_attrs}>
-    <aside class="review-sidebar" aria-label="Changed files">
+    <div id="review-drawer-backdrop" class="review-drawer-backdrop" hidden></div>
+    <aside id="review-sidebar" class="review-sidebar" aria-label="Changed files">
       <header class="review-sidebar-header">
-        <p class="eyebrow">Lens Review</p>
+        <div class="review-sidebar-title-row">
+          <p class="eyebrow">Lens Review</p>
+          <button type="button" class="review-drawer-close" data-mobile-drawer-close="1" aria-label="Close files drawer">Close</button>
+        </div>
         <p class="review-context-meta">
           <span class="review-branch" id="review-branch">{escaped_branch}</span>
           <span class="review-base">vs <code id="review-base">{escaped_base}</code></span>
@@ -346,8 +354,10 @@ pub(super) fn render_workbench_shell(
       <nav id="review-sidebar-list" class="review-sidebar-list" aria-label="Changed files list"></nav>
     </aside>
     <main class="review-main">
-      <div id="review-banners" class="review-banners"></div>
-      <header class="review-file-header" id="review-file-header">{header_html}</header>
+      <div class="review-sticky-top" id="review-sticky-top">
+        <div id="review-banners" class="review-banners"></div>
+        <header class="review-file-header" id="review-file-header">{header_html}</header>
+      </div>
       <article id="review-document" class="review-document">{body_html}</article>
     </main>
   </div>

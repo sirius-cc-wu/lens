@@ -236,9 +236,21 @@
     return empty;
   }
 
+  function buildDrawerToggleButton() {
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'review-mobile-drawer-toggle';
+    toggle.dataset.mobileDrawerToggle = '1';
+    toggle.setAttribute('aria-expanded', 'false');
+    toggle.setAttribute('aria-controls', 'review-sidebar');
+    toggle.textContent = 'Files';
+    return toggle;
+  }
+
   function buildEmptyHeaderNodes() {
     const heading = document.createElement('div');
     heading.className = 'review-file-heading';
+    heading.appendChild(buildDrawerToggleButton());
     const title = document.createElement('h1');
     title.id = 'review-file-title';
     title.textContent = 'Select a file to review';
@@ -265,6 +277,7 @@
   function buildFileHeaderNodes(data) {
     const heading = document.createElement('div');
     heading.className = 'review-file-heading';
+    heading.appendChild(buildDrawerToggleButton());
     const title = document.createElement('h1');
     title.id = 'review-file-title';
     title.textContent = data.path;
@@ -369,14 +382,27 @@
       pill.textContent = sectionStatusLabel(state);
       bar.appendChild(pill);
 
+      const topActions = document.createElement('div');
+      topActions.className = 'review-section-bar-actions';
+      topActions.dataset.sectionTopActions = '1';
+      bar.appendChild(topActions);
+      sectionEl.insertBefore(bar, sectionEl.firstChild);
+
+      const footer = document.createElement('div');
+      footer.className = 'review-section-footer';
+      const footerActions = document.createElement('div');
+      footerActions.className = 'review-section-footer-actions';
+      footerActions.dataset.sectionFooterActions = '1';
+      footer.appendChild(footerActions);
+
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'review-mark-btn';
       button.dataset.markSection = '1';
       applyButtonState(button, computeSectionButtonState(state, frozen));
       button.addEventListener('click', () => options.onToggle(sectionEl, key));
-      bar.appendChild(button);
-      sectionEl.insertBefore(bar, sectionEl.firstChild);
+      footer.appendChild(button);
+      sectionEl.appendChild(footer);
     }
   }
 

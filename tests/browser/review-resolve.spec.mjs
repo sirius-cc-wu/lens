@@ -43,7 +43,7 @@ test("resolve_and_reopen_published_section_and_line_comments_then_persist_across
 
   await page.locator('.review-file-link[data-file-path="docs/requirements/auth.md"]').click();
   const rulesSection = page.locator('section.review-section[data-section-key*="Rules"]');
-  await rulesSection.getByRole("button", { name: "Add Comment" }).click();
+  await rulesSection.locator('[data-add-section-comment="top"]').click();
   await rulesSection.locator("textarea[data-draft-key]").fill("Section comment to resolve.");
   await rulesSection.getByRole("button", { name: "Save Draft" }).click();
   await rulesSection.getByRole("button", { name: "Publish for Agent" }).click();
@@ -108,7 +108,7 @@ test("resolved_orphaned_comments_on_deleted_section_and_file_then_hide_sidebar_b
 
   await page.locator('.review-file-link[data-file-path="docs/requirements/auth.md"]').click();
   const rulesSection = page.locator('section.review-section[data-section-key*="Rules"]');
-  await rulesSection.getByRole("button", { name: "Add Comment" }).click();
+  await rulesSection.locator('[data-add-section-comment="top"]').click();
   await rulesSection.locator("textarea[data-draft-key]").fill("Orphaned section note.");
   await rulesSection.getByRole("button", { name: "Save Draft" }).click();
   await rulesSection.getByRole("button", { name: "Publish for Agent" }).click();
@@ -174,10 +174,10 @@ test("cross_tab_state_synced_then_syncs_resolution_and_preserves_show_resolved_o
 
   const overviewA = tabA.locator('section.review-section[data-section-key*="Overview"]');
   const rulesA = tabA.locator('section.review-section[data-section-key*="Rules"]');
-  await overviewA.getByRole("button", { name: "Add Comment" }).click();
+  await overviewA.locator('[data-add-section-comment="top"]').click();
   await overviewA.locator("textarea[data-draft-key]").fill("First note.");
   await overviewA.getByRole("button", { name: "Save Draft" }).click();
-  await rulesA.getByRole("button", { name: "Add Comment" }).click();
+  await rulesA.locator('[data-add-section-comment="top"]').click();
   await rulesA.locator("textarea[data-draft-key]").fill("Second note.");
   await rulesA.getByRole("button", { name: "Save Draft" }).click();
   await tabA.getByRole("button", { name: "Publish All Drafts" }).click();
@@ -210,10 +210,10 @@ test("branch_frozen_then_disables_resolve_and_reopen_controls", async ({
 
   const overview = page.locator('section.review-section[data-section-key*="Overview"]');
   const rules = page.locator('section.review-section[data-section-key*="Rules"]');
-  await overview.getByRole("button", { name: "Add Comment" }).click();
+  await overview.locator('[data-add-section-comment="top"]').click();
   await overview.locator("textarea[data-draft-key]").fill("Open published note.");
   await overview.getByRole("button", { name: "Save Draft" }).click();
-  await rules.getByRole("button", { name: "Add Comment" }).click();
+  await rules.locator('[data-add-section-comment="top"]').click();
   await rules.locator("textarea[data-draft-key]").fill("Resolved published note.");
   await rules.getByRole("button", { name: "Save Draft" }).click();
   await page.getByRole("button", { name: "Publish All Drafts" }).click();
@@ -240,10 +240,10 @@ test("export_modal_include_resolved_toggle_then_defaults_unchecked_and_updates_m
 
   const overview = page.locator('section.review-section[data-section-key*="Overview"]');
   const rules = page.locator('section.review-section[data-section-key*="Rules"]');
-  await overview.getByRole("button", { name: "Add Comment" }).click();
+  await overview.locator('[data-add-section-comment="top"]').click();
   await overview.locator("textarea[data-draft-key]").fill("Still open item.");
   await overview.getByRole("button", { name: "Save Draft" }).click();
-  await rules.getByRole("button", { name: "Add Comment" }).click();
+  await rules.locator('[data-add-section-comment="top"]').click();
   await rules.locator("textarea[data-draft-key]").fill("Already resolved item.");
   await rules.getByRole("button", { name: "Save Draft" }).click();
   await page.getByRole("button", { name: "Publish All Drafts" }).click();

@@ -76,14 +76,21 @@
     return openDetails;
   }
 
+  function readStickyOffset(fallback) {
+    const raw = window.getComputedStyle(document.documentElement).getPropertyValue('--review-sticky-offset');
+    const parsed = Number.parseFloat(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+  }
+
   function captureActiveAnchor(docRoot) {
     if (/^#L\d+(?:-L\d+)?$/.test(window.location.hash)) {
       return { kind: 'line', hash: window.location.hash };
     }
+    const stickyOffset = readStickyOffset(140);
     const sections = Array.from(docRoot.querySelectorAll('section.review-section'));
     let best = null;
     for (const sec of sections) {
-      if (sec.getBoundingClientRect().top <= 140) best = sec;
+      if (sec.getBoundingClientRect().top <= stickyOffset) best = sec;
     }
     if (!best && sections.length > 0 && window.scrollY > 40) {
       best = sections[0];
