@@ -44,6 +44,7 @@ const TOKEN_HEADER: &str = "x-lens-token";
 const SSE_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
 const REVIEW_SCRIPT: &str = include_str!("../viewer/assets/review.js");
 const REVIEW_DIFF_SCRIPT: &str = include_str!("../viewer/assets/review-diff.js");
+const REVIEW_LIGHTBOX_SCRIPT: &str = include_str!("../viewer/assets/review-lightbox.js");
 const REVIEW_UI_SCRIPT: &str = include_str!("../viewer/assets/review-ui.js");
 const REVIEW_PRESERVATION_SCRIPT: &str = include_str!("../viewer/assets/review-preservation.js");
 const REVIEW_SSE_SCRIPT: &str = include_str!("../viewer/assets/review-sse.js");
@@ -139,6 +140,7 @@ pub(crate) fn router(state: Arc<ReviewAppState>) -> Router {
         .route("/review/context/reload", post(context_reload))
         .route("/review-ui.js", get(review_ui_script))
         .route("/review-diff.js", get(review_diff_script))
+        .route("/review-lightbox.js", get(review_lightbox_script))
         .route("/review.js", get(review_script))
         .route("/review-preservation.js", get(review_preservation_script))
         .route("/review-sse.js", get(review_sse_script))
@@ -598,6 +600,13 @@ async fn review_diff_script() -> impl IntoResponse {
     (
         [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
         embedded_asset(REVIEW_DIFF_SCRIPT),
+    )
+}
+
+async fn review_lightbox_script() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        embedded_asset(REVIEW_LIGHTBOX_SCRIPT),
     )
 }
 
