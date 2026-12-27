@@ -403,3 +403,104 @@ test("unavailable_base_working_tree_notices_and_mobile_viewport_then_stay_single
     await symlinkFixture.stop();
   }
 });
+
+test("full_file_mode_with_unsaved_draft_outside_hunks_then_survives_apply_and_stay_here", async ({
+  page,
+}) => {
+  const baseCode = numberedLines("let entry =", 40);
+  const featureCode = replaceLine(baseCode, 10, "let entry = 100;");
+  const updatedFeatureCode = replaceLine(featureCode, 11, "let entry = 110;");
+
+  const fixture = await startReviewFixture({
+    tempPrefix: "lens-review-source-diff-preserve-mode-",
+    baseFiles: { "src/service.rs": baseCode },
+    featureFiles: { "src/service.rs": featureCode },
+  });
+  try {
+    await page.goto(fixture.session.url);
+    await page.locator('.review-file-link[data-file-path="src/service.rs"]').click();
+
+    await expect(page.locator('[data-source-view-toggle="diff"]')).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await page.locator('[data-source-view-toggle="full"]').click();
+    await expect(page.locator('[data-source-view-toggle="full"]')).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(new URL(page.url()).hash).toBe("");
+
+    await page.locator("tr#L35 td.line-num a").click();
+    const draftEditor = page.locator('textarea[data-draft-key="new:lines:src/service.rs:35-35"]');
+    await expect(draftEditor).toBeVisible();
+    await draftEditor.fill("Keep this draft outside diff hunks.");
+
+    await writeFile(join(fixture.repoDir, "src/service.rs"), updatedFeatureCode);
+    await runGit(fixture.repoDir, ["add", "-A"]);
+    await runGit(fixture.repoDir, ["commit", "-m", "update line 11"]);
+
+    const applyBtn = page.getByRole("button", { name: "Apply & Stay Here" });
+    await expect(applyBtn).toBeVisible();
+    await applyBtn.click();
+
+    await expect(page.locator('[data-source-view-toggle="full"]')).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(page.locator('table.source-table[data-source-view-mode="full"]')).toBeVisible();
+    await expect(page.locator("tr#L11")).toHaveAttribute("data-line-changed", "1");
+    await expect(
+      page.locator('textarea[data-draft-key="new:lines:src/service.rs:35-35"]'),
+    ).toHaveValue("Keep this draft outside diff hunks.");
+  } finally {
+    await fixture.stop();
+  }
+});
+
+test("toggling_source_view_after_hash_change_then_clears_stale_line_highlight", async ({
+  page,
+}) => {
+  const baseCode = numberedLines("let row =", 40);
+  const featureCode = replaceLine(baseCode, 10, "let row = 100;");
+
+  const fixture = await startReviewFixture({
+    tempPrefix: "lens-review-source-diff-stale-highlight-",
+    baseFiles: { "src/service.rs": baseCode },
+    featureFiles: { "src/service.rs": featureCode },
+  });
+  try {
+    await page.goto(fixture.session.url);
+    await page.locator('.review-file-link[data-file-path="src/service.rs"]').click();
+    await expect(page.locator("table.review-source-diff-table")).toBeVisible();
+
+    await page.evaluate(() => {
+      window.location.hash = "#L10";
+    });
+    await expect(page.locator("table.review-source-diff-table tr#L10")).toHaveClass(
+      /source-line-targeted/,
+    );
+
+    await page.locator('[data-source-view-toggle="full"]').click();
+    await expect(page.locator('table.source-table[data-source-view-mode="full"]')).toBeVisible();
+    await page.evaluate(() => {
+      window.location.hash = "#L35";
+    });
+    await expect(
+      page.locator('table.source-table[data-source-view-mode="full"] tr#L35'),
+    ).toHaveClass(/source-line-targeted/);
+
+    await page.locator('[data-source-view-toggle="diff"]').click();
+    await expect(page.locator("table.review-source-diff-table")).toBeVisible();
+    await expect(page.locator("table.review-source-diff-table tr.source-line-targeted")).toHaveCount(
+      0,
+    );
+
+    await page.locator('[data-source-view-toggle="full"]').click();
+    await expect(
+      page.locator('table.source-table[data-source-view-mode="full"] tr.source-line-targeted'),
+    ).toHaveCount(0);
+  } finally {
+    await fixture.stop();
+  }
+});

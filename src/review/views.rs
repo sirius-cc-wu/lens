@@ -276,7 +276,6 @@ async fn render_cached_entry(
                 &base_input,
                 PendingBaseInput::Unchanged | PendingBaseInput::Read(_)
             );
-            let base_input = Some(base_input);
             let (evaluated, section_counts) = match sections {
                 Some(ref list) => {
                     let record = state.record_snapshot();
@@ -293,26 +292,21 @@ async fn render_cached_entry(
             let eval_for_render = evaluated.clone();
             let (rendered, diagrams, base_comparison) = tokio::task::spawn_blocking(move || {
                 let computed_base = match (sections.as_deref(), base_input) {
-                    (Some(list), Some(PendingBaseInput::Unchanged)) => {
-                        Some(unchanged_markdown_comparison(list))
+                    (Some(list), PendingBaseInput::Unchanged) => {
+                        unchanged_markdown_comparison(list)
                     }
-                    (Some(list), Some(PendingBaseInput::Read(base_obj))) => {
-                        Some(compare_markdown_with_base(&content, list, &base_obj))
+                    (Some(list), PendingBaseInput::Read(base_obj)) => {
+                        compare_markdown_with_base(&content, list, &base_obj)
                     }
-                    (None, Some(PendingBaseInput::Unchanged)) => {
-                        Some(unchanged_source_comparison())
-                    }
-                    (None, Some(PendingBaseInput::Read(base_obj))) => {
-                        Some(compare_source_with_base(&content, &base_obj))
+                    (None, PendingBaseInput::Unchanged) => unchanged_source_comparison(),
+                    (None, PendingBaseInput::Read(base_obj)) => {
+                        compare_source_with_base(&content, &base_obj)
                     }
                     (
                         _,
-                        Some(
-                            PendingBaseInput::Cached(cached)
-                            | PendingBaseInput::FreshUnavailable(cached),
-                        ),
-                    ) => Some(cached),
-                    _ => None,
+                        PendingBaseInput::Cached(cached)
+                        | PendingBaseInput::FreshUnavailable(cached),
+                    ) => cached,
                 };
                 let scope = snapshot_for_render.contained_scope();
                 let (rendered, diagrams) = page::render_text_view(
@@ -335,17 +329,15 @@ async fn render_cached_entry(
             .await
             .map_err(|err| err.to_string())?;
             if needs_store {
-                if let Some(ref comparison) = base_comparison {
-                    state.store_base_comparison(
-                        snapshot.id,
-                        &snapshot.branch,
-                        relative_path.to_owned(),
-                        comparison.clone(),
-                    );
-                }
+                state.store_base_comparison(
+                    snapshot.id,
+                    &snapshot.branch,
+                    relative_path.to_owned(),
+                    base_comparison.clone(),
+                );
             }
             state.store_diagrams(snapshot.id, &snapshot.branch, diagrams);
-            Ok((rendered, evaluated, section_counts, base_comparison))
+            Ok((rendered, evaluated, section_counts, Some(base_comparison)))
         }
     }
 }

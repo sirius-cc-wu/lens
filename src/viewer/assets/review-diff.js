@@ -8,6 +8,7 @@
   let currentDocRoot = null;
   let changedOnly = false;
   let lastChangedIndex = -1;
+  let preferredSourceMode = null;
   let sourceState = null;
 
   function readEmbeddedComparison() {
@@ -108,6 +109,63 @@
     return ' ';
   }
 
+  function appendUnifiedHunkRows(tbody, hunks, options) {
+    const commentable = Boolean(options && options.commentable);
+    const diffLineSet = commentable ? new Set() : null;
+    for (const hunk of Array.isArray(hunks) ? hunks : []) {
+      const headerRow = document.createElement('tr');
+      headerRow.className = 'review-diff-hunk-row';
+      const headerCell = document.createElement('td');
+      headerCell.colSpan = 3;
+      headerCell.className = 'review-diff-hunk-header';
+      headerCell.textContent = `@@ -${hunk.old_start},${hunk.old_count} +${hunk.new_start},${hunk.new_count} @@`;
+      headerRow.appendChild(headerCell);
+      tbody.appendChild(headerRow);
+
+      const lines = Array.isArray(hunk.lines) ? hunk.lines : [];
+      for (const line of lines) {
+        const kind = line.kind || 'context';
+        const tr = document.createElement('tr');
+        tr.className = `review-diff-line review-diff-line-${kind}`;
+
+        const oldNum = document.createElement('td');
+        oldNum.className = 'review-diff-old-num';
+        oldNum.textContent =
+          line.old_line !== null && line.old_line !== undefined ? String(line.old_line) : '';
+
+        const newNum = document.createElement('td');
+        newNum.className = 'review-diff-new-num';
+        const hasNewLine = line.new_line !== null && line.new_line !== undefined;
+        if (commentable && kind !== 'removed' && hasNewLine) {
+          const lineStr = String(line.new_line);
+          const parsedLine = Number.parseInt(lineStr, 10);
+          tr.id = `L${lineStr}`;
+          tr.dataset.commentableLine = lineStr;
+          if (Number.isFinite(parsedLine) && parsedLine >= 1) {
+            diffLineSet.add(parsedLine);
+          }
+          newNum.className = 'review-diff-new-num line-num';
+          const anchor = document.createElement('a');
+          anchor.href = `#L${lineStr}`;
+          anchor.textContent = lineStr;
+          newNum.appendChild(anchor);
+        } else if (!commentable) {
+          newNum.textContent = hasNewLine ? String(line.new_line) : '';
+        }
+
+        const code = document.createElement('td');
+        code.className = 'review-diff-code';
+        code.textContent = `${linePrefixForKind(kind)}${line.text || ''}`;
+
+        tr.appendChild(oldNum);
+        tr.appendChild(newNum);
+        tr.appendChild(code);
+        tbody.appendChild(tr);
+      }
+    }
+    return diffLineSet;
+  }
+
   function buildUnifiedDiffTable(hunks) {
     const wrap = document.createElement('div');
     wrap.className = 'review-diff-container';
@@ -124,42 +182,7 @@
       emptyRow.appendChild(emptyCell);
       tbody.appendChild(emptyRow);
     } else {
-      for (const hunk of hunks) {
-        const headerRow = document.createElement('tr');
-        headerRow.className = 'review-diff-hunk-row';
-        const headerCell = document.createElement('td');
-        headerCell.colSpan = 3;
-        headerCell.className = 'review-diff-hunk-header';
-        headerCell.textContent = `@@ -${hunk.old_start},${hunk.old_count} +${hunk.new_start},${hunk.new_count} @@`;
-        headerRow.appendChild(headerCell);
-        tbody.appendChild(headerRow);
-
-        const lines = Array.isArray(hunk.lines) ? hunk.lines : [];
-        for (const line of lines) {
-          const kind = line.kind || 'context';
-          const tr = document.createElement('tr');
-          tr.className = `review-diff-line review-diff-line-${kind}`;
-
-          const oldNum = document.createElement('td');
-          oldNum.className = 'review-diff-old-num';
-          oldNum.textContent =
-            line.old_line !== null && line.old_line !== undefined ? String(line.old_line) : '';
-
-          const newNum = document.createElement('td');
-          newNum.className = 'review-diff-new-num';
-          newNum.textContent =
-            line.new_line !== null && line.new_line !== undefined ? String(line.new_line) : '';
-
-          const code = document.createElement('td');
-          code.className = 'review-diff-code';
-          code.textContent = `${linePrefixForKind(kind)}${line.text || ''}`;
-
-          tr.appendChild(oldNum);
-          tr.appendChild(newNum);
-          tr.appendChild(code);
-          tbody.appendChild(tr);
-        }
-      }
+      appendUnifiedHunkRows(tbody, hunks, { commentable: false });
     }
 
     table.appendChild(tbody);
@@ -296,28 +319,20 @@
     }
   }
 
-  function tagFullSourceRows(fullTable) {
+  function tagFullSourceRows(fullTable, changedLineSet) {
     let maxLine = 0;
     for (const row of fullTable.querySelectorAll('tbody tr.source-line[id^="L"]')) {
       const lineStr = row.id.slice(1);
       const parsed = Number.parseInt(lineStr, 10);
       if (!Number.isFinite(parsed) || parsed < 1) continue;
       row.dataset.commentableLine = lineStr;
+      if (changedLineSet && changedLineSet.has(parsed)) {
+        row.dataset.lineChanged = '1';
+        row.classList.add('source-line-changed');
+      }
       if (parsed > maxLine) maxLine = parsed;
     }
     return maxLine;
-  }
-
-  function markChangedFullRows(fullTable, changedNewLines) {
-    if (!Array.isArray(changedNewLines)) return;
-    for (const lineNo of changedNewLines) {
-      const parsed = Number.parseInt(String(lineNo), 10);
-      if (!Number.isFinite(parsed) || parsed < 1) continue;
-      const row = fullTable.querySelector(`tr#L${parsed}`);
-      if (!row) continue;
-      row.dataset.lineChanged = '1';
-      row.classList.add('source-line-changed');
-    }
   }
 
   function buildSourceDiffTable(hunks) {
@@ -325,56 +340,16 @@
     table.className = 'source-table review-diff-table review-source-diff-table';
     table.dataset.sourceViewMode = 'diff';
     const tbody = document.createElement('tbody');
-
-    for (const hunk of Array.isArray(hunks) ? hunks : []) {
-      const headerRow = document.createElement('tr');
-      headerRow.className = 'review-diff-hunk-row';
-      const headerCell = document.createElement('td');
-      headerCell.colSpan = 3;
-      headerCell.className = 'review-diff-hunk-header';
-      headerCell.textContent = `@@ -${hunk.old_start},${hunk.old_count} +${hunk.new_start},${hunk.new_count} @@`;
-      headerRow.appendChild(headerCell);
-      tbody.appendChild(headerRow);
-
-      for (const line of Array.isArray(hunk.lines) ? hunk.lines : []) {
-        const kind = line.kind || 'context';
-        const tr = document.createElement('tr');
-        tr.className = `review-diff-line review-diff-line-${kind}`;
-
-        const oldNum = document.createElement('td');
-        oldNum.className = 'review-diff-old-num';
-        oldNum.textContent =
-          line.old_line !== null && line.old_line !== undefined ? String(line.old_line) : '';
-
-        const newNum = document.createElement('td');
-        const hasNewLine =
-          kind !== 'removed' && line.new_line !== null && line.new_line !== undefined;
-        if (hasNewLine) {
-          const lineStr = String(line.new_line);
-          tr.id = `L${lineStr}`;
-          tr.dataset.commentableLine = lineStr;
-          newNum.className = 'review-diff-new-num line-num';
-          const anchor = document.createElement('a');
-          anchor.href = `#L${lineStr}`;
-          anchor.textContent = lineStr;
-          newNum.appendChild(anchor);
-        } else {
-          newNum.className = 'review-diff-new-num';
-        }
-
-        const code = document.createElement('td');
-        code.className = 'review-diff-code';
-        code.textContent = `${linePrefixForKind(kind)}${line.text || ''}`;
-
-        tr.appendChild(oldNum);
-        tr.appendChild(newNum);
-        tr.appendChild(code);
-        tbody.appendChild(tr);
-      }
-    }
-
+    const diffLineSet = appendUnifiedHunkRows(tbody, hunks, { commentable: true });
     table.appendChild(tbody);
-    return table;
+    return { table, diffLineSet };
+  }
+
+  function clearTargetedRows(table) {
+    if (!table) return;
+    for (const row of table.querySelectorAll('tr.source-line-targeted')) {
+      row.classList.remove('source-line-targeted');
+    }
   }
 
   function updateSourceTogglePressed() {
@@ -395,6 +370,10 @@
       preservation && typeof preservation.captureDraftFields === 'function'
         ? preservation.captureDraftFields(sourceState.sourceContent)
         : null;
+    const outgoingTable =
+      sourceState.sourceMode === 'diff' ? sourceState.diffTable : sourceState.fullTable;
+    clearTargetedRows(outgoingTable);
+    preferredSourceMode = mode;
     sourceState.sourceMode = mode;
     const targetTable = mode === 'diff' ? sourceState.diffTable : sourceState.fullTable;
     sourceState.sourceContent.replaceChildren(targetTable);
@@ -458,13 +437,23 @@
     if (!sourceContent || !fullTable) return;
 
     fullTable.dataset.sourceViewMode = 'full';
-    const fullLineCount = tagFullSourceRows(fullTable);
+    const isSourceComparison = Boolean(comparison && comparison.kind === 'source');
+    const changedLineSet =
+      isSourceComparison && Array.isArray(comparison.changed_new_lines)
+        ? new Set(
+            comparison.changed_new_lines
+              .map((lineNo) => Number.parseInt(String(lineNo), 10))
+              .filter((parsed) => Number.isFinite(parsed) && parsed >= 1),
+          )
+        : null;
+    const fullLineCount = tagFullSourceRows(fullTable, changedLineSet);
     const activeKind = meta && meta.kind ? meta.kind : 'source';
     const activeStatus = meta && meta.status ? meta.status : '';
 
     sourceState = {
       fullTable,
       diffTable: null,
+      diffLineSet: null,
       sourceContent,
       fullLineCount,
       sourceMode: 'full',
@@ -473,13 +462,12 @@
       toggleEl: null,
     };
 
-    if (!comparison || comparison.kind !== 'source') return;
-    markChangedFullRows(fullTable, comparison.changed_new_lines);
-    if (!comparison.has_changes) return;
+    if (!isSourceComparison || !comparison.has_changes) return;
 
-    const diffTable = buildSourceDiffTable(comparison.hunks);
-    const initialMode = activeStatus === 'added' ? 'full' : 'diff';
+    const { table: diffTable, diffLineSet } = buildSourceDiffTable(comparison.hunks);
+    const initialMode = preferredSourceMode || (activeStatus === 'added' ? 'full' : 'diff');
     sourceState.diffTable = diffTable;
+    sourceState.diffLineSet = diffLineSet;
     sourceState.sourceMode = initialMode;
     sourceState.hasSourceToggle = true;
 
@@ -620,7 +608,7 @@
           : Math.min(start, upper);
         if (Number.isFinite(start) && Number.isFinite(end) && start >= 1 && start <= end) {
           for (let line = start; line <= end; line += 1) {
-            if (!sourceState.diffTable.querySelector(`tr[data-commentable-line="${line}"]`)) {
+            if (!sourceState.diffLineSet || !sourceState.diffLineSet.has(line)) {
               setSourceViewMode('full');
               break;
             }
@@ -648,6 +636,7 @@
   function resetForNavigation() {
     changedOnly = false;
     lastChangedIndex = -1;
+    preferredSourceMode = null;
     sourceState = null;
     applyChangedOnlyState();
   }
