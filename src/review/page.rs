@@ -7,7 +7,8 @@ use axum::{
 use sha2::{Digest, Sha256};
 
 use super::sections::{
-    render_review_markdown_with_sections, EvaluatedSection, ReviewMarkdownRender, SectionWrapper,
+    render_review_markdown_with_sections, EvaluatedSection, ReviewMarkdownRender, SectionCounts,
+    SectionWrapper,
 };
 use crate::{
     markdown::{escape_html, render_standalone_plantuml_with_url, Diagram},
@@ -31,6 +32,7 @@ pub(super) struct PreloadedView<'a> {
     pub(super) status: Option<&'static str>,
     pub(super) old_path: Option<&'a str>,
     pub(super) rendered: &'a RenderedFileView,
+    pub(super) section_counts: Option<SectionCounts>,
 }
 
 pub(super) struct ShellContext<'a> {
@@ -221,8 +223,29 @@ fn render_source_table(content: &str) -> String {
     )
 }
 
+fn render_file_toggle_button(section_counts: Option<SectionCounts>, branch_frozen: bool) -> String {
+    let total = section_counts.map_or(0, |counts| counts.total);
+    let all_reviewed =
+        total > 0 && section_counts.is_some_and(|counts| counts.reviewed == counts.total);
+    let label = if all_reviewed {
+        "Mark File Unreviewed"
+    } else {
+        "Mark File Reviewed"
+    };
+    let aria_pressed = if all_reviewed { "true" } else { "false" };
+    let disabled_attr = if branch_frozen || total == 0 {
+        " disabled"
+    } else {
+        ""
+    };
+    format!(
+        r#"<button type="button" class="review-mark-file-btn" data-mark-file-reviewed aria-pressed="{aria_pressed}"{disabled_attr}>{label}</button>"#
+    )
+}
+
 fn build_shell_body_parts(
     escaped_base: &str,
+    branch_frozen: bool,
     preloaded: Option<PreloadedView<'_>>,
 ) -> ShellBodyParts {
     let Some(view) = preloaded else {
@@ -255,9 +278,9 @@ fn build_shell_body_parts(
         view.rendered.kind
     );
     let mark_file_btn = if view.rendered.kind == "markdown" {
-        r#"<button type="button" class="review-mark-file-btn" data-mark-file-reviewed>Mark File Reviewed</button>"#
+        render_file_toggle_button(view.section_counts, branch_frozen)
     } else {
-        ""
+        String::new()
     };
     let header_html = format!(
         r#"<div class="review-file-heading"><h1 id="review-file-title">{escaped_path}</h1>{status_html}</div><div class="review-file-actions" id="review-file-meta-wrap">{meta_html}{mark_file_btn}</div>"#
@@ -294,7 +317,7 @@ pub(super) fn render_workbench_shell(
         active_attrs,
         header_html,
         body_html,
-    } = build_shell_body_parts(&escaped_base, preloaded);
+    } = build_shell_body_parts(&escaped_base, context.branch_frozen, preloaded);
 
     format!(
         r#"<!doctype html>
@@ -373,6 +396,7 @@ pub(super) fn not_found_html(context: &ShellContext<'_>) -> Response {
                 status: None,
                 old_path: None,
                 rendered: &rendered,
+                section_counts: None,
             }),
         )),
     )
@@ -390,6 +414,7 @@ pub(super) fn conflict_html(context: &ShellContext<'_>, message: &str) -> Respon
                 status: None,
                 old_path: None,
                 rendered: &rendered,
+                section_counts: None,
             }),
         )),
     )

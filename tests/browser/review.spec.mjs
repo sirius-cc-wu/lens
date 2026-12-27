@@ -225,6 +225,224 @@ test("branch_switch_mid_session_then_shows_sticky_banner_and_switches_context_on
   expect(conflictResponses).toEqual([]);
 });
 
+test("section_and_file_toggle_mark_unmark_then_persist_and_sync_across_navigation", async ({
+  page,
+  reviewFixture,
+}) => {
+  await page.goto(reviewFixture.session.url);
+  await page.locator('.review-file-link[data-file-path="docs/requirements/auth.md"]').click();
+
+  const fileBtn = page.locator("[data-mark-file-reviewed]");
+  const overview = page.locator('section.review-section[data-section-key*="Overview"]');
+  const rules = page.locator('section.review-section[data-section-key*="Rules"]');
+  const overviewBtn = overview.locator("[data-mark-section]");
+  const rulesBtn = rules.locator("[data-mark-section]");
+
+  await expect(fileBtn).toHaveText("Mark File Reviewed");
+  await expect(fileBtn).toHaveAttribute("aria-pressed", "false");
+  await expect(fileBtn).toBeEnabled();
+  await expect(overviewBtn).toHaveText("Mark Reviewed");
+  await expect(overviewBtn).toHaveAttribute("aria-pressed", "false");
+  await expect(overviewBtn).toBeEnabled();
+
+  await overviewBtn.click();
+  await expect(overview).toHaveAttribute("data-section-state", "reviewed");
+  await expect(overviewBtn).toHaveText("Mark Unreviewed");
+  await expect(overviewBtn).toHaveAttribute("aria-pressed", "true");
+  await expect(fileBtn).toHaveText("Mark File Reviewed");
+  await expect(fileBtn).toHaveAttribute("aria-pressed", "false");
+
+  await fileBtn.click();
+  await expect(overview).toHaveAttribute("data-section-state", "reviewed");
+  await expect(rules).toHaveAttribute("data-section-state", "reviewed");
+  await expect(rulesBtn).toHaveText("Mark Unreviewed");
+  await expect(rulesBtn).toHaveAttribute("aria-pressed", "true");
+  await expect(fileBtn).toHaveText("Mark File Unreviewed");
+  await expect(fileBtn).toHaveAttribute("aria-pressed", "true");
+
+  await page.locator('.review-file-link[data-file-path="src/service.rs"]').click();
+  await expect(page.locator("#review-file-title")).toHaveText("src/service.rs");
+  await page.locator('.review-file-link[data-file-path="docs/requirements/auth.md"]').click();
+  await expect(fileBtn).toHaveText("Mark File Unreviewed");
+  await expect(fileBtn).toHaveAttribute("aria-pressed", "true");
+
+  await page.reload();
+  await expect(fileBtn).toHaveText("Mark File Unreviewed");
+  await expect(fileBtn).toHaveAttribute("aria-pressed", "true");
+  await expect(overviewBtn).toHaveText("Mark Unreviewed");
+  await expect(overviewBtn).toHaveAttribute("aria-pressed", "true");
+
+  await overviewBtn.click();
+  await expect(overview).toHaveAttribute("data-section-state", "unreviewed");
+  await expect(overviewBtn).toHaveText("Mark Reviewed");
+  await expect(overviewBtn).toHaveAttribute("aria-pressed", "false");
+  await expect(rules).toHaveAttribute("data-section-state", "reviewed");
+  await expect(fileBtn).toHaveText("Mark File Reviewed");
+  await expect(fileBtn).toHaveAttribute("aria-pressed", "false");
+
+  await page.reload();
+  await expect(overview).toHaveAttribute("data-section-state", "unreviewed");
+  await expect(rules).toHaveAttribute("data-section-state", "reviewed");
+  await expect(fileBtn).toHaveText("Mark File Reviewed");
+  await expect(fileBtn).toHaveAttribute("aria-pressed", "false");
+
+  await fileBtn.click();
+  await expect(fileBtn).toHaveText("Mark File Unreviewed");
+  await expect(fileBtn).toHaveAttribute("aria-pressed", "true");
+
+  await fileBtn.click();
+  await expect(overview).toHaveAttribute("data-section-state", "unreviewed");
+  await expect(rules).toHaveAttribute("data-section-state", "unreviewed");
+  await expect(overviewBtn).toHaveText("Mark Reviewed");
+  await expect(overviewBtn).toHaveAttribute("aria-pressed", "false");
+  await expect(rulesBtn).toHaveText("Mark Reviewed");
+  await expect(rulesBtn).toHaveAttribute("aria-pressed", "false");
+  await expect(fileBtn).toHaveText("Mark File Reviewed");
+  await expect(fileBtn).toHaveAttribute("aria-pressed", "false");
+
+  await page.reload();
+  await expect(overview).toHaveAttribute("data-section-state", "unreviewed");
+  await expect(rules).toHaveAttribute("data-section-state", "unreviewed");
+  await expect(fileBtn).toHaveText("Mark File Reviewed");
+  await expect(fileBtn).toHaveAttribute("aria-pressed", "false");
+});
+
+test("updated_section_unmark_apply_file_sync_and_branch_frozen_then_preserve_toggle_states", async ({
+  page,
+  reviewFixture,
+}) => {
+  await page.goto(reviewFixture.session.url);
+  const parsedUrl = new URL(reviewFixture.session.url);
+  const token = parsedUrl.searchParams.get("token");
+
+  await page.locator('.review-file-link[data-file-path="docs/requirements/auth.md"]').click();
+  const fileBtn = page.locator("[data-mark-file-reviewed]");
+  const overview = page.locator('section.review-section[data-section-key*="Overview"]');
+  const rules = page.locator('section.review-section[data-section-key*="Rules"]');
+  const overviewBtn = overview.locator("[data-mark-section]");
+  const rulesBtn = rules.locator("[data-mark-section]");
+
+  await fileBtn.click();
+  await expect(fileBtn).toHaveText("Mark File Unreviewed");
+  await expect(fileBtn).toHaveAttribute("aria-pressed", "true");
+
+  await writeFile(
+    join(reviewFixture.repoDir, "docs/requirements/auth.md"),
+    [
+      "# Overview",
+      "",
+      "Updated overview for unmark verification.",
+      "",
+      "See [Glossary](../glossary.md).",
+      "",
+      "# Rules",
+      "",
+      "```plantuml",
+      "@startuml",
+      "Alice -> Bob: rule check",
+      "@enduml",
+      "```",
+      "",
+    ].join("\n"),
+  );
+  await runGit(reviewFixture.repoDir, ["add", "docs/requirements/auth.md"]);
+  await runGit(reviewFixture.repoDir, ["commit", "-m", "edit overview"]);
+
+  const updateBanner = page.locator('.review-banner[data-banner-kind="update"]');
+  await expect(updateBanner).toBeVisible();
+  await updateBanner.getByRole("button", { name: "Apply & Stay Here" }).click();
+
+  await expect(overview).toHaveAttribute("data-section-state", "updated");
+  await expect(overviewBtn).toHaveText("Mark Reviewed");
+  await expect(overviewBtn).toHaveAttribute("aria-pressed", "false");
+  await expect(rules).toHaveAttribute("data-section-state", "reviewed");
+  await expect(rulesBtn).toHaveText("Mark Unreviewed");
+  await expect(rulesBtn).toHaveAttribute("aria-pressed", "true");
+  await expect(fileBtn).toHaveText("Mark File Reviewed");
+  await expect(fileBtn).toHaveAttribute("aria-pressed", "false");
+
+  const snapshotId = Number.parseInt(
+    await page.locator(".review-shell").getAttribute("data-snapshot-id"),
+    10,
+  );
+  const unmarkResponse = await page.request.post(
+    new URL("/review/sections/reviewed", parsedUrl.origin).toString(),
+    {
+      headers: {
+        "Content-Type": "application/json",
+        "X-Lens-Token": token,
+      },
+      data: {
+        path: "docs/requirements/auth.md",
+        scope: { kind: "section", heading_path: ["Overview"], occurrence: 0 },
+        snapshot_id: snapshotId,
+        reviewed: false,
+      },
+    },
+  );
+  expect(unmarkResponse.status()).toBe(200);
+  await expect(overview).toHaveAttribute("data-section-state", "unreviewed");
+  await expect(overviewBtn).toHaveText("Mark Reviewed");
+  await expect(overviewBtn).toHaveAttribute("aria-pressed", "false");
+  await expect(rules).toHaveAttribute("data-section-state", "reviewed");
+  await expect(rulesBtn).toHaveText("Mark Unreviewed");
+  await expect(rulesBtn).toHaveAttribute("aria-pressed", "true");
+
+  await runGit(reviewFixture.repoDir, ["checkout", "-b", "frozen-toggle-check"]);
+  await expect(page.locator('.review-banner[data-banner-kind="branch"]')).toBeVisible();
+  await expect(overviewBtn).toHaveText("Mark Reviewed");
+  await expect(overviewBtn).toHaveAttribute("aria-pressed", "false");
+  await expect(overviewBtn).toBeDisabled();
+  await expect(rulesBtn).toHaveText("Mark Unreviewed");
+  await expect(rulesBtn).toHaveAttribute("aria-pressed", "true");
+  await expect(rulesBtn).toBeDisabled();
+  await expect(fileBtn).toHaveText("Mark File Reviewed");
+  await expect(fileBtn).toHaveAttribute("aria-pressed", "false");
+  await expect(fileBtn).toBeDisabled();
+});
+
+test("zero_section_markdown_and_all_reviewed_branch_freeze_then_render_disabled_file_toggle", async ({
+  page,
+  reviewFixture,
+}) => {
+  await writeFile(join(reviewFixture.repoDir, "docs/empty.md"), "");
+  await runGit(reviewFixture.repoDir, ["add", "docs/empty.md"]);
+  await runGit(reviewFixture.repoDir, ["commit", "-m", "add empty markdown"]);
+
+  const parsedUrl = new URL(reviewFixture.session.url);
+  const token = parsedUrl.searchParams.get("token");
+  await expect
+    .poll(async () => {
+      const response = await page.request.get(
+        `${parsedUrl.origin}/review/files?token=${encodeURIComponent(token)}`,
+      );
+      if (!response.ok()) return false;
+      const body = await response.json();
+      return body.specs_and_docs.some((entry) => entry.path === "docs/empty.md");
+    })
+    .toBe(true);
+  await page.goto(
+    `${parsedUrl.origin}/review/view/docs/empty.md?token=${encodeURIComponent(token)}`,
+  );
+  const emptyFileBtn = page.locator("[data-mark-file-reviewed]");
+  await expect(emptyFileBtn).toHaveText("Mark File Reviewed");
+  await expect(emptyFileBtn).toHaveAttribute("aria-pressed", "false");
+  await expect(emptyFileBtn).toBeDisabled();
+
+  await page.locator('.review-file-link[data-file-path="docs/requirements/auth.md"]').click();
+  const fileBtn = page.locator("[data-mark-file-reviewed]");
+  await fileBtn.click();
+  await expect(fileBtn).toHaveText("Mark File Unreviewed");
+  await expect(fileBtn).toHaveAttribute("aria-pressed", "true");
+  await expect(fileBtn).toBeEnabled();
+
+  await runGit(reviewFixture.repoDir, ["checkout", "-b", "frozen-all-reviewed"]);
+  await expect(page.locator('.review-banner[data-banner-kind="branch"]')).toBeVisible();
+  await expect(fileBtn).toHaveText("Mark File Unreviewed");
+  await expect(fileBtn).toHaveAttribute("aria-pressed", "true");
+  await expect(fileBtn).toBeDisabled();
+});
+
 async function startReviewFixture() {
   const rootDir = await mkdtemp(join(tmpdir(), "lens-review-browser-"));
   const repoDir = join(rootDir, "repo");

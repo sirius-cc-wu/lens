@@ -552,14 +552,62 @@ impl ReviewRecord {
         path: &str,
         updates: Vec<(String, String)>,
         head_order: Option<Vec<SectionKey>>,
-    ) {
+    ) -> bool {
+        if updates.is_empty() {
+            return false;
+        }
         let file_reviewed = self.sections.entry(path.to_owned()).or_default();
+        let mut changed = false;
         for (key_id, hash) in updates {
-            file_reviewed.insert(key_id, hash);
+            match file_reviewed.get(&key_id) {
+                Some(existing) if existing == &hash => {}
+                _ => {
+                    file_reviewed.insert(key_id, hash);
+                    changed = true;
+                }
+            }
         }
-        if let Some(order) = head_order {
-            self.section_orders.insert(path.to_owned(), order);
+        if changed {
+            if let Some(order) = head_order {
+                self.section_orders.insert(path.to_owned(), order);
+            }
         }
+        changed
+    }
+
+    pub(crate) fn unmark_sections_reviewed(
+        &mut self,
+        path: &str,
+        keys: Option<&[String]>,
+        head_order: Option<Vec<SectionKey>>,
+    ) -> bool {
+        let changed = match keys {
+            None => self
+                .sections
+                .remove(path)
+                .is_some_and(|removed| !removed.is_empty()),
+            Some(key_ids) => {
+                let Some(file_reviewed) = self.sections.get_mut(path) else {
+                    return false;
+                };
+                let mut removed_any = false;
+                for key_id in key_ids {
+                    if file_reviewed.remove(key_id).is_some() {
+                        removed_any = true;
+                    }
+                }
+                if file_reviewed.is_empty() {
+                    self.sections.remove(path);
+                }
+                removed_any
+            }
+        };
+        if changed {
+            if let Some(order) = head_order {
+                self.section_orders.insert(path.to_owned(), order);
+            }
+        }
+        changed
     }
 }
 
@@ -747,5 +795,102 @@ mod tests {
         assert!(WorktreeRoot::new(root.as_path().join("definitely-missing-lens-dir")).is_err());
         assert!(SnapshotId::new(1) < SnapshotId::new(2));
         assert_eq!(SnapshotId::new(7).get(), 7);
+    }
+
+    #[test]
+    fn mark_sections_reviewed_empty_or_unchanged_then_returns_false_without_creating_entry() {
+        let root = WorktreeRoot::new(std::env::temp_dir()).unwrap();
+        let branch = BranchKey::named("refs/heads/main").unwrap();
+        let mut record = ReviewRecord::new(&root, branch);
+        let order = vec![SectionKey {
+            heading_path: vec!["One".into()],
+            occurrence: 0,
+        }];
+        let key_id = order[0].section_key_id();
+
+        assert!(!record.mark_sections_reviewed("docs/empty.md", Vec::new(), Some(Vec::new())));
+        assert!(!record.sections.contains_key("docs/empty.md"));
+        assert!(!record.section_orders.contains_key("docs/empty.md"));
+
+        assert!(record.mark_sections_reviewed(
+            "docs/spec.md",
+            vec![(key_id.clone(), "hash-1".into())],
+            Some(order.clone()),
+        ));
+        assert!(!record.mark_sections_reviewed(
+            "docs/spec.md",
+            vec![(key_id.clone(), "hash-1".into())],
+            Some(order.clone()),
+        ));
+        assert!(record.mark_sections_reviewed(
+            "docs/spec.md",
+            vec![(key_id.clone(), "hash-2".into())],
+            Some(order.clone()),
+        ));
+        assert_eq!(record.sections["docs/spec.md"][&key_id], "hash-2");
+        assert_eq!(record.section_orders["docs/spec.md"], order);
+    }
+
+    #[test]
+    fn unmark_sections_reviewed_then_prunes_empty_map_retains_order_and_reports_change() {
+        let root = WorktreeRoot::new(std::env::temp_dir()).unwrap();
+        let branch = BranchKey::named("refs/heads/main").unwrap();
+        let mut record = ReviewRecord::new(&root, branch);
+        let one = SectionKey {
+            heading_path: vec!["One".into()],
+            occurrence: 0,
+        };
+        let two = SectionKey {
+            heading_path: vec!["Two".into()],
+            occurrence: 0,
+        };
+        let order = vec![one.clone(), two.clone()];
+        let one_id = one.section_key_id();
+        let two_id = two.section_key_id();
+
+        assert!(!record.unmark_sections_reviewed("docs/spec.md", None, None));
+        assert!(!record.unmark_sections_reviewed(
+            "docs/spec.md",
+            Some(std::slice::from_ref(&one_id)),
+            None
+        ));
+
+        assert!(record.mark_sections_reviewed(
+            "docs/spec.md",
+            vec![(one_id.clone(), "h1".into()), (two_id.clone(), "h2".into()),],
+            Some(order.clone()),
+        ));
+
+        assert!(record.unmark_sections_reviewed(
+            "docs/spec.md",
+            Some(std::slice::from_ref(&one_id)),
+            None
+        ));
+        assert!(!record.unmark_sections_reviewed(
+            "docs/spec.md",
+            Some(std::slice::from_ref(&one_id)),
+            None
+        ));
+        assert!(record.sections.contains_key("docs/spec.md"));
+        assert_eq!(record.sections["docs/spec.md"].len(), 1);
+        assert_eq!(record.section_orders["docs/spec.md"], order);
+
+        assert!(record.unmark_sections_reviewed(
+            "docs/spec.md",
+            Some(std::slice::from_ref(&two_id)),
+            None
+        ));
+        assert!(!record.sections.contains_key("docs/spec.md"));
+        assert_eq!(record.section_orders["docs/spec.md"], order);
+
+        assert!(record.mark_sections_reviewed(
+            "docs/spec.md",
+            vec![(one_id.clone(), "h1".into()), (two_id.clone(), "h2".into()),],
+            None,
+        ));
+        assert!(record.unmark_sections_reviewed("docs/spec.md", None, None));
+        assert!(!record.unmark_sections_reviewed("docs/spec.md", None, None));
+        assert!(!record.sections.contains_key("docs/spec.md"));
+        assert_eq!(record.section_orders["docs/spec.md"], order);
     }
 }
