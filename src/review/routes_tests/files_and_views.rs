@@ -23,6 +23,7 @@ async fn unauthenticated_requests_including_unknown_paths_then_return_401_with_h
         "/review-preservation.js",
         "/review-sse.js",
         "/review-comments.js",
+        "/review-export-modal.js",
         "/review.css",
         "/viewer-media.js",
         "/document-content.css",

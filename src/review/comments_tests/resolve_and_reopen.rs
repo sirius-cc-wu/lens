@@ -4,6 +4,7 @@ use axum::http::StatusCode;
 use serde_json::json;
 
 use crate::review::{
+    snapshot::build_review_snapshot,
     state::ReviewEvent,
     test_support::{
         file_comment_req, lines_comment_req, section_comment_req, ReviewTestHarness,
@@ -190,6 +191,45 @@ async fn resolve_invalid_requests_then_reject_with_expected_status_codes() {
     assert_eq!(draft_status, StatusCode::CONFLICT);
     assert_eq!(draft_err["error"], "comment_not_published");
 
+    let (draft_reopen_status, draft_reopen_err) = harness
+        .post_json(
+            &format!("/review/comments/{draft_id}/resolve"),
+            json!({ "resolved": false }),
+        )
+        .await;
+    assert_eq!(draft_reopen_status, StatusCode::CONFLICT);
+    assert_eq!(draft_reopen_err["error"], "comment_not_published");
+
+    let (resolve_status, _) = harness
+        .post_json(
+            &format!("/review/comments/{pub_id}/resolve"),
+            json!({ "resolved": true }),
+        )
+        .await;
+    assert_eq!(resolve_status, StatusCode::OK);
+
+    let (patch_status, patch_err) = harness
+        .patch_json(
+            &format!("/review/comments/{pub_id}"),
+            json!({ "body": "cannot edit resolved" }),
+        )
+        .await;
+    assert_eq!(patch_status, StatusCode::CONFLICT);
+    assert_eq!(patch_err["error"], "comment_published");
+
+    let (delete_status, delete_err) = harness.delete(&format!("/review/comments/{pub_id}")).await;
+    assert_eq!(delete_status, StatusCode::CONFLICT);
+    assert_eq!(delete_err["error"], "comment_published");
+
+    let unauth_res = harness
+        .unauthed_post_json(
+            &format!("/review/comments/{pub_id}/resolve"),
+            json!({ "resolved": false }),
+        )
+        .await;
+    assert_eq!(unauth_res.status(), StatusCode::UNAUTHORIZED);
+    ReviewTestHarness::assert_security_headers(&unauth_res);
+
     for missing_id in ["deadbeef", "INVALID-ID"] {
         let (status, err) = harness
             .post_json(
@@ -272,6 +312,97 @@ async fn resolving_orphaned_comment_then_excludes_from_sidebar_count_until_reope
     assert_eq!(reopen_status, StatusCode::OK);
     assert_eq!(reopened["orphaned"], true);
     assert_eq!(reopened["resolved"], false);
+
+    let (_, reopened_files) = harness.get_json("/review/files").await;
+    assert_eq!(reopened_files["specs_and_docs"][0]["orphaned_count"], 1);
+}
+
+#[tokio::test]
+async fn resolving_active_comment_then_anchor_mutation_marks_orphaned_without_counting_until_reopened(
+) {
+    let wt = TempWorktree::new("comments-resolve-then-orphan");
+    wt.write("docs/spec.md", b"# One\nOriginal text.\n");
+    let ws1 = SnapshotBuilder::new()
+        .tracked(["docs/spec.md"])
+        .modified("docs/spec.md")
+        .build(wt.root());
+    let harness = ReviewTestHarness::new(ws1);
+
+    let (_, created) = harness
+        .post_json(
+            "/review/comments",
+            section_comment_req("docs/spec.md", &["One"], 0, "Blocker", "check spec", 1),
+        )
+        .await;
+    let id = created["id"].as_str().unwrap().to_owned();
+    assert_eq!(created["orphaned"], false);
+    harness
+        .post_json(
+            &format!("/review/comments/{id}/publish"),
+            json!({ "snapshot_id": 1 }),
+        )
+        .await;
+
+    let (resolve_status, resolved) = harness
+        .post_json(
+            &format!("/review/comments/{id}/resolve"),
+            json!({ "resolved": true }),
+        )
+        .await;
+    assert_eq!(resolve_status, StatusCode::OK);
+    assert_eq!(resolved["resolved"], true);
+    assert_eq!(resolved["orphaned"], false);
+
+    let (_, before_files) = harness.get_json("/review/files").await;
+    assert_eq!(before_files["specs_and_docs"][0]["orphaned_count"], 0);
+
+    wt.write("docs/spec.md", b"# One\nChanged text.\n");
+    let ws2 = SnapshotBuilder::new()
+        .head_sha("b".repeat(40))
+        .tracked(["docs/spec.md"])
+        .modified("docs/spec.md")
+        .build(wt.root());
+    let expected_gen = harness.state().read_poll_context().generation;
+    let next_id = harness.state().allocate_snapshot_id();
+    let committed = harness
+        .state()
+        .commit_coalesced_snapshot(
+            expected_gen,
+            build_review_snapshot(next_id, ws2),
+            |_prev, next| ReviewEvent::WorktreeUpdated {
+                snapshot_id: next.id.get(),
+                head_sha: next.head_sha.as_str().to_owned(),
+                short_head: next.head_sha.short().to_owned(),
+                head_changed: true,
+                changed_file_count: 1,
+                updated_section_count: 1,
+            },
+        )
+        .await;
+    assert!(committed);
+
+    let (_, after_comments) = harness.get_json("/review/comments").await;
+    let comment = after_comments
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == id)
+        .unwrap();
+    assert_eq!(comment["resolved"], true);
+    assert_eq!(comment["orphaned"], true);
+
+    let (_, after_files) = harness.get_json("/review/files").await;
+    assert_eq!(after_files["specs_and_docs"][0]["orphaned_count"], 0);
+
+    let (reopen_status, reopened) = harness
+        .post_json(
+            &format!("/review/comments/{id}/resolve"),
+            json!({ "resolved": false }),
+        )
+        .await;
+    assert_eq!(reopen_status, StatusCode::OK);
+    assert_eq!(reopened["resolved"], false);
+    assert_eq!(reopened["orphaned"], true);
 
     let (_, reopened_files) = harness.get_json("/review/files").await;
     assert_eq!(reopened_files["specs_and_docs"][0]["orphaned_count"], 1);

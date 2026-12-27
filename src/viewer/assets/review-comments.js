@@ -67,10 +67,16 @@
   }
 
   async function requestCommentMutation(url, options, fallbackMessage, refreshSidebar) {
-    const response = await fetch(url, {
-      cache: 'no-store',
-      ...options,
-    });
+    let response;
+    try {
+      response = await fetch(url, {
+        cache: 'no-store',
+        ...options,
+      });
+    } catch (_err) {
+      bridge.showTransientError(fallbackMessage);
+      return false;
+    }
     if (!response.ok) {
       const message = await preservation.readErrorMessage(response, fallbackMessage);
       bridge.showTransientError(message);
@@ -678,7 +684,10 @@
   }
 
   function renderResolvedComments(root, activePath, resolvedComments) {
-    if (resolvedComments.length === 0) return;
+    if (resolvedComments.length === 0) {
+      showResolvedByPath.delete(activePath);
+      return;
+    }
     const panel = document.createElement('section');
     panel.className = 'review-resolved-panel';
     panel.dataset.resolvedPanel = '1';
@@ -798,6 +807,7 @@
     lastClickedLine = null;
     openDraftEditors.clear();
     showResolvedByPath.clear();
+    if (exportModal && typeof exportModal.reset === 'function') exportModal.reset();
   }
 
   window.LensReviewComments = {

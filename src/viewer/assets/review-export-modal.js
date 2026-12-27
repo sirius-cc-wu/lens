@@ -155,6 +155,17 @@
     return exportModalEl;
   }
 
+  function reset() {
+    requestSequence += 1;
+    exportFormat = 'markdown';
+    exportIncludeResolved = false;
+    if (exportModalEl) {
+      exportModalEl.hidden = true;
+      const resolvedToggle = exportModalEl.querySelector('[data-export-include-resolved]');
+      if (resolvedToggle) resolvedToggle.checked = false;
+    }
+  }
+
   function open() {
     if (!bridge) return;
     const modal = ensureExportModal();
@@ -167,5 +178,6 @@
       bridge = api;
     },
     open,
+    reset,
   };
 })();

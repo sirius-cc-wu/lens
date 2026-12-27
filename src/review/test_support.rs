@@ -628,6 +628,21 @@ impl ReviewTestHarness {
             .unwrap()
     }
 
+    pub(crate) async fn unauthed_post_json(&self, uri: &str, body: Value) -> Response {
+        self.router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    }
+
     pub(crate) async fn get(&self, uri: &str) -> Response {
         let sep = if uri.contains('?') { '&' } else { '?' };
         self.router

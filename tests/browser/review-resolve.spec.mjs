@@ -65,6 +65,16 @@ test("resolve_and_reopen_published_section_and_line_comments_then_persist_across
   );
   await expect(page.locator("[data-resolved-panel]")).toHaveCount(0);
 
+  await page.locator(".review-line-comments-row .review-comment-card").getByRole("button", { name: "Resolve" }).click();
+  const recollapsedToggle = page.getByRole("button", { name: "Show Resolved (1)" });
+  await expect(recollapsedToggle).toHaveAttribute("aria-expanded", "false");
+  await expect(page.locator("[data-resolved-list]")).toBeHidden();
+  await recollapsedToggle.click();
+  await page.locator("[data-resolved-list]").getByRole("button", { name: "Reopen" }).click();
+  await expect(page.locator(".review-line-comments-row .review-comment-card")).toContainText(
+    "Line comment to resolve.",
+  );
+
   await page.locator('.review-file-link[data-file-path="docs/requirements/auth.md"]').click();
   await page.getByRole("button", { name: "Show Resolved (1)" }).click();
   await page.locator("[data-resolved-list]").getByRole("button", { name: "Reopen" }).click();
@@ -337,10 +347,7 @@ async function startReviewFixture() {
   const url = await openReview();
   return {
     repoDir,
-    stateDir,
     session: { url },
-    openReview,
-    stopService,
     stop: async () => {
       try {
         await stopService();
