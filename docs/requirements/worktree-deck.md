@@ -1,7 +1,7 @@
 ---
 type: "Feature Specification"
 title: "Agent-Pushed Card Inbox, Essence Progress Deck, and Mobile PWA Requirements"
-description: "Prescriptive black-box requirements, card lifecycle, system sequence diagrams, and external operation contracts for lens deck, pairing cookie auth, lens card CLI with blocking waiters, Waiting for You and Essence Progress PWA views, and isolated card review completion."
+description: "Prescriptive black-box requirements, card lifecycle, system sequence diagrams, and external operation contracts for lens deck, pairing cookie auth, lens card CLI with blocking waiters, Waiting for You and Essence Progress PWA views, and isolated per-card review workbench with Complete Review."
 id: "REQ-WORKTREE-DECK"
 status: "proposed"
 tags: [requirements, specification, worktree-deck, cards, essence, pwa, pairing]
@@ -14,7 +14,7 @@ Provenance: [`PROP-AGENT-PUSHED-CARD-INBOX`](../proposals/agent-pushed-card-inbo
 
 ## 1. Purpose, Scope, Boundary & Journey
 
-`lens deck` provides a pull-based, single-port loopback gateway (`127.0.0.1:<port>`) reached privately over `HTTPS` via `tailscale serve` (or directly on loopback for local checks). It serves an installable Progressive Web App (`PWA`) with **Waiting for You** (actionable cards) and **Essence Progress** (status-only 3-alpha snapshots). Coding agents push artifacts exclusively through the `lens card` CLI without agent-specific API coupling or human working-tree management. Standalone `lens <path>` and `lens review` remain unchanged.
+`lens deck` provides a human-pulled (zero push notifications) inbox of agent-pushed cards over a single-port loopback gateway (`127.0.0.1:<port>`), reached privately over `HTTPS` via `tailscale serve` (or directly on loopback for local checks). It serves an installable Progressive Web App (`PWA`) with **Waiting for You** (actionable cards) and **Essence Progress** (status-only 3-alpha snapshots), storing all state outside target Git repositories with owner-only `0700`/`0600` permissions. Coding agents push artifacts exclusively through the `lens card` CLI without agent-specific API coupling or human working-tree management. Standalone `lens <path>` and `lens review` remain unchanged.
 
 ```mermaid
 flowchart LR
@@ -31,14 +31,14 @@ flowchart LR
 - No native Android APK, GitHub PR sync, CI polling, background `git fetch`, or hosted review submission.
 - No directory crawling, repository registry, side-by-side diffs, or writes inside any target repository or `.git/`.
 - No agent-authored HTML/JS frames, cloud hosting, cross-machine repo syncing, multi-host switcher, or public `tailscale funnel`.
-- No deferred decision-card schemas (rejected by `D3`), chat UI, editor, terminal, or agent runner.
+- No interactive decision cards (such as scope or blast-radius selectors, outside the closed `{review, progress}` set in `D3`), chat UI, editor, terminal, or agent runner.
 
 ### Terms
 
 - **Deck gateway:** Dedicated `127.0.0.1:<port>` listener serving pairing, PWA shell, inbox, progress view, and `/cards/<id>/...` mounts.
 - **Pairing code:** In-memory, single-use secret (`>= 128` bits, `300s` TTL) exchanged once via `POST /pair`.
 - **Paired device session:** Revocable browser session stored only as a salted cryptographic hash and sent via `HttpOnly; Secure; SameSite=Strict` cookie.
-- **Actionable card (`review`):** Pushed card targeting one `(worktree, branch)` context; stays in **Waiting for You** until `completed`, `deferred`, or `dismissed`.
+- **Actionable card (`review`):** Pushed card targeting one `(worktree, branch)` context; stays in **Waiting for You** until `completed` or `dismissed` (clicking **Defer** moves it to the back of **Waiting for You** while keeping it `waiting`).
 - **Progress snapshot (`progress`):** Status-only typed JSON keyed by `(project_id, initiative_id)` with ID `progress:<project_id>:<initiative_id>`.
 - **Waiter:** Blocking `lens card push --wait` or `lens card wait <id>` call waiting on a `review` card revision.
 
@@ -103,20 +103,20 @@ flowchart LR
 
 `lens card` must expose `push`, `wait`, `list`, and `export`.
 
-- **Closed kinds & running gateway:** `push` must accept `--kind review` or `--kind progress` only; missing, unknown, or deferred kinds (including `decision`) must fail closed on `stderr` with zero mutation. Pushing cross-kind flags (`--payload`/`--file` with `--kind review`; `--title`/`--base`/`--id`/`--project`/`--initiative`/`--summary`/positional `PATH` with `--kind progress`) must fail closed on `stderr`. Except for `progress --wait` (which returns `not_waitable` immediately per `D6`), `push` must require a running deck gateway and fail loudly on `stderr` instructing `lens deck` when stopped.
+- **Closed kinds & running gateway:** `push` must accept `--kind review` or `--kind progress` only; missing, unknown, or unsupported kinds (including `decision`) must fail closed on `stderr` with zero mutation. Pushing cross-kind flags (`--payload`/`--file` with `--kind review`; `--title`/`--base`/`--id`/`--project`/`--initiative`/`--summary`/positional `PATH` with `--kind progress`) must fail closed on `stderr`. Except for `progress --wait` (which returns `not_waitable` immediately per `D6`), `push` must require a running deck gateway and fail loudly on `stderr` instructing `lens deck` when stopped.
 - **Payload bound:** Both `progress` JSON inputs (`--payload <json|->` or `--file <path>`, mutually exclusive) and serialized `review` push metadata (`title` + `project` + `initiative` + `summary`) must not exceed `65,536` bytes (`64 KiB`). Larger inputs must fail closed on `stderr` with an explicit size error and zero silent truncation.
 - **Card identifier grammar:** Valid `--id`, `project_id`, and `initiative_id` values must match `^[A-Za-z0-9][A-Za-z0-9._-]*$` with no `..` substring (rejecting `.`, `..`, leading dots, `:`, whitespace, and path separators).
 - **`review` push:** `lens card push --kind review --title <TITLE> [PATH] [--base <REF>] [--id <CARD-ID>] [--project <PROJECT>] [--initiative <INITIATIVE>] [--summary <TEXT>] [--wait [--timeout <SECONDS>]] [--json]` must validate `PATH` (default: cwd) as a non-bare Git worktree with resolvable `base` (`REQ-REVIEW-WORKBENCH` `R1`/`R2`), require non-empty trimmed `title`, and pin the active branch context. `--json` is always the boolean JSON output-format flag across all `lens card` and `lens deck` commands (without `--wait`, non-`--json` prints `<card-id>`; `--json` emits `{"schema_version":1,"card":{...}}`).
-  - Omitting `--id` assigns a unique card ID (`status: "waiting"`, `revision: 1`, `resolved_at: null`).
-  - Explicit `--id` matching a `waiting` `review` card for the **same** `(worktree, branch, base)` must update it in place (`revision + 1`, keeping `id` and `created_at` fixed, updating `updated_at` and metadata) and unblock any prior waiter with `superseded`. Changing `worktree`, `branch`, or `base` on an existing `--id`, matching a terminal card (`completed`, `deferred`, `dismissed`), or matching a `progress:...` ID must fail closed on `stderr` with zero mutation.
+  - Omitting `--id` assigns a unique card ID (`status: "waiting"`, `revision: 1`, `queue_at: created_at`, `resolved_at: null`).
+  - Explicit `--id` matching a `waiting` `review` card for the **same** `(worktree, branch, base)` must update it in place (`revision + 1`, keeping `id`, `created_at`, and `queue_at` fixed, updating `updated_at` and metadata) and unblock any prior waiter with `superseded`. Changing `worktree`, `branch`, or `base` on an existing `--id`, matching a terminal card (`completed`, `dismissed`), or matching a `progress:...` ID must fail closed on `stderr` with zero mutation.
   - Pushing a **different** `--id` while another `waiting` `review` card already targets the exact same `(worktree, branch)` must fail closed on `stderr` naming the existing card ID (suggesting `--id <existing-id>` to supersede).
 - **`progress` push:** `lens card push --kind progress (--payload <json|-> | --file <path>) [--json]` must enforce a strict JSON schema rejecting unknown keys at **every** nesting level (top-level, `alphas`, alpha object, item object): valid `project_id` and `initiative_id`, non-empty trimmed `project_title` and `initiative_title`, and exact 3-key `alphas` (`requirements`, `software_system`, `work`) where each alpha has non-empty trimmed `state` and `items: [{ label: non-empty trimmed string, status: "done" | "in_progress" | "pending" }]`. Canonical ID is `progress:<project_id>:<initiative_id>`. Upserts preserve `created_at` and advance `updated_at` without touching **Waiting for You**.
 - **Card JSON schemas:**
-  - `review`: `{"id":"...","kind":"review","title":"...","project":"...|null","initiative":"...|null","summary":"...|null","worktree":"...","base":"...","branch":"...","status":"waiting|completed|deferred|dismissed","revision":N,"created_at":"...","updated_at":"...","resolved_at":"...|null"}` (RFC 3339 UTC timestamps).
+  - `review`: `{"id":"...","kind":"review","title":"...","project":"...|null","initiative":"...|null","summary":"...|null","worktree":"...","base":"...","branch":"...","status":"waiting|completed|dismissed","revision":N,"created_at":"...","queue_at":"...","updated_at":"...","resolved_at":"...|null"}` (RFC 3339 UTC timestamps).
   - `progress`: `{"id":"progress:<p>:<i>","kind":"progress","project_id":"...","initiative_id":"...","project_title":"...","initiative_title":"...","alphas":{"requirements":{"state":"...","items":[{"label":"...","status":"done|in_progress|pending"}]},"software_system":{...},"work":{...}},"created_at":"...","updated_at":"..."}`.
 - **Offline `list` & `export`:**
-  - `lens card list [--kind review|progress] [--status waiting|completed|deferred|dismissed] [--json]` runs offline (zero daemon startup). `--status` with `--kind progress` must fail closed on `stderr`; `--status` without `--kind` filters to `review` cards with that status. `--json` emits `{"schema_version":1,"cards":[{...}]}`. `--kind progress` orders by `updated_at` desc, `project_id` asc, `initiative_id` asc; all other listings order by `created_at` asc, `id` asc.
-  - `lens card export <card-id> [--json | --markdown] [--include-resolved]` runs offline with mutually exclusive format flags (default: `--markdown`). For `review` cards, JSON emits `{"schema_version":1,"kind":"review","card":{...},"review_export":{...}}` reusing `REQ-REVIEW-WORKBENCH` `R7` schema v1: `completed` cards filter from their immutable persisted `published` comment snapshot (`resolved` excluded unless `--include-resolved` is set, never drifting from later cards); `waiting`/`deferred`/`dismissed` cards read `published` comments from the canonical review store (`$LENS_STATE_DIR` → `$XDG_STATE_HOME/lens/review` → `$HOME/.local/state/lens/review`; `draft` comments are **never** emitted). For `progress` cards, JSON emits `{"schema_version":1,"kind":"progress","card":{...}}` and `--include-resolved` must exit non-zero on `stderr`. Unknown `<card-id>`, conflicting flags, or corrupt state must exit non-zero on `stderr` with empty `stdout`.
+  - `lens card list [--kind review|progress] [--status waiting|completed|dismissed] [--json]` runs offline (zero daemon startup). `--status` with `--kind progress` must fail closed on `stderr`; `--status` without `--kind` filters to `review` cards with that status. `--json` emits `{"schema_version":1,"cards":[{...}]}`. `--kind progress` orders by `updated_at` desc, `project_id` asc, `initiative_id` asc; all other listings order by `queue_at` asc, `id` asc (using `created_at` for `progress` cards in mixed listings).
+  - `lens card export <card-id> [--json | --markdown] [--include-resolved]` runs offline with mutually exclusive format flags (default: `--markdown`). For `review` cards, JSON emits `{"schema_version":1,"kind":"review","card":{...},"review_export":{...}}` reusing `REQ-REVIEW-WORKBENCH` `R7` schema v1: `completed` cards filter from their immutable persisted `published` comment snapshot (`resolved` excluded unless `--include-resolved` is set, never drifting from later cards); `waiting`/`dismissed` cards read `published` comments from the canonical review store (`$LENS_STATE_DIR` → `$XDG_STATE_HOME/lens/review` → `$HOME/.local/state/lens/review`; `draft` comments are **never** emitted). For `progress` cards, JSON emits `{"schema_version":1,"kind":"progress","card":{...}}` and `--include-resolved` must exit non-zero on `stderr`. Unknown `<card-id>`, conflicting flags, or corrupt state must exit non-zero on `stderr` with empty `stdout`.
 
 - **Ex 3.1:** Pushing `--kind review --title "Review auth" --json` creates a `waiting` card (`revision: 1`) and prints `{"schema_version":1,"card":{...}}` with `id`, `revision`, and `status`.
 - **Ex 3.2:** Re-pushing `--id auth-spec` while `waiting` on the same `(worktree, branch, base)` sets `revision: 2` and unblocks the `revision: 1` waiter with `superseded`.
@@ -133,7 +133,7 @@ The gateway must serve unauthenticated `/manifest.webmanifest` (`display: "stand
 - `/sw.js` must cache **only** unauthenticated public shell assets (`/manifest.webmanifest`, icons, `/offline.html`) and **must not** store authenticated deck HTML, API responses, card payloads, or worktree content in `CacheStorage`.
 - Lens must never request notification permissions, display badges, register Web Push, or load external CDNs.
 - Two top-level tabs:
-  - **`Waiting for You (N)`:** Lists only `waiting` `review` cards FIFO (`created_at` asc, `id` asc) with title, optional project/initiative, kind, worktree/branch summary, timestamp, and `Open` / `Defer` / `Dismiss`. Empty state: `No cards waiting for you`.
+  - **`Waiting for You (N)`:** Lists only `waiting` `review` cards in queue order (`queue_at` asc, `id` asc; initialized to `created_at` and bumped when deferred) with title, optional project/initiative, kind, worktree/branch summary, timestamp, and `Open` / `Defer` / `Dismiss`. Empty state: `No cards waiting for you`.
   - **`Essence Progress`:** Lists `progress` snapshots (`updated_at` desc, `project_id` asc, `initiative_id` asc) showing three closed alpha cards (**Requirements**, **Software System**, **Work**), each with `state` and `items` (`done`, `in_progress`, `pending`).
 - All agent-supplied strings must render strictly as escaped text (never raw HTML/script). Narrow viewports (`<= 768px`) must use a single vertical column with zero document-level horizontal overflow; desktop (`> 768px`) stays clean with no side-by-side diffs.
 
@@ -149,14 +149,15 @@ Opening a `waiting` `review` card mounts the full [`REQ-REVIEW-WORKBENCH`](revie
 
 - Card action bar provides **`Complete Review`**, **`Defer`**, and **`Dismiss`**:
   - **`Complete Review`** must require the active card `revision` and the displayed `snapshot_id`. Missing/unknown/evicted/cross-branch `snapshot_id`, stale `revision` (after in-place supersede), branch switch, or unreadable/deleted worktree must fail closed with `HTTP 409` without publishing drafts or mutating the card. Otherwise it publishes remaining `draft` comments for that `(worktree, branch)` (or records zero-comment approval), transitions `waiting` to `completed`, sets `card.resolved_at` and `card.updated_at` to the RFC 3339 UTC resolution timestamp, persists the card's immutable full `R7` `published` comment snapshot (including `resolved: true` comments, never `draft`) so `lens card export <id> [--include-resolved]` filters deterministically from that frozen snapshot, broadcasts `card_resolved`, and unblocks active waiters with exit `0` and the default `resolved`-excluded `review_export` view (`D6`).
-  - **`Defer` / `Dismiss`** must check matching `revision` (else `HTTP 409`), transition `waiting` to `deferred` or `dismissed` **without publishing any `draft` comments**, set `card.resolved_at` and `card.updated_at` to the RFC 3339 UTC resolution timestamp, broadcast `card_resolved`, and unblock waiters with non-zero exit. Both must stay usable even when the worktree was deleted or switched branches.
+  - **`Defer`** must check matching `revision` (else `HTTP 409`), leave `status: "waiting"`, `resolved_at: null`, any `draft` comments, and any active waiters untouched, update `card.queue_at` and `card.updated_at` to the current RFC 3339 UTC timestamp (moving the card to the back of **Waiting for You**), and broadcast `card_updated`. **`Defer`** must stay usable even when the worktree was deleted or switched branches.
+  - **`Dismiss`** must check matching `revision` (else `HTTP 409`), transition `waiting` to `dismissed` **without publishing any `draft` comments**, set `card.resolved_at` and `card.updated_at` to the RFC 3339 UTC resolution timestamp, broadcast `card_resolved`, and unblock waiters with non-zero exit (`outcome: "dismissed"`). **`Dismiss`** must stay usable even when the worktree was deleted or switched branches.
 - Mutating any terminal card returns `HTTP 409`; visiting `/cards/<id>/...` for a terminal card renders a read-only summary with no active controls.
 - `/cards/<id>/...` and `resolve_card` return `HTTP 401` without a valid cookie and `HTTP 404` with a valid cookie for unknown IDs **and** any non-`review` card ID (including existing `progress:<project_id>:<initiative_id>` IDs).
 - Deleted/unreadable `waiting` card worktrees render an inline unavailable-worktree notice with **`Defer`** and **`Dismiss`** intact while other cards and **Essence Progress** remain usable.
 
 - **Ex 5.1:** Saving 1 `draft` comment and clicking **`Complete Review`** publishes it, retires the card to `completed`, and includes it in `review_export`.
 - **Ex 5.2:** Clicking **`Complete Review`** with zero comments retires the card to `completed` with `comments: []`.
-- **Ex 5.3:** Clicking **`Dismiss`** or **`Defer`** with a `draft` comment retires the card while keeping the `draft` unpublished (excluded from both `lens card export` and `lens review export`).
+- **Ex 5.3:** Clicking **`Defer`** on the top card moves it to the back of **Waiting for You**, keeping `status: "waiting"`, any `draft` comments unpublished, and active waiters blocked. Clicking **`Dismiss`** retires the card to `dismissed` while keeping `draft` comments unpublished (excluded from both `lens card export` and `lens review export`) and unblocking waiters with `"dismissed"`.
 - **Ex 5.4 (fail):** Repeat `complete`/`defer`/`dismiss` on a terminal card, stale `revision`, or missing/evicted `snapshot_id` on `complete` returns `HTTP 409`; after a mid-review commit or branch switch, `complete` binds strictly to the displayed `snapshot_id` (or returns `HTTP 409` on branch switch) while `Dismiss` still succeeds.
 - **Ex 5.5 (fail):** `/cards/no-such-card/` and `/cards/progress:lens:deck/` return `HTTP 401` unauthenticated and `HTTP 404` authenticated.
 - **Ex 5.6:** Deleting a card's worktree after push shows an unavailable-worktree notice with **`Dismiss`** while other cards and **Essence Progress** work normally.
@@ -173,25 +174,25 @@ Short-lived commands (`lens card push` without `--wait`, `lens deck`, `lens <pat
   3. Look up `<card-id>` in persisted state (missing → non-zero on `stderr`, empty `stdout`).
   4. If `--revision <N>` is supplied and `N > card.revision`, exit non-zero on `stderr` with empty `stdout`.
   5. If `--revision <N>` is supplied and `N < card.revision`, return `superseded` immediately (non-zero, `"revision": N`, `"resolved_at": card.updated_at`), taking precedence over later terminal states or a stopped gateway.
-  6. If the card is already terminal (`completed` / `deferred` / `dismissed`), return that outcome immediately.
+  6. If the card is already terminal (`completed` / `dismissed`), return that outcome immediately.
   7. If the gateway is stopped, return `service_stopped` immediately (non-zero); otherwise verify matching deck state directory (`D8`) and block until outcome, timeout, or `lens stop`.
 - Waiter outputs on `stdout`:
   - `completed` (exit `0`; `completed_at` serializes `card.resolved_at`, and `review_export` uses the default `R7` `resolved`-excluded view): `{"schema_version":1,"card_id":"...","revision":N,"outcome":"completed","completed_at":"...","review_export":{...}}`
-  - `dismissed` / `deferred` (non-zero; `resolved_at` serializes `card.resolved_at`): `{"schema_version":1,"card_id":"...","revision":N,"outcome":"<outcome>","resolved_at":"..."}`
+  - `dismissed` (non-zero; `resolved_at` serializes `card.resolved_at`): `{"schema_version":1,"card_id":"...","revision":N,"outcome":"dismissed","resolved_at":"..."}`
   - `superseded` (non-zero; `N` is the waited/superseded revision and `resolved_at` is the card's `updated_at`): `{"schema_version":1,"card_id":"...","revision":N,"outcome":"superseded","resolved_at":"..."}`
   - `timeout` (non-zero; card stays `waiting`): `{"schema_version":1,"card_id":"...","revision":N,"status":"timeout"}`
   - `service_stopped` (non-zero; card stays `waiting`; unblocks within `1000ms` on `lens stop`): `{"schema_version":1,"card_id":"...","revision":N,"status":"service_stopped"}`
 
 - **Ex 6.1:** `push --kind review --wait` exits `0` with `outcome: "completed"` and `review_export` when **Complete Review** is clicked.
 - **Ex 6.2:** Calling `wait <id>` after completion returns immediately with exit `0`; calling `wait <id> --revision 1` after supersede (even if revision 2 later completed or the gateway stopped) returns immediately non-zero with `"revision":1,"outcome":"superseded"`.
-- **Ex 6.3:** **Dismiss** / **Defer** exits non-zero with `"dismissed"` / `"deferred"`; active re-push exits the old waiter non-zero with `"superseded"`.
+- **Ex 6.3:** **Dismiss** exits non-zero with `"dismissed"`; **Defer** moves the card to the back of **Waiting for You** without unblocking the waiter; active re-push exits the old waiter non-zero with `"superseded"`.
 - **Ex 6.4:** `--timeout 2` exits non-zero with `"status":"timeout"` leaving the card `waiting`.
 - **Ex 6.5:** `lens stop` unblocks active waiters within `1000ms` with `"status":"service_stopped"`; invoking `wait <waiting-id>` while stopped returns `"status":"service_stopped"` immediately; after restart, `wait <id>` resumes.
 - **Ex 6.6 (fail):** `push --kind progress --file snap.json --wait` (even while stopped) and `wait progress:lens:deck` (or `wait progress:missing:card`) exit non-zero immediately with `{"schema_version":1,"status":"not_waitable"}` and zero mutation; `push --kind review --title "Check" --wait` while stopped or targeting a terminal `--id`, `--timeout 0`, `--timeout abc`, `--revision 99`, or `wait no-such-id` exits non-zero on `stderr` with empty `stdout`.
 
 ### D7: Live Deck SSE & Multi-Device Sync
 
-Authenticated `GET /deck/events` must stream Server-Sent Events (`card_pushed`, `card_updated` on in-place revision bump, `card_resolved`, `progress_updated`, and `resync` on lag/reconnect) with periodic keepalives and `Cache-Control: no-store`.
+Authenticated `GET /deck/events` must stream Server-Sent Events (`card_pushed`, `card_updated` on in-place revision bump or `Defer` queue reordering, `card_resolved`, `progress_updated`, and `resync` on lag/reconnect) with periodic keepalives and `Cache-Control: no-store`.
 
 - All card and progress mutations must update connected paired devices live without manual reload and without clobbering open unsaved draft editors inside `/cards/<id>/...`.
 - Brief disconnects or host sleep must keep the visible deck usable and reconcile missed updates on reconnect without reload loops.
@@ -221,11 +222,10 @@ Lens must never write inside any target worktree or `.git/`.
 stateDiagram-v2
     [*] --> waiting: push --kind review
     waiting --> waiting: re-push same --id (new revision, old waiter superseded)
+    waiting --> waiting: Defer (move to back of Waiting for You, waiter keeps waiting)
     waiting --> completed: Complete Review (publish drafts or 0-comment approval)
-    waiting --> deferred: Defer (drafts stay unpublished)
     waiting --> dismissed: Dismiss (drafts stay unpublished)
     completed --> [*]
-    deferred --> [*]
     dismissed --> [*]
 ```
 
@@ -300,5 +300,5 @@ sequenceDiagram
 | `OC-DK-4` | `push_card(kind, payload, id?, wait?, timeout?)` | Running gateway (except `progress --wait`); closed kind; `<= 65,536` B; valid worktree/base or strict 3-alpha JSON; `--wait` only on `review` (`D3`, `D6`). | Persists `waiting` `review` card (superseding matching `waiting` ID) or upserts `progress`; blocks if `--wait`. | Per `D3`, `D6`, `D8`. |
 | `OC-DK-5` | `wait_card(card_id, revision?, timeout?)` | Existing `review` card ID; positive `--revision`/`--timeout` if set (`D6`). | Applies `D6` precedence; returns immediately or blocks until outcome/timeout/`service_stopped`. | Per `D6`, `D8`. |
 | `OC-DK-6` | `list_cards(kind?, status?)` & `export_card(card_id, format?, include_resolved?)` | Readable state; mutually exclusive format flags (`D3`). | Offline deterministic listing or card outcome + `published` comments only. | Per `D3`, `D8`. |
-| `OC-DK-7` | `resolve_card(cookie, card_id, action, revision, snapshot_id?)` | Valid cookie (`D2`); `waiting` `review` card; matching `revision`; `snapshot_id` required for `complete` (`D5`). | Sets `card.resolved_at` and `card.updated_at`; `complete` publishes drafts (or 0-comment approval), freezes full `published` snapshot, and emits default `review_export` to waiters; `defer`/`dismiss` keep drafts unpublished; broadcasts SSE and unblocks waiters. | Per `D2`, `D5`, `D8`. |
+| `OC-DK-7` | `resolve_card(cookie, card_id, action, revision, snapshot_id?)` | Valid cookie (`D2`); `waiting` `review` card; matching `revision`; `snapshot_id` required for `complete` (`D5`). | `complete` sets `resolved_at`/`updated_at`, publishes drafts (or 0-comment approval), freezes full `published` snapshot, broadcasts `card_resolved`, and emits default `review_export` to waiters; `defer` updates `queue_at`/`updated_at`, keeps `waiting`, drafts, and waiters intact, and broadcasts `card_updated`; `dismiss` sets `resolved_at`/`updated_at`, keeps drafts unpublished, broadcasts `card_resolved`, and unblocks waiters with `dismissed`. | Per `D2`, `D5`, `D8`. |
 | `OC-DK-8` | `stream_deck_events(cookie)` | Valid cookie (`D2`). | Streams `card_pushed`, `card_updated`, `card_resolved`, `progress_updated`, `resync`; closes on revoke or `1000ms` stop. | Per `D2`, `D8`. |
