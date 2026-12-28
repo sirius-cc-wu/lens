@@ -43,7 +43,7 @@ flowchart LR
 - No native Android APK, GitHub PR sync, CI polling, background `git fetch`, or hosted review submission.
 - No directory crawling, repository registry, side-by-side diffs, or writes inside any target repository or `.git/`.
 - No agent-authored HTML/JS frames, cloud hosting, cross-machine repo syncing, multi-host switcher, or public `tailscale funnel`.
-- No blocking CLI waiter commands (`--wait` / `lens card wait`, deferred to [`PROP-BLOCKING-CARD-WAITERS`](../proposals/blocking-card-waiters.md)), no **Essence Progress** tab or `progress` snapshot cards (deferred to [`PROP-ESSENCE-PROGRESS-DECK`](../proposals/essence-progress-deck-tab.md)), and no interactive decision cards (outside the closed `{review}` kind set in `R-DK-3`), chat UI, editor, terminal, or agent runner.
+- No blocking CLI waiter commands (`--wait` / `lens card wait`), progress tabs or `progress` cards, interactive decision cards (outside the closed `{review}` kind set in `R-DK-3`), chat UI, editor, terminal, or agent runner.
 
 ### Happy-Path Journey
 
