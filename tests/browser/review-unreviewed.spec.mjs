@@ -217,7 +217,7 @@ test("next_unreviewed_button_then_jumps_wraps_avoids_skipping_and_disables_when_
   }
 });
 
-test("unreviewed_only_composition_apply_preservation_deep_link_and_omission_rules", async ({
+test("unreviewed_only_with_changed_only_apply_and_hash_then_composes_preserves_and_reveals", async ({
   page,
 }) => {
   const baseSpec = [
@@ -335,6 +335,122 @@ test("unreviewed_only_composition_apply_preservation_deep_link_and_omission_rule
     await expect(page.locator("#review-file-title")).toHaveText("src/lib.rs");
     await expect(page.locator("[data-unreviewed-only-toggle]")).toHaveCount(0);
     await expect(page.locator("[data-next-unreviewed-btn]")).toHaveCount(0);
+  } finally {
+    await fixture.stop();
+  }
+});
+
+test("unreviewed_only_mark_reviewed_then_next_unreviewed_lands_on_second", async ({ page }) => {
+  const doc = [
+    makeLongSection("First", "First section", 28),
+    makeLongSection("Second", "Second section", 28),
+    makeLongSection("Third", "Third section", 28),
+  ].join("\n");
+
+  const fixture = await startReviewFixture({
+    tempPrefix: "lens-review-next-unreviewed-cursor-",
+    baseFiles: { "README.md": "# Fixture\n" },
+    featureFiles: { "docs/long.md": doc },
+  });
+  try {
+    await page.goto(fixture.session.url);
+    await page.locator('.review-file-link[data-file-path="docs/long.md"]').click();
+
+    const first = page.locator('section.review-section[data-section-key*="First"]');
+    const second = page.locator('section.review-section[data-section-key*="Second"]');
+    const toggleBtn = page.locator("[data-unreviewed-only-toggle]");
+    const nextBtn = page.locator("[data-next-unreviewed-btn]");
+
+    await toggleBtn.click();
+    await expect(toggleBtn).toHaveAttribute("aria-pressed", "true");
+
+    await nextBtn.click();
+    await expect(first).toBeFocused();
+
+    await first.getByRole("button", { name: "Mark Reviewed" }).click();
+    await expect(first).toBeHidden();
+
+    await nextBtn.click();
+    await expect(second).toBeFocused();
+  } finally {
+    await fixture.stop();
+  }
+});
+
+test("changed_and_unreviewed_only_mark_reviewed_then_next_changed_lands_on_second", async ({
+  page,
+}) => {
+  const baseSpec = [
+    makeLongSection("C1", "C1 base", 24),
+    makeLongSection("C2", "C2 base", 24),
+    makeLongSection("C3", "C3 base", 24),
+  ].join("\n");
+  const featureSpec = [
+    makeLongSection("C1", "C1 changed", 24),
+    makeLongSection("C2", "C2 changed", 24),
+    makeLongSection("C3", "C3 changed", 24),
+  ].join("\n");
+
+  const fixture = await startReviewFixture({
+    tempPrefix: "lens-review-next-changed-cursor-",
+    baseFiles: { "docs/spec.md": baseSpec },
+    featureFiles: { "docs/spec.md": featureSpec },
+  });
+  try {
+    await page.goto(fixture.session.url);
+    await page.locator('.review-file-link[data-file-path="docs/spec.md"]').click();
+
+    const c1 = page.locator('section.review-section[data-section-key*="C1"]');
+    const c2 = page.locator('section.review-section[data-section-key*="C2"]');
+    const changedOnlyBtn = page.locator("[data-changed-only-toggle]");
+    const unreviewedOnlyBtn = page.locator("[data-unreviewed-only-toggle]");
+    const nextChangedBtn = page.locator("[data-next-changed-btn]");
+
+    await changedOnlyBtn.click();
+    await unreviewedOnlyBtn.click();
+    await expect(changedOnlyBtn).toHaveAttribute("aria-pressed", "true");
+    await expect(unreviewedOnlyBtn).toHaveAttribute("aria-pressed", "true");
+
+    await nextChangedBtn.click();
+    await expect(c1).toBeFocused();
+
+    await c1.getByRole("button", { name: "Mark Reviewed" }).click();
+    await expect(c1).toBeHidden();
+
+    await nextChangedBtn.click();
+    await expect(c2).toBeFocused();
+  } finally {
+    await fixture.stop();
+  }
+});
+
+test("mobile_viewport_at_scroll_top_then_next_unreviewed_lands_on_first", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const doc = [
+    makeLongSection("First", "First section", 28),
+    makeLongSection("Second", "Second section", 28),
+    makeLongSection("Third", "Third section", 28),
+  ].join("\n");
+
+  const fixture = await startReviewFixture({
+    tempPrefix: "lens-review-next-unreviewed-mobile-",
+    baseFiles: { "README.md": "# Fixture\n" },
+    featureFiles: { "docs/long.md": doc },
+  });
+  try {
+    await page.goto(fixture.session.url);
+    await page.locator("[data-mobile-drawer-toggle]").click();
+    await page.locator('.review-file-link[data-file-path="docs/long.md"]').click();
+    await expect(page.locator("#review-file-title")).toHaveText("docs/long.md");
+
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+
+    const first = page.locator('section.review-section[data-section-key*="First"]');
+    const nextBtn = page.locator("[data-next-unreviewed-btn]");
+
+    await nextBtn.click();
+    await expect(first).toBeFocused();
   } finally {
     await fixture.stop();
   }

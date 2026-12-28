@@ -2,12 +2,14 @@
   'use strict';
 
   const preservation = window.LensReviewPreservation || null;
+  const ui = window.LensReviewUi || null;
 
   let bridge = null;
   let currentComparison = null;
   let currentDocRoot = null;
   let changedOnly = false;
-  let lastChangedIndex = -1;
+  let lastChangedKey = '';
+  let restartChangedCursor = false;
   let preferredSourceMode = null;
   let sourceState = null;
 
@@ -287,29 +289,25 @@
   }
 
   function jumpToNextChanged() {
-    if (!currentDocRoot) return;
+    if (!currentDocRoot || !ui) return;
     const isUnreviewedOnly = currentDocRoot.classList.contains('is-unreviewed-only');
-    const targets = Array.from(
-      currentDocRoot.querySelectorAll(
-        'section.review-section[data-base-status="added"], section.review-section[data-base-status="modified"]',
-      ),
-    ).filter((sec) => !(isUnreviewedOnly && sec.dataset.sectionState === 'reviewed'));
-    if (targets.length === 0) return;
-
-    lastChangedIndex = (lastChangedIndex + 1) % targets.length;
-    const target = targets[lastChangedIndex];
-    if (bridge && typeof bridge.beginProgrammaticScroll === 'function') {
-      bridge.beginProgrammaticScroll(500);
-    }
+    const isEligible = (sec) => {
+      const status = sec.dataset.baseStatus;
+      if (status !== 'added' && status !== 'modified') return false;
+      return !(isUnreviewedOnly && sec.dataset.sectionState === 'reviewed');
+    };
     const stickyOffset = readStickyOffset();
-    const targetTop = Math.max(0, window.scrollY + target.getBoundingClientRect().top - stickyOffset);
-    window.scrollTo({ top: targetTop, behavior: 'auto' });
-    if (!target.hasAttribute('tabindex')) {
-      target.setAttribute('tabindex', '-1');
-    }
-    if (typeof target.focus === 'function') {
-      target.focus({ preventScroll: true });
-    }
+    const target = ui.findNextSectionTarget(
+      currentDocRoot,
+      isEligible,
+      lastChangedKey,
+      stickyOffset,
+      restartChangedCursor,
+    );
+    if (!target) return;
+    restartChangedCursor = false;
+    lastChangedKey = target.dataset.sectionKey || '';
+    ui.scrollToSectionTarget(target, stickyOffset, bridge && bridge.beginProgrammaticScroll);
   }
 
   function removeHeaderControls(metaWrap) {
@@ -510,7 +508,10 @@
     changedOnlyBtn.textContent = 'Changed Only';
     changedOnlyBtn.addEventListener('click', () => {
       setChangedOnly(!changedOnly);
-      if (changedOnly) lastChangedIndex = -1;
+      if (changedOnly) {
+        lastChangedKey = '';
+        restartChangedCursor = true;
+      }
     });
     targetWrap.insertBefore(changedOnlyBtn, anchor);
 
@@ -534,7 +535,8 @@
     const activeKind = meta && meta.kind ? meta.kind : '';
     if (activeKind === 'source' || activeKind === 'plantuml') {
       changedOnly = false;
-      lastChangedIndex = -1;
+      lastChangedKey = '';
+      restartChangedCursor = false;
       applyChangedOnlyState();
       enhanceSourceDocument(root, currentComparison, meta);
       return;
@@ -542,7 +544,8 @@
 
     if (!currentComparison || currentComparison.kind !== 'markdown') {
       changedOnly = false;
-      lastChangedIndex = -1;
+      lastChangedKey = '';
+      restartChangedCursor = false;
       applyChangedOnlyState();
       if (currentComparison && currentComparison.kind === 'unavailable') {
         root.insertBefore(buildUnavailableNotice(currentComparison), root.firstChild);
@@ -554,7 +557,8 @@
     const counts = summarizeComparison(currentComparison);
     if (counts.totalDiffCount === 0) {
       changedOnly = false;
-      lastChangedIndex = -1;
+      lastChangedKey = '';
+      restartChangedCursor = false;
     }
 
     const sectionMap = currentComparison.sections || {};
@@ -637,7 +641,8 @@
 
   function resetForNavigation() {
     changedOnly = false;
-    lastChangedIndex = -1;
+    lastChangedKey = '';
+    restartChangedCursor = false;
     preferredSourceMode = null;
     sourceState = null;
     applyChangedOnlyState();

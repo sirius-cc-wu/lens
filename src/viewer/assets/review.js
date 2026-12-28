@@ -135,8 +135,6 @@
     let headerHidden = false;
     let lastScrollY = Math.max(0, window.scrollY);
     let programmaticScrollUntil = 0;
-    let unreviewedOnly = false;
-    let lastUnreviewedKey = '';
 
     const commentsUI = window.LensReviewComments || null;
     const diffUI = window.LensReviewDiff || null;
@@ -280,166 +278,21 @@
       navigationId += 1;
     }
 
-    function isSectionHiddenByChangedOnly(sectionEl) {
-      return Boolean(
-        docRoot &&
-          docRoot.classList.contains('is-changed-only') &&
-          sectionEl.dataset.baseStatus === 'unchanged',
-      );
-    }
-
-    function visibleUnreviewedSections() {
-      if (!docRoot) return [];
-      return Array.from(docRoot.querySelectorAll('section.review-section')).filter(
-        (sec) => sec.dataset.sectionState !== 'reviewed' && !isSectionHiddenByChangedOnly(sec),
-      );
-    }
-
-    function syncUnreviewedControls() {
-      const metaWrap = document.getElementById('review-file-meta-wrap');
-      const hasSections = Boolean(
-        viewState.hasActiveMarkdown() && docRoot && docRoot.querySelector('section.review-section'),
-      );
-      if (!hasSections) {
-        if (docRoot) {
-          docRoot.classList.remove('is-unreviewed-only');
-          const existingNotice = docRoot.querySelector('[data-unreviewed-empty]');
-          if (existingNotice) existingNotice.remove();
-        }
-        if (metaWrap) {
-          for (const node of metaWrap.querySelectorAll(
-            '[data-unreviewed-only-toggle], [data-next-unreviewed-btn]',
-          )) {
-            node.remove();
-          }
-        }
-        return;
-      }
-
-      docRoot.classList.toggle('is-unreviewed-only', unreviewedOnly);
-      const visibleRemaining = visibleUnreviewedSections();
-
-      if (metaWrap) {
-        const anchor = metaWrap.querySelector('[data-mark-file-reviewed]') || null;
-        let toggleBtn = metaWrap.querySelector('[data-unreviewed-only-toggle]');
-        if (!toggleBtn) {
-          toggleBtn = document.createElement('button');
-          toggleBtn.type = 'button';
-          toggleBtn.className = 'review-comment-btn review-unreviewed-only-btn';
-          toggleBtn.dataset.unreviewedOnlyToggle = '1';
-          toggleBtn.textContent = 'Unreviewed Only';
-          toggleBtn.addEventListener('click', () => setUnreviewedOnly(!unreviewedOnly));
-          metaWrap.insertBefore(toggleBtn, anchor);
-        }
-        let nextBtn = metaWrap.querySelector('[data-next-unreviewed-btn]');
-        if (!nextBtn) {
-          nextBtn = document.createElement('button');
-          nextBtn.type = 'button';
-          nextBtn.className = 'review-comment-btn review-next-unreviewed-btn';
-          nextBtn.dataset.nextUnreviewedBtn = '1';
-          nextBtn.textContent = 'Next Unreviewed';
-          nextBtn.addEventListener('click', jumpToNextUnreviewed);
-          metaWrap.insertBefore(nextBtn, anchor);
-        }
-        toggleBtn.setAttribute('aria-pressed', unreviewedOnly ? 'true' : 'false');
-        nextBtn.disabled = visibleRemaining.length === 0;
-      }
-
-      const existingNotice = docRoot.querySelector('[data-unreviewed-empty]');
-      if (unreviewedOnly && visibleRemaining.length === 0) {
-        const hasHiddenUnreviewed = Boolean(
-          docRoot.classList.contains('is-changed-only') &&
-            docRoot.querySelector('section.review-section:not([data-section-state="reviewed"])'),
-        );
-        const message = hasHiddenUnreviewed
-          ? 'No changed sections remain unreviewed.'
-          : 'All sections in this file are reviewed.';
-        if (existingNotice) {
-          const textEl = existingNotice.querySelector('p');
-          if (textEl && textEl.textContent !== message) {
-            textEl.textContent = message;
-          }
-        } else {
-          const unavailableNotice = docRoot.querySelector('.review-base-diff-unavailable');
-          const insertBefore = unavailableNotice ? unavailableNotice.nextSibling : docRoot.firstChild;
-          docRoot.insertBefore(ui.buildUnreviewedEmptyNotice(message, showAllSections), insertBefore);
-        }
-      } else if (existingNotice) {
-        existingNotice.remove();
-      }
-    }
-
-    function setUnreviewedOnly(nextValue) {
-      unreviewedOnly = Boolean(nextValue);
-      lastUnreviewedKey = '';
-      syncUnreviewedControls();
-      syncStickyOffset();
-    }
-
-    function showAllSections() {
-      unreviewedOnly = false;
-      lastUnreviewedKey = '';
-      if (
-        docRoot &&
-        docRoot.classList.contains('is-changed-only') &&
-        diffUI &&
-        typeof diffUI.setChangedOnly === 'function'
-      ) {
-        diffUI.setChangedOnly(false);
-        return;
-      }
-      syncUnreviewedControls();
-      syncStickyOffset();
-    }
-
-    function jumpToNextUnreviewed() {
-      const targets = visibleUnreviewedSections();
-      if (targets.length === 0) return;
-      const stickyOffset = preservation.readStickyOffset(96);
-      const idx = lastUnreviewedKey
-        ? targets.findIndex((s) => s.dataset.sectionKey === lastUnreviewedKey)
-        : -1;
-      const target =
-        idx >= 0
-          ? targets[(idx + 1) % targets.length]
-          : targets.find((s) => s.getBoundingClientRect().top > stickyOffset + 4) || targets[0];
-      lastUnreviewedKey = target.dataset.sectionKey || '';
-      beginProgrammaticScroll(500);
-      const targetTop = Math.max(
-        0,
-        window.scrollY + target.getBoundingClientRect().top - stickyOffset,
-      );
-      window.scrollTo({ top: targetTop, behavior: 'auto' });
-      if (!target.hasAttribute('tabindex')) {
-        target.setAttribute('tabindex', '-1');
-      }
-      if (typeof target.focus === 'function') {
-        target.focus({ preventScroll: true });
-      }
-    }
-
-    function revealFragmentIfReviewedHidden(root, hash) {
-      if (!unreviewedOnly || !root || !hash || /^#L\d+/.test(hash)) return;
-      let id;
-      try {
-        id = decodeURIComponent(hash.slice(1));
-      } catch (_error) {
-        return;
-      }
-      if (!id) return;
-      const target = document.getElementById(id);
-      if (
-        target &&
-        root.contains(target) &&
-        target.closest('section.review-section[data-section-state="reviewed"]')
-      ) {
-        setUnreviewedOnly(false);
-      }
-    }
+    const unreviewed = ui.createUnreviewedController({
+      docRoot,
+      hasActiveMarkdown: () => viewState.hasActiveMarkdown(),
+      readStickyOffset: () => preservation.readStickyOffset(96),
+      beginProgrammaticScroll,
+      syncStickyOffset,
+      clearChangedOnly:
+        diffUI && typeof diffUI.setChangedOnly === 'function'
+          ? () => diffUI.setChangedOnly(false)
+          : null,
+    });
 
     function syncControlStates(sectionsOverride) {
       ui.syncReviewedButtons(docRoot, sectionsOverride, viewState.branchFrozen);
-      syncUnreviewedControls();
+      unreviewed.syncControls();
       if (commentsUI) commentsUI.syncControlStates(viewState.branchFrozen);
     }
 
@@ -479,12 +332,12 @@
         media.renderMermaid(root, { idPrefix: 'review-mermaid-svg' });
       }
       if (lightboxUI) lightboxUI.enhanceDocument(root);
-      syncUnreviewedControls();
+      unreviewed.syncControls();
       syncStickyOffset();
       if (!preserveScroll) {
         const targetHash = hash === undefined ? window.location.hash : hash;
         if (diffUI && targetHash) diffUI.revealFragmentTarget(root, targetHash);
-        if (targetHash) revealFragmentIfReviewedHidden(root, targetHash);
+        if (targetHash) unreviewed.revealFragmentIfReviewedHidden(root, targetHash);
         if (targetHash) {
           beginProgrammaticScroll();
         } else {
@@ -647,7 +500,6 @@
         beginProgrammaticScroll();
         preservation.restoreState(docRoot, saved, (targetRoot, hash) => {
           if (diffUI) diffUI.revealFragmentTarget(targetRoot, hash);
-          revealFragmentIfReviewedHidden(targetRoot, hash);
           return ui.highlightSourceTarget(targetRoot, hash);
         });
       }
@@ -706,8 +558,7 @@
 
     function renderEmptyState() {
       cancelActiveNavigation();
-      unreviewedOnly = false;
-      lastUnreviewedKey = '';
+      unreviewed.reset();
       viewState.clearActiveFile();
       if (diffUI) diffUI.clearComparison();
       document.title = `Lens Review: ${viewState.base}`;
@@ -871,8 +722,7 @@
         if (requestId !== navigationId) return;
         viewState.commitSnapshot(data.snapshot_id, data.head_sha);
         if (data.path !== viewState.activePath) {
-          unreviewedOnly = false;
-          lastUnreviewedKey = '';
+          unreviewed.reset();
         }
         if (diffUI && data.path !== viewState.activePath) diffUI.clearComparison();
         viewState.setActiveFile(data.path, data.kind, data.status || '');
@@ -999,7 +849,7 @@
     window.addEventListener('hashchange', () => {
       if (docRoot) {
         if (diffUI) diffUI.revealFragmentTarget(docRoot, window.location.hash);
-        revealFragmentIfReviewedHidden(docRoot, window.location.hash);
+        unreviewed.revealFragmentIfReviewedHidden(docRoot, window.location.hash);
         beginProgrammaticScroll();
         ui.scrollToFragment(docRoot, window.location.hash, false);
       }
@@ -1013,7 +863,7 @@
           syncStickyOffset();
         },
         onFilterChanged: () => {
-          syncUnreviewedControls();
+          unreviewed.syncControls();
           syncStickyOffset();
         },
       });
