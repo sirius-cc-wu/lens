@@ -1,7 +1,7 @@
 ---
 type: "Proposal"
 title: "Essence Progress Deck Tab and Progress Snapshots"
-description: "Deferred pure-leaf proposal for adding a secondary Essence Progress PWA tab displaying status-only SEMAT Essence three-alpha progress snapshots pushed via lens card push --kind progress."
+description: "Deferred proposal for adding a secondary Essence Progress PWA tab displaying status-only SEMAT Essence three-alpha progress snapshots pushed via lens card push --kind progress."
 id: "PROP-ESSENCE-PROGRESS-DECK"
 status: "draft"
 tags: [proposal, worktree-deck, essence, progress, pwa, deferred]

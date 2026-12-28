@@ -1,7 +1,7 @@
 ---
 type: "Architecture Blueprint"
 title: "Worktree Deck Gateway, Pairing Auth, PWA Shell, and Card Review Mount (Seed)"
-description: "Provisional draft architecture seed capturing concrete browser/platform mechanisms, internal HTTP/SSE routes, cookie security attributes, and frontend build choices deferred out of REQ-WORKTREE-DECK under Essence concurrent progression."
+description: "Draft architecture seed capturing browser/platform mechanisms, internal HTTP/SSE routes, cookie security attributes, and frontend build choices for REQ-WORKTREE-DECK."
 id: "ARCH-WORKTREE-DECK"
 status: "draft"
 tags: [architecture, draft-seed, worktree-deck, pwa, service-worker, sse, cookies]

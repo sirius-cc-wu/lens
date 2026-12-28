@@ -1,7 +1,7 @@
 ---
 type: "Feature Specification"
 title: "Agent-Pushed Review Card Inbox and Mobile PWA Requirements"
-description: "Prescriptive black-box requirements, actors, card lifecycle, system sequence diagrams, and external CLI/JSON contracts for lens deck, device pairing, lens card review cards, the Waiting for You PWA view, and isolated per-card review completion."
+description: "Defines lens deck, one-time device pairing, the lens card CLI, the Waiting for You installable mobile PWA inbox, live multi-device sync, and isolated per-card review completion with copyable handoff and export."
 id: "REQ-WORKTREE-DECK"
 status: "proposed"
 tags: [requirements, specification, worktree-deck, cards, pwa, pairing]
