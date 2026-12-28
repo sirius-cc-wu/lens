@@ -14,6 +14,38 @@ const entries = [
     source: 'web/src/viewer/app.ts',
     output: 'src/viewer/assets/app.js',
   },
+  {
+    source: 'web/src/review/review-preservation.ts',
+    output: 'src/viewer/assets/review-preservation.js',
+  },
+  {
+    source: 'web/src/review/review-sse.ts',
+    output: 'src/viewer/assets/review-sse.js',
+  },
+  {
+    source: 'web/src/review/review-export-modal.ts',
+    output: 'src/viewer/assets/review-export-modal.js',
+  },
+  {
+    source: 'web/src/review/review-comments.ts',
+    output: 'src/viewer/assets/review-comments.js',
+  },
+  {
+    source: 'web/src/review/review-ui.ts',
+    output: 'src/viewer/assets/review-ui.js',
+  },
+  {
+    source: 'web/src/review/review-diff.ts',
+    output: 'src/viewer/assets/review-diff.js',
+  },
+  {
+    source: 'web/src/review/review-lightbox.ts',
+    output: 'src/viewer/assets/review-lightbox.js',
+  },
+  {
+    source: 'web/src/review/review.ts',
+    output: 'src/viewer/assets/review.js',
+  },
 ];
 
 async function compileEntry(entry) {
