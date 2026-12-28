@@ -274,7 +274,7 @@ state "Paired Device Session" as Session {
 hide empty description
 
 state "Blocking (rev N)" as blocking
-[*] --> blocking : push --kind review --wait\nor wait <card-id> (card waiting)
+[*] --> blocking : push ~--kind review ~--wait\nor wait <card-id> (card waiting)
 blocking --> blocking : Defer\n(card moves to queue back)
 blocking --> completed : Complete Review\n(exit 0 + review_export)
 blocking --> dismissed : Dismiss\n(exit non-zero)
