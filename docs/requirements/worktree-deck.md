@@ -3,9 +3,10 @@ type: "Feature Specification"
 title: "Agent-Pushed Card Inbox, Essence Progress Deck, and Mobile PWA Requirements"
 description: "Prescriptive black-box requirements, actors, card lifecycle, system sequence diagrams, and external CLI/JSON contracts for lens deck, device pairing, lens card with blocking waiters, Waiting for You and Essence Progress PWA views, and isolated per-card review completion."
 id: "REQ-WORKTREE-DECK"
-status: "proposed"
+status: "accepted"
 tags: [requirements, specification, worktree-deck, cards, essence, pwa, pairing]
 generated: { by: "agent/thinker", at: "2026-12-28T19:20:00+08:00" }
+verified: { by: "human:sirius", at: "2026-12-29T00:50:26+08:00" }
 ---
 
 # Agent-Pushed Card Inbox, Essence Progress Deck, and Mobile PWA Requirements
