@@ -26,7 +26,7 @@ Shared domain vocabulary (**Deck gateway**, **Waiting for You**, **Essence Progr
 
 ```mermaid
 flowchart LR
-    Agent["Coding Agent (CLI)"] -->|"lens card push / wait / list / export"| CLI["lens CLI"]
+    Agent["Coding Agent (CLI)"] -->|"lens card push / wait / list / export / remove"| CLI["lens CLI"]
     Reviewer["Reviewer (Human)"] -->|"lens deck / pair / devices / revoke"| CLI
     CLI <-->|"local IPC"| Daemon["Per-User Lens Service"]
     Daemon <--> Store["Owner-Private External State"]
@@ -64,6 +64,7 @@ flowchart LR
 | `lens card push` | Fails closed on `stderr` instructing `lens deck` (`progress --wait` returns `not_waitable` first) (`D3`, `D6`). |
 | `lens card wait` | Applies `D6` precedence (returns `not_waitable`, `superseded`, or terminal outcome immediately; else exits non-zero with `service_stopped`). |
 | `lens card list` / `export` | Offline-capable; reads persisted state without starting service (`D3`). |
+| `lens card remove <progress-id> [--json]` | Offline-capable; updates persisted store directly (syncs live when running) (`D3`, `D8`). |
 
 ## 2. Prescriptive Rules & Example Mapping
 
@@ -102,7 +103,7 @@ flowchart LR
 
 ### D3: Agent-Pushed Card CLI (`lens card`) & Closed Kinds
 
-`lens card` must expose `push`, `wait`, `list`, and `export`.
+`lens card` must expose `push`, `wait`, `list`, `export`, and `remove`.
 
 - **Closed kinds & running gateway:** `push` must accept `--kind review` or `--kind progress` only; missing, unknown, or unsupported kinds (including `decision`) must fail closed on `stderr` with zero mutation. Except where `D6` Step 2 returns `not_waitable` immediately for `--kind progress --wait` (after `D6` Step 1 validates `--timeout`/`--revision`), pushing cross-kind flags (`--payload`/`--file` with `--kind review`; `--title`/`--base`/`--id`/`--project`/`--initiative`/`--summary`/positional `PATH` with `--kind progress`), missing/conflicting payload flags, or pushing while the deck gateway is stopped must fail closed on `stderr` with empty `stdout`.
 - **Payload bound:** Both `progress` JSON inputs (`--payload <json|->` or `--file <path>`, mutually exclusive) and the compact UTF-8 JSON encoding of `review` push metadata `{"title":...,"project":...,"initiative":...,"summary":...}` (with omitted optional fields encoded as `null`) must not exceed `65,536` bytes (`64 KiB`). Larger inputs must fail closed on `stderr` with an explicit size error and zero silent truncation.
@@ -118,6 +119,7 @@ flowchart LR
 - **Offline `list` & `export`:**
   - `lens card list [--kind review|progress] [--status waiting|completed|dismissed] [--json]` runs offline (zero daemon startup). `--status` with `--kind progress` must fail closed on `stderr`; `--status` without `--kind` filters to `review` cards with that status. `--json` emits `{"schema_version":1,"cards":[{...}]}`. `--kind progress` orders by `updated_at` desc, `project_id` asc, `initiative_id` asc; all other listings order by `queue_at` asc, `id` asc (using `created_at` for `progress` cards in mixed listings).
   - `lens card export <card-id> [--json | --markdown] [--include-resolved]` runs offline with mutually exclusive format flags (default: `--markdown`). For `review` cards, JSON emits `{"schema_version":1,"kind":"review","card":{...},"review_export":{...}}` reusing `REQ-REVIEW-WORKBENCH` `R7` schema v1: `completed` cards filter from their immutable persisted `published` comment snapshot (`resolved` excluded unless `--include-resolved` is set, never drifting from later cards); `waiting`/`dismissed` cards read `published` comments from the canonical review store (`$LENS_STATE_DIR` → `$XDG_STATE_HOME/lens/review` → `$HOME/.local/state/lens/review`; `draft` comments are **never** emitted). For `progress` cards, JSON emits `{"schema_version":1,"kind":"progress","card":{...}}` and `--include-resolved` must exit non-zero on `stderr`. Unknown `<card-id>`, conflicting flags, or corrupt state must exit non-zero on `stderr` with empty `stdout`.
+- **Offline/live `remove` (`progress` snapshots only):** `lens card remove <progress-id> [--json]` must validate the state directory (`D8`), remove the matching `progress` snapshot from persisted state (directly offline when stopped; via the running gateway with live multi-device sync and `D8` dual state-directory match when running), and must never silently auto-delete snapshots. Passing an unknown ID, malformed ID, or a `review` card ID must fail closed on `stderr` with empty `stdout` and zero mutation (`review` cards retire via **Complete Review** or **Dismiss**). Non-`--json` prints `<progress-id>`; `--json` emits `{"schema_version":1,"removed_id":"progress:<p>:<i>"}`. Re-pushing the same `(project_id, initiative_id)` later creates a fresh snapshot cleanly.
 
 - **Ex 3.1:** Pushing `--kind review --title "Review auth" --json` creates a `waiting` card (`revision: 1`) and prints `{"schema_version":1,"card":{...}}` with `id`, `revision`, and `status`.
 - **Ex 3.2:** Re-pushing `--id auth-spec` (omitting `--summary` previously set to `"old"`) while `waiting` on the same `(worktree, branch, base)` sets `revision: 2`, resets `summary` to `null`, and unblocks the `revision: 1` waiter with `superseded`.
@@ -126,6 +128,7 @@ flowchart LR
 - **Ex 3.5 (fail):** `--kind decision`, `--kind unknown`, extra top-level/alpha/item keys, invalid item status `"blocked"`, or malformed JSON exits non-zero on `stderr` keeping the prior snapshot intact.
 - **Ex 3.6 (fail):** A `70,000`-byte `--payload`/`--file` input or `review` metadata payload exits non-zero on `stderr` naming the `65,536`-byte limit without truncating or persisting.
 - **Ex 3.7:** After `lens stop`, `lens card export <review-id> --json` emits `published` comments only (never `draft`, excluding `resolved` unless `--include-resolved`); completing a card freezes its `published` comments for both default and `--include-resolved` exports. `--json --markdown`, `--kind progress --status waiting`, or `--include-resolved` on a `progress` card exits non-zero on `stderr` with empty `stdout`.
+- **Ex 3.8:** Running `lens card remove progress:lens:deck` (while running or offline after `lens stop`) drops it from `lens card list`, `lens deck status`, and **Essence Progress**; re-pushing creates a fresh snapshot. Passing an unknown ID, malformed ID, or a `review` card ID exits non-zero on `stderr` with empty `stdout` and zero mutation.
 
 ### D4: Calm Two-View Installable Mobile App
 
@@ -135,7 +138,7 @@ The deck must be installable as a standalone (full-screen, no browser chrome) we
 - Lens must never request notification permissions, display badges, register Web Push, or load external CDNs.
 - Two top-level tabs:
   - **`Waiting for You (N)`:** Lists only `waiting` `review` cards in queue order (`queue_at` asc, `id` asc; initialized to `created_at` and bumped when deferred) with title, optional project/initiative, kind, worktree/branch summary, timestamp, and `Open` / `Defer` / `Dismiss`. Empty state: `No cards waiting for you`.
-  - **`Essence Progress`:** Lists `progress` snapshots (`updated_at` desc, `project_id` asc, `initiative_id` asc) showing three closed alpha cards (**Requirements**, **Software System**, **Work**), each with `state` and `items` (`done`, `in_progress`, `pending`).
+  - **`Essence Progress`:** Lists `progress` snapshots (`updated_at` desc, `project_id` asc, `initiative_id` asc) showing three closed alpha cards (**Requirements**, **Software System**, **Work**), each with `state` and `items` (`done`, `in_progress`, `pending`), plus a **`Remove`** action that deletes the snapshot and updates all paired devices live without touching **Waiting for You**. Empty state: `No progress snapshots yet`. Unauthenticated removal must fail closed; authenticated removal of an unknown ID or `review` card ID must be rejected as not found with zero mutation.
 - All agent-supplied strings must render strictly as escaped text (never raw HTML/script). Narrow viewports (`<= 768px`) must use a single vertical column with zero document-level horizontal overflow; desktop (`> 768px`) stays clean with no side-by-side diffs.
 
 - **Ex 4.1:** Install metadata, icons, and the offline notice are reachable unauthenticated with zero secrets; after loading authenticated cards, offline browser storage holds zero card, API, or worktree content.
@@ -143,6 +146,7 @@ The deck must be installable as a standalone (full-screen, no browser chrome) we
 - **Ex 4.3:** With 0 `waiting` cards and 1 `progress` snapshot, `Waiting for You (0)` shows `No cards waiting for you` while `Essence Progress` stays populated.
 - **Ex 4.4 (fail safety):** A `progress` label containing `<script>alert(1)</script>` renders literally with zero script execution.
 - **Ex 4.5:** At `390x844`, both views have `scrollWidth <= innerWidth`; when the host is unreachable, the app shows the offline notice without reload loops.
+- **Ex 4.6:** Clicking **`Remove`** on the last progress snapshot deletes it live across paired devices, shows `No progress snapshots yet`, and leaves **Waiting for You** unchanged; unauthenticated removal fails closed and targeting a `review` card ID or unknown ID fails with zero mutation.
 
 ### D5: Card Lifecycle & Isolated Per-Card Review Workbench
 
@@ -193,7 +197,7 @@ Short-lived commands (`lens card push` without `--wait`, `lens deck`, `lens <pat
 
 ### D7: Live Multi-Device Sync & Resilience
 
-All card pushes, in-place revision bumps, queue reorders (**Defer**), card resolutions (**Complete Review** / **Dismiss**), and progress snapshot updates must propagate live to every connected paired device without manual reload and without clobbering open unsaved draft editors inside a card review view.
+All card pushes, in-place revision bumps, queue reorders (**Defer**), card resolutions (**Complete Review** / **Dismiss**), and progress snapshot updates or removals must propagate live to every connected paired device without manual reload and without clobbering open unsaved draft editors inside a card review view.
 
 - Brief disconnects or host sleep must keep the visible deck usable and reconcile missed updates on reconnect without reload loops.
 - Unauthenticated live update connections must fail closed; revoking a paired device must immediately close its active live update stream (`D2`).
@@ -208,7 +212,7 @@ Lens must never write inside any target worktree or `.git/`.
 
 - Deck state (cards, progress snapshots, `last_pairing_origin`, and salted device session hashes) must live in an owner-private directory (`0700` dir, `0600` files) resolved strictly in order: (1) `$LENS_STATE_DIR/deck`, (2) `$XDG_STATE_HOME/lens/deck`, (3) `$HOME/.local/state/lens/deck`.
 - Any resolved deck state path whose canonical location (or nearest existing ancestor) equals or lies inside **any** Git worktree or `.git` common directory must fail loudly on `stderr` with zero fallback.
-- Every gateway-bound command (`lens deck`, `lens deck pair`, `lens deck status` when running, `lens deck revoke` when running, `lens card push`, and blocking `lens card wait`) must validate its resolved deck state directory against this rule and, if a deck gateway is already running against a *different* canonical deck state directory **or** a *different* canonical review store directory (`$LENS_STATE_DIR` → `$XDG_STATE_HOME/lens/review` → `$HOME/.local/state/lens/review`), must fail loudly on `stderr` naming the mismatch and instructing `lens stop` rather than reusing the mismatched gateway.
+- Every gateway-bound command (`lens deck`, `lens deck pair`, `lens deck status` when running, `lens deck revoke` when running, `lens card push`, `lens card remove` when running, and blocking `lens card wait`) must validate its resolved deck state directory against this rule and, if a deck gateway is already running against a *different* canonical deck state directory **or** a *different* canonical review store directory (`$LENS_STATE_DIR` → `$XDG_STATE_HOME/lens/review` → `$HOME/.local/state/lens/review`), must fail loudly on `stderr` naming the mismatch and instructing `lens stop` rather than reusing the mismatched gateway.
 - Unwritable, unsecurable, or corrupt JSON state must fail loudly without truncating persisted files.
 - Device sessions, cards, and progress snapshots must survive `lens stop` and restart; in-memory pairing codes clear on `lens stop`. `lens stop` must close all live update streams, unblock waiters (`service_stopped`), and finish atomic writes concurrently within `1000ms`.
 
@@ -311,3 +315,4 @@ sequenceDiagram
 | `OC-DK-6` | `list_cards(kind?, status?)` & `export_card(card_id, format?, include_resolved?)` | Readable state; mutually exclusive format flags (`D3`). | Offline deterministic listing or card outcome + `published` comments only. | Per `D3`, `D8`. |
 | `OC-DK-7` | `resolve_card(session, card_id, action, revision, snapshot_id?)` | Valid paired session (`D2`); `waiting` `review` card; matching `revision`; `snapshot_id` required for `complete` (`D5`). | `complete` sets `resolved_at`/`updated_at`, publishes drafts (or 0-comment approval), freezes full `published` snapshot, notifies devices live, and emits default `review_export` to waiters; `defer` updates `queue_at`/`updated_at`, keeps `waiting`, drafts, and waiters intact, and notifies devices to reorder; `dismiss` sets `resolved_at`/`updated_at`, keeps drafts unpublished, notifies devices live, and unblocks waiters with `dismissed`. | Per `D2`, `D5`, `D8`. |
 | `OC-DK-8` | `stream_deck_updates(session)` | Valid paired session (`D2`). | Streams live card/progress updates and reconnect reconciliation; closes on revoke or `1000ms` stop. | Per `D2`, `D8`. |
+| `OC-DK-9` | `remove_progress_card(session_or_cli, progress_id)` | Valid paired session (`D2`, UI) or validated state dir (`D8`, CLI, plus dual state-dir match when gateway running); existing `progress:*` ID (`D3`, `D4`). | Deletes the `progress` snapshot from persisted state, broadcasts live removal when gateway is running, and leaves **Waiting for You** unchanged. | Per `D2`, `D3`, `D4`, `D8`. |

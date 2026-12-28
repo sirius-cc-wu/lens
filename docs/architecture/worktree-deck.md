@@ -30,9 +30,9 @@ generated: { by: "agent/thinker", at: "2026-12-28T19:20:00+08:00" }
 ## 3. Internal HTTP/SSE Routes & Card Review Mount (`D5`, `D7`)
 
 - `GET /deck/cards` serves the current deck cards and progress snapshots for the authenticated session.
-- `GET /deck/events` streams Server-Sent Events (`card_pushed`, `card_updated` on in-place revision bump or **Defer** reorder, `card_resolved`, `progress_updated`, and `resync` on lag/reconnect) with periodic keepalives and `Cache-Control: no-store`; revoking a device closes its active SSE stream immediately.
+- `GET /deck/events` streams Server-Sent Events (`card_pushed`, `card_updated` on in-place revision bump or **Defer** reorder, `card_resolved`, `progress_updated`, `progress_removed`, and `resync` on lag/reconnect) with periodic keepalives and `Cache-Control: no-store`; revoking a device closes its active SSE stream immediately.
 - `/cards/<id>/...` mounts the cookie-authenticated review workbench scoped to that card's push-time `(worktree, base, branch)` context (zero `?token=` query parameters; overrides `R9.2` branch-switch context reload; renders an inline unavailable-worktree or branch-mismatch notice with `Defer` and `Dismiss` intact and zero wrong-branch files if deleted or branch-switched before open or across restart).
-- Unknown IDs and non-`review` card IDs (including `progress:<project_id>:<initiative_id>`) on `/cards/<id>/...` or card resolution routes must return `HTTP 401` unauthenticated and `HTTP 404` authenticated.
+- Unknown IDs and non-`review` card IDs (including `progress:<project_id>:<initiative_id>`) on `/cards/<id>/...` or card resolution routes must return `HTTP 401` unauthenticated and `HTTP 404` authenticated; removing an unknown or `review` card ID via progress removal must likewise return `HTTP 401` unauthenticated and `HTTP 404` authenticated.
 - Stale `revision`, missing/unknown/evicted/cross-branch `snapshot_id` on `complete`, branch switch on `complete`, unreadable/deleted worktree on `complete`, or mutating any terminal card must return `HTTP 409`.
 
 ## 4. Frontend Language & Checked-In Bundle Boundary
