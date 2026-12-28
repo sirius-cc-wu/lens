@@ -221,7 +221,9 @@ Lens must never write inside any target worktree or `.git/`.
 - **Ex 8.3 (fail):** `LENS_STATE_DIR` inside any Git worktree, read-only, pointing at corrupt JSON, or mismatched against a running gateway's active deck state dir or review store dir (for example, gateway started under `XDG_STATE_HOME=/tmp/xdg` and caller passing `LENS_STATE_DIR=/tmp/xdg/lens`) exits non-zero on `stderr` with zero repo writes and zero truncation.
 - **Ex 8.4:** With open live streams and an active `lens card wait`, `lens stop` completes within `1000ms` unblocking the waiter with `service_stopped`.
 
-## 3. Black-Box Card State Lifecycle
+## 3. Black-Box State Lifecycles
+
+### 3.1 Review Card Lifecycle (`D3`, `D5`)
 
 ```plantuml
 @startuml
@@ -234,6 +236,65 @@ waiting --> completed : Complete Review\n(publish drafts or 0-comment approval)
 waiting --> dismissed : Dismiss\n(drafts stay unpublished)
 completed --> [*]
 dismissed --> [*]
+@enduml
+```
+
+### 3.2 Pairing Code & Device Session Lifecycle (`D2`)
+
+```plantuml
+@startuml
+hide empty description
+
+state "Pairing Code (one-time, 300s TTL)" as Code {
+  state "Active (Unused)" as code_active
+  [*] --> code_active : lens deck pair
+  code_active --> code_active : open pairing link\n(does not consume)
+  code_active --> consumed : submit valid code\n(creates paired session;\nreplay denied)
+  code_active --> expired : 300s TTL elapsed\n(submit denied)
+  code_active --> cleared : lens stop\n(invalidated)
+  consumed --> [*]
+  expired --> [*]
+  cleared --> [*]
+}
+
+state "Paired Device Session" as Session {
+  state "Active (Paired)" as session_active
+  [*] --> session_active : code consumed
+  session_active --> session_active : lens stop / restart\n(persists across restart)
+  session_active --> revoked : lens deck revoke\n(closes live stream immediately;\nrequests denied)
+  revoked --> [*]
+}
+@enduml
+```
+
+### 3.3 Blocking Waiter Lifecycle (`D6`)
+
+```plantuml
+@startuml
+hide empty description
+
+state "Blocking (rev N)" as blocking
+[*] --> blocking : push --kind review --wait\nor wait <card-id> (card waiting)
+blocking --> blocking : Defer\n(card moves to queue back)
+blocking --> completed : Complete Review\n(exit 0 + review_export)
+blocking --> dismissed : Dismiss\n(exit non-zero)
+blocking --> superseded : re-push same ID rev N+1\n(exit non-zero)
+blocking --> timeout : --timeout elapsed\n(exit non-zero, card stays waiting)
+blocking --> service_stopped : lens stop within 1000ms\n(exit non-zero, resumable after restart)
+completed --> [*]
+dismissed --> [*]
+superseded --> [*]
+timeout --> [*]
+service_stopped --> [*]
+
+note right of blocking
+  Immediate non-blocking outcomes
+  on wait <card-id> (D6 precedence):
+  - progress:* -> not_waitable
+  - rev N < card.revision -> superseded
+  - card already terminal -> completed / dismissed
+  - gateway stopped while waiting -> service_stopped
+end note
 @enduml
 ```
 
@@ -310,4 +371,4 @@ Only the two multi-entity atomic SSD operations carry explicit contracts below; 
 | ID | Operation | Source / SSD | Preconditions | Postconditions | Failures |
 |---|---|---|---|---|---|
 | `OC-DK-1` | `push_card(kind, payload, id?, wait?, timeout?)` | `SSD-DK-2`, `SSD-DK-3` (`D3`, `D6`) | Running gateway (except `progress --wait`); closed kind; `<= 65,536` B (`progress` JSON or compact `review` metadata JSON); valid worktree/base or strict 3-alpha JSON; no second `waiting` card for same `(worktree, branch)`; `--wait` only on `review` (`D3`, `D6`). | Persists `waiting` `review` card (in-place `--id` replace resets omitted optional fields to `null`) or upserts `progress`; blocks if `--wait`. | Per `D3`, `D6`, `D8`. |
-| `OC-DK-2` | `resolve_card(session, card_id, action, revision, snapshot_id?)` | `SSD-DK-2`, Section 3 Lifecycle (`D5`, `D6`) | Valid paired session (`D2`); `waiting` `review` card; matching `revision`; `snapshot_id` required for `complete` (`D5`). | `complete` sets `resolved_at`/`updated_at`, publishes drafts (or 0-comment approval), freezes full `published` snapshot, notifies devices live, and emits default `review_export` to waiters; `defer` updates `queue_at`/`updated_at`, keeps `waiting`, drafts, and waiters intact, and notifies devices to reorder; `dismiss` sets `resolved_at`/`updated_at`, keeps drafts unpublished, notifies devices live, and unblocks waiters with `dismissed`. | Per `D2`, `D5`, `D8`. |
+| `OC-DK-2` | `resolve_card(session, card_id, action, revision, snapshot_id?)` | `SSD-DK-2`, Section 3.1 (`D5`, `D6`) | Valid paired session (`D2`); `waiting` `review` card; matching `revision`; `snapshot_id` required for `complete` (`D5`). | `complete` sets `resolved_at`/`updated_at`, publishes drafts (or 0-comment approval), freezes full `published` snapshot, notifies devices live, and emits default `review_export` to waiters; `defer` updates `queue_at`/`updated_at`, keeps `waiting`, drafts, and waiters intact, and notifies devices to reorder; `dismiss` sets `resolved_at`/`updated_at`, keeps drafts unpublished, notifies devices live, and unblocks waiters with `dismissed`. | Per `D2`, `D5`, `D8`. |
