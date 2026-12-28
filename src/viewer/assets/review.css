@@ -48,6 +48,8 @@ body { margin: 0; background: #f4f1ea; color: #1d2826; font-family: Georgia, ser
 .review-banner-btn, .review-mark-btn, .review-mark-file-btn { padding: .28rem .65rem; border: 1px solid #8f897d; border-radius: 3px; background: #fffdf8; color: #1d2826; font-family: system-ui, sans-serif; font-size: .78rem; font-weight: 600; cursor: pointer; }
 .review-banner-btn-primary { background: #1d2826; border-color: #1d2826; color: #fffdf8; }
 .review-mark-btn:disabled, .review-mark-file-btn:disabled { opacity: .6; cursor: default; }
+.review-mark-btn[aria-pressed="true"], .review-mark-file-btn[aria-pressed="true"] { background: #23633c; border-color: #23633c; color: #fffdf8; }
+.review-mark-btn[aria-pressed="true"]::before, .review-mark-file-btn[aria-pressed="true"]::before { content: "\2713 " / ""; }
 .review-section { position: relative; margin: 0 0 1.25rem; padding: .5rem .75rem .25rem; border-left: 4px solid transparent; }
 .review-section[data-base-status="unchanged"] { opacity: 1; }
 .review-section[data-base-status="modified"] { border-left-color: #2b6cb0; }
