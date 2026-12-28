@@ -221,11 +221,14 @@ Lens must never write inside any target worktree or `.git/`.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> waiting: push --kind review
-    waiting --> waiting: re-push same --id (new revision, old waiter superseded)
-    waiting --> waiting: Defer (move to back of Waiting for You, waiter keeps waiting)
-    waiting --> completed: Complete Review (publish drafts or 0-comment approval)
-    waiting --> dismissed: Dismiss (drafts stay unpublished)
+    [*] --> waiting: push review card
+    waiting --> waiting: re-push same ID or Defer
+    note right of waiting
+        re-push same ID: revision + 1, prior waiter superseded
+        Defer: move to back of queue, waiter keeps waiting
+    end note
+    waiting --> completed: Complete Review (publish drafts)
+    waiting --> dismissed: Dismiss (keep drafts unpublished)
     completed --> [*]
     dismissed --> [*]
 ```
