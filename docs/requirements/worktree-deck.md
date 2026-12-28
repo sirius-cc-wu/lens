@@ -24,6 +24,8 @@ Provenance: [`PROP-AGENT-PUSHED-CARD-INBOX`](../proposals/agent-pushed-card-inbo
 
 Shared domain vocabulary (**Deck gateway**, **Waiting for You**, **Essence Progress**, **Actionable card**, **Progress snapshot**, **Pairing code**, **Paired device session**, **Bare origin**, **Waiter**, **Terminal outcome**, **Pull-based inbox**, and **Owner-private external state**) is defined in [`docs/glossary.md`](../glossary.md).
 
+### System Boundary
+
 ```mermaid
 flowchart LR
     Agent["Coding Agent (CLI)"] -->|"lens card push / wait / list / export / remove"| CLI["lens CLI"]
