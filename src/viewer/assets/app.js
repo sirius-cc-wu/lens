@@ -8,52 +8,51 @@
     media.renderMath(document);
     media.renderMermaid(document, { idPrefix: "mermaid-svg" });
   }
-  var documentView = document.querySelector("[data-document-id][data-document-revision]");
-  if (documentView) {
-    const documentId = documentView.dataset.documentId ?? "";
-    const sessionToken = documentView.dataset.sessionToken;
-    const revision = documentView.dataset.documentRevision;
-    let reloading = false;
-    window.setInterval(async () => {
-      try {
-        const tokenParam = sessionToken ? `?token=${encodeURIComponent(sessionToken)}` : "";
-        const response = await fetch(`/revisions/${encodeURIComponent(documentId)}${tokenParam}`, { cache: "no-store" });
-        if (!response.ok) return;
-        const currentRevision = await response.text();
-        if (currentRevision !== revision && !reloading) {
-          reloading = true;
-          window.location.reload();
-        }
-      } catch {
-        return;
-      }
-    }, 500);
-  }
-  var sourceView = document.querySelector("[data-source-path][data-source-revision]");
-  if (sourceView) {
-    const sourcePath = sourceView.dataset.sourcePath ?? "";
-    const sessionToken = sourceView.dataset.sessionToken;
-    const revision = sourceView.dataset.sourceRevision;
+  function startRevisionPoller(endpoint, sessionToken, initialRevision, useInFlightGuard) {
     let reloading = false;
     let inFlight = false;
     window.setInterval(async () => {
-      if (reloading || inFlight) return;
-      inFlight = true;
+      if (useInFlightGuard) {
+        if (reloading || inFlight) return;
+        inFlight = true;
+      }
       try {
         const tokenParam = sessionToken ? `?token=${encodeURIComponent(sessionToken)}` : "";
-        const response = await fetch(`/source-revisions/${encodeURIComponent(sourcePath)}${tokenParam}`, { cache: "no-store" });
+        const response = await fetch(`${endpoint}${tokenParam}`, { cache: "no-store" });
         if (!response.ok) return;
         const currentRevision = await response.text();
-        if (currentRevision !== revision && !reloading) {
+        if (currentRevision !== initialRevision && !reloading) {
           reloading = true;
           window.location.reload();
         }
       } catch {
         return;
       } finally {
-        inFlight = false;
+        if (useInFlightGuard) {
+          inFlight = false;
+        }
       }
     }, 500);
+  }
+  var documentView = document.querySelector("[data-document-id][data-document-revision]");
+  if (documentView) {
+    const documentId = documentView.dataset.documentId ?? "";
+    startRevisionPoller(
+      `/revisions/${encodeURIComponent(documentId)}`,
+      documentView.dataset.sessionToken,
+      documentView.dataset.documentRevision,
+      false
+    );
+  }
+  var sourceView = document.querySelector("[data-source-path][data-source-revision]");
+  if (sourceView) {
+    const sourcePath = sourceView.dataset.sourcePath ?? "";
+    startRevisionPoller(
+      `/source-revisions/${encodeURIComponent(sourcePath)}`,
+      sourceView.dataset.sessionToken,
+      sourceView.dataset.sourceRevision,
+      true
+    );
   }
   function highlightSourceRange() {
     for (const row of document.querySelectorAll(".source-table tr.source-line-targeted")) {

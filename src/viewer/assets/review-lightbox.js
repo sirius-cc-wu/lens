@@ -1,36 +1,8 @@
 // Generated from web/src/review/review-lightbox.ts by npm run web:build — do not edit directly.
 "use strict";
 (() => {
-  // web/src/review/review-lightbox.ts
-  var MIN_SCALE = 0.5;
-  var MAX_SCALE = 6;
-  var ZOOM_STEP = 1.25;
-  var STAGE_PADDING = 24;
-  var DRAG_THRESHOLD_PX = 3;
+  // web/src/review/lightbox/svg-prep.ts
   var cloneSeq = 0;
-  var activeRoot = null;
-  var observer = null;
-  var overlay = null;
-  var activeTrigger = null;
-  var activeKind = "";
-  var placeholder = null;
-  var savedStyleCssText = "";
-  var intrinsicWidth = 600;
-  var intrinsicHeight = 400;
-  var baseWidth = 600;
-  var baseHeight = 400;
-  var scale = 1;
-  var tx = 0;
-  var ty = 0;
-  var isOpen = false;
-  var didDrag = false;
-  var pointerDownOnBackdrop = false;
-  var dragStart = null;
-  var pinchState = null;
-  var activePointers = /* @__PURE__ */ new Map();
-  function clamp(value, min, max) {
-    return Math.min(max, Math.max(min, value));
-  }
   function isDiagramElement(el) {
     return el instanceof HTMLImageElement || el instanceof SVGSVGElement;
   }
@@ -52,9 +24,9 @@
     el.removeAttribute("aria-label");
     el.classList.remove("review-diagram-zoomable");
   }
-  function syncTrigger(el) {
+  function syncTrigger(el, isExcluded) {
     if (!isDiagramElement(el)) return;
-    if (overlay && overlay.backdrop.contains(el)) return;
+    if (isExcluded && isExcluded(el)) return;
     if (el.dataset && el.dataset.diagramReady === "1") {
       const label = resolveDiagramLabel(el);
       el.setAttribute("tabindex", "0");
@@ -65,48 +37,16 @@
       clearTriggerPresentation(el);
     }
   }
-  function syncSubtree(scope) {
+  function syncSubtree(scope, isExcluded) {
     if (!scope || scope.nodeType !== 1) return;
     if (isDiagramElement(scope)) {
-      syncTrigger(scope);
+      syncTrigger(scope, isExcluded);
     }
     if (!(scope instanceof Element)) return;
     const candidates = scope.querySelectorAll("[data-diagram-ready], .review-diagram-zoomable");
     for (const el of candidates) {
-      syncTrigger(el);
+      syncTrigger(el, isExcluded);
     }
-  }
-  function handleMutations(mutations) {
-    for (const mutation of mutations) {
-      if (mutation.type === "attributes") {
-        syncTrigger(mutation.target);
-      } else if (mutation.type === "childList") {
-        for (const node of mutation.addedNodes) {
-          if (node.nodeType === 1) syncSubtree(node);
-        }
-      }
-    }
-  }
-  function findReadyTrigger(target) {
-    if (!activeRoot || !(target instanceof Element) || typeof target.closest !== "function") {
-      return null;
-    }
-    const trigger = target.closest('[data-diagram-ready="1"]');
-    if (!trigger || !activeRoot.contains(trigger) || !isDiagramElement(trigger)) return null;
-    return trigger;
-  }
-  function handleRootClick(event) {
-    const trigger = findReadyTrigger(event.target);
-    if (!trigger) return;
-    event.preventDefault();
-    open(trigger);
-  }
-  function handleRootKeydown(event) {
-    if (event.key !== "Enter" && event.key !== " ") return;
-    const trigger = findReadyTrigger(event.target);
-    if (!trigger) return;
-    event.preventDefault();
-    open(trigger);
   }
   function rewriteUrlRefs(value, idMap) {
     return value.replace(/url\(\s*(['"]?)#([^'")\s]+)\1\s*\)/g, (match, quote, id) => {
@@ -190,6 +130,71 @@
     clone.setAttribute("width", "100%");
     clone.setAttribute("height", "100%");
     return clone;
+  }
+
+  // web/src/review/review-lightbox.ts
+  var MIN_SCALE = 0.5;
+  var MAX_SCALE = 6;
+  var ZOOM_STEP = 1.25;
+  var STAGE_PADDING = 24;
+  var DRAG_THRESHOLD_PX = 3;
+  var activeRoot = null;
+  var observer = null;
+  var overlay = null;
+  var activeTrigger = null;
+  var activeKind = "";
+  var placeholder = null;
+  var savedStyleCssText = "";
+  var intrinsicWidth = 600;
+  var intrinsicHeight = 400;
+  var baseWidth = 600;
+  var baseHeight = 400;
+  var scale = 1;
+  var tx = 0;
+  var ty = 0;
+  var isOpen = false;
+  var didDrag = false;
+  var pointerDownOnBackdrop = false;
+  var dragStart = null;
+  var pinchState = null;
+  var activePointers = /* @__PURE__ */ new Map();
+  function clamp(value, min, max) {
+    return Math.min(max, Math.max(min, value));
+  }
+  function isInsideOverlay(el) {
+    return Boolean(overlay && overlay.backdrop.contains(el));
+  }
+  function handleMutations(mutations) {
+    for (const mutation of mutations) {
+      if (mutation.type === "attributes") {
+        syncTrigger(mutation.target, isInsideOverlay);
+      } else if (mutation.type === "childList") {
+        for (const node of mutation.addedNodes) {
+          if (node.nodeType === 1) syncSubtree(node, isInsideOverlay);
+        }
+      }
+    }
+  }
+  function findReadyTrigger(target) {
+    if (!activeRoot || !(target instanceof Element) || typeof target.closest !== "function") {
+      return null;
+    }
+    const trigger = target.closest('[data-diagram-ready="1"]');
+    if (!trigger || !activeRoot.contains(trigger) || !isDiagramElement(trigger)) return null;
+    return trigger;
+  }
+  function handleRootClick(event) {
+    const trigger = findReadyTrigger(event.target);
+    if (!trigger) return;
+    event.preventDefault();
+    open(trigger);
+  }
+  function handleRootKeydown(event) {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    const trigger = findReadyTrigger(event.target);
+    if (!trigger) return;
+    event.preventDefault();
+    open(trigger);
   }
   function createButton(text, label, dataAttr) {
     const button = document.createElement("button");
@@ -479,7 +484,7 @@
     placeholder = null;
     savedStyleCssText = "";
     if (triggerToFocus && triggerToFocus.isConnected) {
-      syncTrigger(triggerToFocus);
+      syncTrigger(triggerToFocus, isInsideOverlay);
       if (typeof triggerToFocus.focus === "function") {
         triggerToFocus.focus({ preventScroll: true });
       }
@@ -499,7 +504,7 @@
   function attach(docRoot) {
     if (!docRoot) return;
     if (activeRoot === docRoot) {
-      syncSubtree(docRoot);
+      syncSubtree(docRoot, isInsideOverlay);
       return;
     }
     detach();
@@ -515,12 +520,12 @@
         attributeFilter: ["data-diagram-ready"]
       });
     }
-    syncSubtree(activeRoot);
+    syncSubtree(activeRoot, isInsideOverlay);
   }
   function enhanceDocument(root) {
     const scope = root || activeRoot;
     if (scope instanceof Node) {
-      syncSubtree(scope);
+      syncSubtree(scope, isInsideOverlay);
     }
   }
   window.LensReviewLightbox = { attach, enhanceDocument, close };

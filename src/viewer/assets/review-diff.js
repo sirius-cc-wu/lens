@@ -1,17 +1,7 @@
 // Generated from web/src/review/review-diff.ts by npm run web:build — do not edit directly.
 "use strict";
 (() => {
-  // web/src/review/review-diff.ts
-  var preservation = window.LensReviewPreservation || null;
-  var ui = window.LensReviewUi || null;
-  var bridge = null;
-  var currentComparison = null;
-  var currentDocRoot = null;
-  var changedOnly = false;
-  var lastChangedKey = "";
-  var restartChangedCursor = false;
-  var preferredSourceMode = null;
-  var sourceState = null;
+  // web/src/review/diff/diff-render.ts
   function readEmbeddedComparison() {
     const el = document.getElementById("review-base-comparison");
     if (!el) return null;
@@ -43,14 +33,6 @@
       activeChangedCount,
       totalDiffCount: activeChangedCount + removedCount
     };
-  }
-  function readStickyOffset() {
-    if (preservation && typeof preservation.readStickyOffset === "function") {
-      return preservation.readStickyOffset(96);
-    }
-    const raw = window.getComputedStyle(document.documentElement).getPropertyValue("--review-sticky-offset");
-    const parsed = Number.parseFloat(raw);
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : 96;
   }
   function clearDiffArtifacts(root) {
     if (!root) return;
@@ -167,6 +149,93 @@
     wrap.appendChild(table);
     return wrap;
   }
+  function buildRemovedSectionsDisclosure(removedSections) {
+    const details = document.createElement("details");
+    details.className = "review-removed-sections";
+    details.dataset.removedSections = "1";
+    details.dataset.detailsKey = "review-removed-sections";
+    const summary = document.createElement("summary");
+    summary.className = "review-removed-sections-summary";
+    summary.textContent = `Removed sections from base (${removedSections.length})`;
+    details.appendChild(summary);
+    const list = document.createElement("div");
+    list.className = "review-removed-sections-list";
+    for (const removed of removedSections) {
+      const item = document.createElement("article");
+      item.className = "review-removed-section-item";
+      const heading = document.createElement("h3");
+      heading.className = "review-removed-section-title";
+      const pathParts = Array.isArray(removed.heading_path) ? removed.heading_path : [];
+      const baseTitle = pathParts.length > 0 ? pathParts.join(" > ") : removed.title || "Preamble";
+      heading.textContent = removed.occurrence > 0 ? `${baseTitle} (#${removed.occurrence + 1})` : baseTitle;
+      item.appendChild(heading);
+      const pre = document.createElement("pre");
+      pre.className = "review-removed-section-markdown";
+      pre.textContent = removed.markdown || "";
+      item.appendChild(pre);
+      list.appendChild(item);
+    }
+    details.appendChild(list);
+    return details;
+  }
+  function removeHeaderControls(metaWrap) {
+    if (!metaWrap) return;
+    for (const node of metaWrap.querySelectorAll(
+      "[data-changed-only-toggle], [data-next-changed-btn], [data-source-view-controls]"
+    )) {
+      node.remove();
+    }
+  }
+  function tagFullSourceRows(fullTable, changedLineSet) {
+    let maxLine = 0;
+    for (const row of fullTable.querySelectorAll('tbody tr.source-line[id^="L"]')) {
+      const lineStr = row.id.slice(1);
+      const parsed = Number.parseInt(lineStr, 10);
+      if (!Number.isFinite(parsed) || parsed < 1) continue;
+      row.dataset.commentableLine = lineStr;
+      if (changedLineSet && changedLineSet.has(parsed)) {
+        row.dataset.lineChanged = "1";
+        row.classList.add("source-line-changed");
+      }
+      if (parsed > maxLine) maxLine = parsed;
+    }
+    return maxLine;
+  }
+  function buildSourceDiffTable(hunks) {
+    const table = document.createElement("table");
+    table.className = "source-table review-diff-table review-source-diff-table";
+    table.dataset.sourceViewMode = "diff";
+    const tbody = document.createElement("tbody");
+    const diffLineSet = appendUnifiedHunkRows(tbody, hunks, { commentable: true });
+    table.appendChild(tbody);
+    return { table, diffLineSet };
+  }
+  function clearTargetedRows(table) {
+    if (!table) return;
+    for (const row of table.querySelectorAll("tr.source-line-targeted")) {
+      row.classList.remove("source-line-targeted");
+    }
+  }
+
+  // web/src/review/review-diff.ts
+  var preservation = window.LensReviewPreservation || null;
+  var ui = window.LensReviewUi || null;
+  var bridge = null;
+  var currentComparison = null;
+  var currentDocRoot = null;
+  var changedOnly = false;
+  var lastChangedKey = "";
+  var restartChangedCursor = false;
+  var preferredSourceMode = null;
+  var sourceState = null;
+  function readStickyOffset() {
+    if (preservation && typeof preservation.readStickyOffset === "function") {
+      return preservation.readStickyOffset(96);
+    }
+    const raw = window.getComputedStyle(document.documentElement).getPropertyValue("--review-sticky-offset");
+    const parsed = Number.parseFloat(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 96;
+  }
   function toggleSectionDiff(sectionEl, button, hunks) {
     const bodyEl = sectionEl.querySelector(":scope > .review-section-body");
     if (!bodyEl) return;
@@ -209,35 +278,6 @@
     });
     return button;
   }
-  function buildRemovedSectionsDisclosure(removedSections) {
-    const details = document.createElement("details");
-    details.className = "review-removed-sections";
-    details.dataset.removedSections = "1";
-    details.dataset.detailsKey = "review-removed-sections";
-    const summary = document.createElement("summary");
-    summary.className = "review-removed-sections-summary";
-    summary.textContent = `Removed sections from base (${removedSections.length})`;
-    details.appendChild(summary);
-    const list = document.createElement("div");
-    list.className = "review-removed-sections-list";
-    for (const removed of removedSections) {
-      const item = document.createElement("article");
-      item.className = "review-removed-section-item";
-      const heading = document.createElement("h3");
-      heading.className = "review-removed-section-title";
-      const pathParts = Array.isArray(removed.heading_path) ? removed.heading_path : [];
-      const baseTitle = pathParts.length > 0 ? pathParts.join(" > ") : removed.title || "Preamble";
-      heading.textContent = removed.occurrence > 0 ? `${baseTitle} (#${removed.occurrence + 1})` : baseTitle;
-      item.appendChild(heading);
-      const pre = document.createElement("pre");
-      pre.className = "review-removed-section-markdown";
-      pre.textContent = removed.markdown || "";
-      item.appendChild(pre);
-      list.appendChild(item);
-    }
-    details.appendChild(list);
-    return details;
-  }
   function applyChangedOnlyState() {
     if (currentDocRoot) {
       currentDocRoot.classList.toggle("is-changed-only", changedOnly);
@@ -271,44 +311,6 @@
     restartChangedCursor = false;
     lastChangedKey = target.dataset.sectionKey || "";
     ui.scrollToSectionTarget(target, stickyOffset, bridge && bridge.beginProgrammaticScroll);
-  }
-  function removeHeaderControls(metaWrap) {
-    if (!metaWrap) return;
-    for (const node of metaWrap.querySelectorAll(
-      "[data-changed-only-toggle], [data-next-changed-btn], [data-source-view-controls]"
-    )) {
-      node.remove();
-    }
-  }
-  function tagFullSourceRows(fullTable, changedLineSet) {
-    let maxLine = 0;
-    for (const row of fullTable.querySelectorAll('tbody tr.source-line[id^="L"]')) {
-      const lineStr = row.id.slice(1);
-      const parsed = Number.parseInt(lineStr, 10);
-      if (!Number.isFinite(parsed) || parsed < 1) continue;
-      row.dataset.commentableLine = lineStr;
-      if (changedLineSet && changedLineSet.has(parsed)) {
-        row.dataset.lineChanged = "1";
-        row.classList.add("source-line-changed");
-      }
-      if (parsed > maxLine) maxLine = parsed;
-    }
-    return maxLine;
-  }
-  function buildSourceDiffTable(hunks) {
-    const table = document.createElement("table");
-    table.className = "source-table review-diff-table review-source-diff-table";
-    table.dataset.sourceViewMode = "diff";
-    const tbody = document.createElement("tbody");
-    const diffLineSet = appendUnifiedHunkRows(tbody, hunks, { commentable: true });
-    table.appendChild(tbody);
-    return { table, diffLineSet };
-  }
-  function clearTargetedRows(table) {
-    if (!table) return;
-    for (const row of table.querySelectorAll("tr.source-line-targeted")) {
-      row.classList.remove("source-line-targeted");
-    }
   }
   function updateSourceTogglePressed() {
     if (!sourceState || !sourceState.toggleEl) return;
