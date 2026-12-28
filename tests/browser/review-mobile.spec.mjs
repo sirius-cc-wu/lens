@@ -442,6 +442,8 @@ for (const viewport of [
     await expect(bottomAdd).toBeVisible();
     await expect(footerMark).toHaveText("Mark Reviewed");
     await expect(footerMark).toHaveAttribute("aria-pressed", "false");
+    const unreviewedBg = await footerMark.evaluate((el) => getComputedStyle(el).backgroundColor);
+    expect(unreviewedBg).not.toBe("rgb(35, 99, 60)");
     await expect(topPill).toHaveText("Unreviewed");
 
     const topAddBox = await topAdd.boundingBox();
@@ -510,6 +512,26 @@ for (const viewport of [
     await expect(topPill).toHaveText("Reviewed");
     await expect(footerMark).toHaveText("Mark Unreviewed");
     await expect(footerMark).toHaveAttribute("aria-pressed", "true");
+    await expect(footerMark).toHaveCSS("background-color", "rgb(35, 99, 60)");
+    const footerBeforeContent = await footerMark.evaluate(
+      (el) => getComputedStyle(el, "::before").content,
+    );
+    expect(footerBeforeContent).toContain("\u2713");
+    await expect(
+      page.getByRole("button", { name: "Mark Unreviewed", exact: true }),
+    ).toBeVisible();
+
+    const deepDetailsMark = page.locator(
+      'section.review-section[data-section-key*="Deep Details"] [data-mark-section]',
+    );
+    await deepDetailsMark.click();
+    const fileMark = page.locator("[data-mark-file-reviewed]");
+    await expect(fileMark).toHaveAttribute("aria-pressed", "true");
+    await expect(fileMark).toHaveCSS("background-color", "rgb(35, 99, 60)");
+    const fileBeforeContent = await fileMark.evaluate(
+      (el) => getComputedStyle(el, "::before").content,
+    );
+    expect(fileBeforeContent).toContain("\u2713");
 
     await runGit(reviewFixture.repoDir, ["checkout", "-b", `frozen-${viewport.width}`]);
     await expect(page.locator('.review-banner[data-banner-kind="branch"]')).toBeVisible();
