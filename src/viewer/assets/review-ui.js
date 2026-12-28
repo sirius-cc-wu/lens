@@ -405,11 +405,6 @@
 
       const footer = document.createElement('div');
       footer.className = 'review-section-footer';
-      const footerActions = document.createElement('div');
-      footerActions.className = 'review-section-footer-actions';
-      footerActions.dataset.sectionFooterActions = '1';
-      footer.appendChild(footerActions);
-
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'review-mark-btn';
@@ -417,6 +412,11 @@
       applyButtonState(button, computeSectionButtonState(state, frozen));
       button.addEventListener('click', () => options.onToggle(sectionEl, key));
       footer.appendChild(button);
+
+      const footerActions = document.createElement('div');
+      footerActions.className = 'review-section-footer-actions';
+      footerActions.dataset.sectionFooterActions = '1';
+      footer.appendChild(footerActions);
 
       sectionEl.appendChild(bar);
       sectionEl.appendChild(bodyWrap);

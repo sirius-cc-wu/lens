@@ -444,6 +444,17 @@ for (const viewport of [
     await expect(footerMark).toHaveAttribute("aria-pressed", "false");
     await expect(topPill).toHaveText("Unreviewed");
 
+    const topAddBox = await topAdd.boundingBox();
+    const bottomAddBox = await bottomAdd.boundingBox();
+    const footerMarkBox = await footerMark.boundingBox();
+    expect(topAddBox).not.toBeNull();
+    expect(bottomAddBox).not.toBeNull();
+    expect(footerMarkBox).not.toBeNull();
+    expect(footerMarkBox.x + footerMarkBox.width).toBeLessThanOrEqual(bottomAddBox.x);
+    expect(
+      Math.abs(bottomAddBox.x + bottomAddBox.width - (topAddBox.x + topAddBox.width)),
+    ).toBeLessThanOrEqual(2);
+
     await topAdd.click();
     await expect(overview.locator("form[data-comment-form]")).toHaveCount(1);
     const seedEditor = overview.locator("textarea[data-draft-key]");
