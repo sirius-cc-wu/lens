@@ -270,13 +270,13 @@ sequenceDiagram
     actor Reviewer
 
     Agent->>CLI: lens card push --kind review --title Review-spec --wait
-    CLI->>Deck: Validate worktree and base, persist waiting card, subscribe waiter
+    CLI->>Deck: OC-DK-1 push_card (validate worktree and base, persist waiting card, subscribe waiter)
     Deck-->>App: Live card arrival update
     Reviewer->>App: Open review card
     App->>Deck: Load isolated review workbench for card worktree
     Deck-->>App: Serve rendered specs, diagrams, and single-column diffs
     Reviewer->>App: Click Complete Review
-    App->>Deck: Complete card with revision and snapshot_id
+    App->>Deck: OC-DK-2 resolve_card (complete with revision and snapshot_id)
     Deck->>Deck: Publish remaining drafts and transition waiting to completed
     Deck-->>App: Live card resolved update
     Deck-->>CLI: Unblock waiter (completed and review_export JSON)
@@ -295,7 +295,7 @@ sequenceDiagram
     actor Reviewer
 
     Agent->>CLI: lens card push --kind progress --file progress.json
-    CLI->>Deck: Validate strict 3-alpha schema, upsert progress card
+    CLI->>Deck: OC-DK-1 push_card (validate strict 3-alpha schema, upsert progress card)
     Deck-->>CLI: Exit 0
     Deck-->>Phone: Live progress update
     Deck-->>Desktop: Live progress update
@@ -303,16 +303,11 @@ sequenceDiagram
     Note over Phone,Desktop: Waiting for You count remains unchanged
 ```
 
-## 5. External Operation Contracts
+## 5. Selective Operation Contracts
 
-| ID | Operation | Preconditions | Postconditions | Failures |
-|---|---|---|---|---|
-| `OC-DK-1` | `start_deck_gateway(port?)` | Valid port; writable state dir (`D8`); no conflict (`D1`). | Binds `127.0.0.1:<port>` (or reuses identical gateway); prints URL and `tailscale serve` hint. | Per `D1`, `D8`. |
-| `OC-DK-2` | `create_pairing_code(origin?, label?)` & `submit_pairing_code(code)` | Running gateway; valid bare origin; unused unexpired code (`D2`). | Issues `300s` code; submitting consumes code atomically, stores salted hash, issues paired session. | Per `D2`, `D8`. |
-| `OC-DK-3` | `list_devices()` & `revoke_device(device_id \| all)` | Readable state dir; known ID if not `--all` (`D2`). | Lists devices without secrets; revocation invalidates session and closes live streams. | Per `D2`, `D8`. |
-| `OC-DK-4` | `push_card(kind, payload, id?, wait?, timeout?)` | Running gateway (except `progress --wait`); closed kind; `<= 65,536` B (`progress` JSON or compact `review` metadata JSON); valid worktree/base or strict 3-alpha JSON; no second `waiting` card for same `(worktree, branch)`; `--wait` only on `review` (`D3`, `D6`). | Persists `waiting` `review` card (in-place `--id` replace resets omitted optional fields to `null`) or upserts `progress`; blocks if `--wait`. | Per `D3`, `D6`, `D8`. |
-| `OC-DK-5` | `wait_card(card_id, revision?, timeout?)` | Existing `review` card ID; positive `--revision`/`--timeout` if set (`D6`). | Applies `D6` precedence; returns immediately or blocks until outcome/timeout/`service_stopped`. | Per `D6`, `D8`. |
-| `OC-DK-6` | `list_cards(kind?, status?)` & `export_card(card_id, format?, include_resolved?)` | Readable state; mutually exclusive format flags (`D3`). | Offline deterministic listing or card outcome + `published` comments only. | Per `D3`, `D8`. |
-| `OC-DK-7` | `resolve_card(session, card_id, action, revision, snapshot_id?)` | Valid paired session (`D2`); `waiting` `review` card; matching `revision`; `snapshot_id` required for `complete` (`D5`). | `complete` sets `resolved_at`/`updated_at`, publishes drafts (or 0-comment approval), freezes full `published` snapshot, notifies devices live, and emits default `review_export` to waiters; `defer` updates `queue_at`/`updated_at`, keeps `waiting`, drafts, and waiters intact, and notifies devices to reorder; `dismiss` sets `resolved_at`/`updated_at`, keeps drafts unpublished, notifies devices live, and unblocks waiters with `dismissed`. | Per `D2`, `D5`, `D8`. |
-| `OC-DK-8` | `stream_deck_updates(session)` | Valid paired session (`D2`). | Streams live card/progress updates and reconnect reconciliation; closes on revoke or `1000ms` stop. | Per `D2`, `D8`. |
-| `OC-DK-9` | `remove_progress_card(session_or_cli, progress_id)` | Valid paired session (`D2`, UI) or validated state dir (`D8`, CLI, plus dual state-dir match when gateway running); existing `progress:*` ID (`D3`, `D4`). | Deletes the `progress` snapshot from persisted state, broadcasts live removal when gateway is running, and leaves **Waiting for You** unchanged. | Per `D2`, `D3`, `D4`, `D8`. |
+Only the two multi-entity atomic SSD operations carry explicit contracts below; single-entity CLI and management commands (`D1`–`D4`, `D6`, `D7`) are governed directly by their rules and acceptance examples.
+
+| ID | Operation | Source / SSD | Preconditions | Postconditions | Failures |
+|---|---|---|---|---|---|
+| `OC-DK-1` | `push_card(kind, payload, id?, wait?, timeout?)` | `SSD-DK-2`, `SSD-DK-3` (`D3`, `D6`) | Running gateway (except `progress --wait`); closed kind; `<= 65,536` B (`progress` JSON or compact `review` metadata JSON); valid worktree/base or strict 3-alpha JSON; no second `waiting` card for same `(worktree, branch)`; `--wait` only on `review` (`D3`, `D6`). | Persists `waiting` `review` card (in-place `--id` replace resets omitted optional fields to `null`) or upserts `progress`; blocks if `--wait`. | Per `D3`, `D6`, `D8`. |
+| `OC-DK-2` | `resolve_card(session, card_id, action, revision, snapshot_id?)` | `SSD-DK-2`, Section 3 Lifecycle (`D5`, `D6`) | Valid paired session (`D2`); `waiting` `review` card; matching `revision`; `snapshot_id` required for `complete` (`D5`). | `complete` sets `resolved_at`/`updated_at`, publishes drafts (or 0-comment approval), freezes full `published` snapshot, notifies devices live, and emits default `review_export` to waiters; `defer` updates `queue_at`/`updated_at`, keeps `waiting`, drafts, and waiters intact, and notifies devices to reorder; `dismiss` sets `resolved_at`/`updated_at`, keeps drafts unpublished, notifies devices live, and unblocks waiters with `dismissed`. | Per `D2`, `D5`, `D8`. |
