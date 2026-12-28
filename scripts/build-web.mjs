@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
+import { build, formatMessages } from 'esbuild';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -19,7 +19,8 @@ const entries = [
 async function compileEntry(entry) {
   const banner = `// Generated from ${entry.source} by npm run web:build — do not edit directly.`;
   const result = await build({
-    entryPoints: [path.join(repoRoot, entry.source)],
+    absWorkingDir: repoRoot,
+    entryPoints: [entry.source],
     bundle: true,
     format: 'iife',
     target: 'es2022',
@@ -27,6 +28,13 @@ async function compileEntry(entry) {
     write: false,
     banner: { js: banner },
   });
+  if (result.warnings.length > 0) {
+    const formatted = await formatMessages(result.warnings, {
+      kind: 'warning',
+      color: false,
+    });
+    throw new Error(`esbuild produced warnings for ${entry.source}:\n${formatted.join('\n')}`);
+  }
   const outputFile = result.outputFiles[0];
   if (!outputFile) {
     throw new Error(`No output produced for ${entry.source}`);
@@ -34,8 +42,19 @@ async function compileEntry(entry) {
   return outputFile.contents;
 }
 
+function parseMode(args) {
+  if (args.length === 0) {
+    return 'build';
+  }
+  if (args.length === 1 && args[0] === '--check') {
+    return 'check';
+  }
+  throw new Error(`Unexpected arguments: ${args.join(' ')}. Usage: node scripts/build-web.mjs [--check]`);
+}
+
 async function run() {
-  const checkOnly = process.argv.includes('--check');
+  const mode = parseMode(process.argv.slice(2));
+  const checkOnly = mode === 'check';
   const drifted = [];
 
   for (const entry of entries) {
