@@ -58,6 +58,10 @@ jobs:
           cache: npm
       - name: Install browser test dependencies
         run: npm ci
+      - name: Typecheck web sources
+        run: npm run web:typecheck
+      - name: Check generated viewer bundles
+        run: npm run web:check
       - name: Check Rust formatting
         run: cargo fmt --check
       - name: Run browser tests

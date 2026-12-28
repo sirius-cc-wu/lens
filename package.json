@@ -3,9 +3,14 @@
   "private": true,
   "scripts": {
     "test:browser": "playwright test",
-    "verify:harness": "node scripts/verify-lens.mjs"
+    "verify:harness": "node scripts/verify-lens.mjs",
+    "web:typecheck": "tsc --noEmit",
+    "web:build": "node scripts/build-web.mjs",
+    "web:check": "node scripts/build-web.mjs --check"
   },
   "devDependencies": {
-    "@playwright/test": "1.61.1"
+    "@playwright/test": "1.61.1",
+    "esbuild": "0.28.2",
+    "typescript": "7.1.2"
   }
 }
