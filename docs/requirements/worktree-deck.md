@@ -10,7 +10,7 @@ generated: { by: "agent/thinker", at: "2026-12-29T01:26:00+08:00" }
 
 # Agent-Pushed Review Card Inbox and Mobile PWA Requirements
 
-Provenance: [`PROP-AGENT-PUSHED-CARD-INBOX`](../proposals/agent-pushed-card-inbox-and-mobile-pwa.md) · [`PROP-ESSENCE-PROGRESS-DECK`](../proposals/essence-progress-deck-tab.md) · [`PROP-BLOCKING-CARD-WAITERS`](../proposals/blocking-card-waiters.md) · [`REQ-REVIEW-WORKBENCH`](review-workbench.md) · [`VISION`](../../VISION.md) · [`glossary.md`](../glossary.md)
+Provenance: [`PROP-AGENT-PUSHED-CARD-INBOX`](../proposals/agent-pushed-card-inbox-and-mobile-pwa.md) · [`REQ-REVIEW-WORKBENCH`](review-workbench.md) · [`VISION`](../../VISION.md) · [`glossary.md`](../glossary.md)
 
 ## 1. Purpose, Scope, Actors & Journey
 
