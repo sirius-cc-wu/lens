@@ -1,18 +1,10 @@
 // Generated from web/src/review/review-comments.ts by npm run web:build — do not edit directly.
 "use strict";
 (() => {
-  // web/src/review/review-comments.ts
-  var SEVERITIES = ["Blocker", "Question", "Nit"];
-  var preservation = window.LensReviewPreservation;
-  var exportModal = window.LensReviewExportModal || null;
-  var bridge = null;
-  var allComments = [];
-  var lastClickedLine = null;
-  var openDraftEditors = /* @__PURE__ */ new Map();
-  var showResolvedByPath = /* @__PURE__ */ new Set();
-  function readErrorFallback(response, fallback) {
-    if (!preservation) return Promise.resolve(fallback);
-    return preservation.readErrorMessage(response, fallback);
+  // web/src/review/comments/comment-api.ts
+  function readErrorFallback(preservation2, response, fallback) {
+    if (!preservation2) return Promise.resolve(fallback);
+    return preservation2.readErrorMessage(response, fallback);
   }
   function commentAnchorPath(comment) {
     return comment && comment.anchor ? comment.anchor.path || "" : "";
@@ -48,21 +40,8 @@
     }
     return "File comment";
   }
-  function openNewDraftEditor(draftKey, path, anchor) {
-    if (!openDraftEditors.has(draftKey)) {
-      openDraftEditors.set(draftKey, {
-        draftKey,
-        path,
-        anchor,
-        severity: "Question",
-        body: "",
-        commentId: null
-      });
-    }
-    rerenderActiveComments();
-  }
-  async function requestCommentMutation(url, options, fallbackMessage, refreshSidebar) {
-    const activeBridge = bridge;
+  async function requestCommentMutation(deps, url, options, fallbackMessage, refreshSidebar) {
+    const activeBridge = deps.getBridge();
     if (!activeBridge) return false;
     let response;
     try {
@@ -75,7 +54,7 @@
       return false;
     }
     if (!response.ok) {
-      const message = await readErrorFallback(response, fallbackMessage);
+      const message = await readErrorFallback(deps.preservation, response, fallbackMessage);
       activeBridge.showTransientError(message);
       return false;
     }
@@ -86,97 +65,109 @@
     }
     return true;
   }
-  function createDraft(anchor, severity, body) {
-    if (!bridge) return Promise.resolve(false);
+  function createDraft(deps, anchor, severity, body) {
+    const activeBridge = deps.getBridge();
+    if (!activeBridge) return Promise.resolve(false);
     return requestCommentMutation(
+      deps,
       "/review/comments",
       {
         method: "POST",
-        headers: bridge.authHeaders({ "Content-Type": "application/json" }),
+        headers: activeBridge.authHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
           anchor,
           severity,
           body,
-          snapshot_id: Number.parseInt(bridge.getActiveSnapshotId(), 10)
+          snapshot_id: Number.parseInt(activeBridge.getActiveSnapshotId(), 10)
         })
       },
       "Could not save comment draft.",
       true
     );
   }
-  function updateDraft(commentId, body, severity) {
-    if (!bridge) return Promise.resolve(false);
+  function updateDraft(deps, commentId, body, severity) {
+    const activeBridge = deps.getBridge();
+    if (!activeBridge) return Promise.resolve(false);
     return requestCommentMutation(
+      deps,
       `/review/comments/${encodeURIComponent(commentId)}`,
       {
         method: "PATCH",
-        headers: bridge.authHeaders({ "Content-Type": "application/json" }),
+        headers: activeBridge.authHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ body, severity })
       },
       "Could not update comment draft.",
       false
     );
   }
-  function deleteDraft(commentId) {
-    if (!bridge) return Promise.resolve(false);
+  function deleteDraft(deps, commentId) {
+    const activeBridge = deps.getBridge();
+    if (!activeBridge) return Promise.resolve(false);
     return requestCommentMutation(
+      deps,
       `/review/comments/${encodeURIComponent(commentId)}`,
       {
         method: "DELETE",
-        headers: bridge.authHeaders()
+        headers: activeBridge.authHeaders()
       },
       "Could not delete comment draft.",
       true
     );
   }
-  function publishDraft(commentId) {
-    if (!bridge) return Promise.resolve(false);
+  function publishDraft(deps, commentId) {
+    const activeBridge = deps.getBridge();
+    if (!activeBridge) return Promise.resolve(false);
     return requestCommentMutation(
+      deps,
       `/review/comments/${encodeURIComponent(commentId)}/publish`,
       {
         method: "POST",
-        headers: bridge.authHeaders({ "Content-Type": "application/json" }),
+        headers: activeBridge.authHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
-          snapshot_id: Number.parseInt(bridge.getActiveSnapshotId(), 10)
+          snapshot_id: Number.parseInt(activeBridge.getActiveSnapshotId(), 10)
         })
       },
       "Could not publish comment.",
       true
     );
   }
-  function setCommentResolved(commentId, resolved) {
-    if (!bridge) return Promise.resolve(false);
+  function setCommentResolved(deps, commentId, resolved) {
+    const activeBridge = deps.getBridge();
+    if (!activeBridge) return Promise.resolve(false);
     return requestCommentMutation(
+      deps,
       `/review/comments/${encodeURIComponent(commentId)}/resolve`,
       {
         method: "POST",
-        headers: bridge.authHeaders({ "Content-Type": "application/json" }),
+        headers: activeBridge.authHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ resolved: Boolean(resolved) })
       },
       resolved ? "Could not resolve comment." : "Could not reopen comment.",
       true
     );
   }
-  async function publishAllDrafts() {
-    if (!bridge || bridge.getBranchFrozen()) return;
-    const ok = await requestCommentMutation(
+  function publishAllDraftsRequest(deps) {
+    const activeBridge = deps.getBridge();
+    if (!activeBridge || activeBridge.getBranchFrozen()) return Promise.resolve(false);
+    return requestCommentMutation(
+      deps,
       "/review/comments/publish-all",
       {
         method: "POST",
-        headers: bridge.authHeaders({ "Content-Type": "application/json" }),
+        headers: activeBridge.authHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
-          snapshot_id: Number.parseInt(bridge.getActiveSnapshotId(), 10)
+          snapshot_id: Number.parseInt(activeBridge.getActiveSnapshotId(), 10)
         })
       },
       "Could not publish all drafts.",
       true
     );
-    if (ok) {
-      await refreshComments();
-    }
   }
-  function buildEditorForm(draftKey, initialConfig, handlers) {
-    const existing = openDraftEditors.get(draftKey);
+
+  // web/src/review/comments/comment-cards.ts
+  var SEVERITIES = ["Blocker", "Question", "Nit"];
+  function buildEditorForm(ctx, draftKey, initialConfig, handlers) {
+    const existing = ctx.openDraftEditors.get(draftKey);
     const entry = existing || {
       draftKey,
       severity: initialConfig.severity || "Question",
@@ -185,7 +176,7 @@
       commentId: initialConfig.commentId || null,
       path: initialConfig.path || ""
     };
-    openDraftEditors.set(draftKey, entry);
+    ctx.openDraftEditors.set(draftKey, entry);
     const form = document.createElement("form");
     form.className = "review-comment-form";
     form.dataset.commentForm = draftKey;
@@ -223,38 +214,40 @@
     form.appendChild(textarea);
     const actions = document.createElement("div");
     actions.className = "review-comment-form-actions";
+    const activeBridge = ctx.getBridge();
     const saveBtn = document.createElement("button");
     saveBtn.type = "submit";
     saveBtn.className = "review-comment-btn review-comment-btn-primary";
     saveBtn.dataset.commentWriteControl = "1";
     saveBtn.textContent = "Save Draft";
-    saveBtn.disabled = bridge ? bridge.getBranchFrozen() : false;
+    saveBtn.disabled = activeBridge ? activeBridge.getBranchFrozen() : false;
     actions.appendChild(saveBtn);
     const cancelBtn = document.createElement("button");
     cancelBtn.type = "button";
     cancelBtn.className = "review-comment-btn";
     cancelBtn.textContent = "Cancel";
     cancelBtn.addEventListener("click", () => {
-      openDraftEditors.delete(draftKey);
+      ctx.openDraftEditors.delete(draftKey);
       if (handlers && handlers.onClose) handlers.onClose();
     });
     actions.appendChild(cancelBtn);
     form.appendChild(actions);
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
-      if (!bridge || bridge.getBranchFrozen()) return;
+      const bridge2 = ctx.getBridge();
+      if (!bridge2 || bridge2.getBranchFrozen()) return;
       const trimmed = textarea.value.trim();
       if (!trimmed) {
-        bridge.showTransientError("Comment body cannot be empty.");
+        bridge2.showTransientError("Comment body cannot be empty.");
         return;
       }
       saveBtn.disabled = true;
-      const ok = entry.commentId ? await updateDraft(entry.commentId, trimmed, select.value) : await createDraft(entry.anchor, select.value, trimmed);
+      const ok = entry.commentId ? await updateDraft(ctx, entry.commentId, trimmed, select.value) : await createDraft(ctx, entry.anchor, select.value, trimmed);
       if (ok) {
-        openDraftEditors.delete(draftKey);
-        await refreshComments();
+        ctx.openDraftEditors.delete(draftKey);
+        await ctx.onRefresh();
       } else {
-        saveBtn.disabled = bridge.getBranchFrozen();
+        saveBtn.disabled = bridge2.getBranchFrozen();
       }
     });
     return form;
@@ -294,10 +287,11 @@
     }
     return meta;
   }
-  function buildDraftActions(comment, editKey) {
+  function buildDraftActions(ctx, comment, editKey) {
     const actions = document.createElement("div");
     actions.className = "review-comment-actions";
-    const frozen = bridge ? bridge.getBranchFrozen() : false;
+    const activeBridge = ctx.getBridge();
+    const frozen = activeBridge ? activeBridge.getBranchFrozen() : false;
     const editBtn = document.createElement("button");
     editBtn.type = "button";
     editBtn.className = "review-comment-btn";
@@ -305,7 +299,7 @@
     editBtn.textContent = "Edit";
     editBtn.disabled = frozen;
     editBtn.addEventListener("click", () => {
-      openDraftEditors.set(editKey, {
+      ctx.openDraftEditors.set(editKey, {
         draftKey: editKey,
         commentId: comment.id,
         path: commentAnchorPath(comment),
@@ -313,7 +307,7 @@
         severity: comment.severity,
         body: comment.body
       });
-      rerenderActiveComments();
+      ctx.onRerender();
     });
     actions.appendChild(editBtn);
     const deleteBtn = document.createElement("button");
@@ -323,11 +317,12 @@
     deleteBtn.textContent = "Delete";
     deleteBtn.disabled = frozen;
     deleteBtn.addEventListener("click", async () => {
-      if (!bridge || bridge.getBranchFrozen()) return;
-      const ok = await deleteDraft(comment.id);
+      const bridge2 = ctx.getBridge();
+      if (!bridge2 || bridge2.getBranchFrozen()) return;
+      const ok = await deleteDraft(ctx, comment.id);
       if (ok) {
-        openDraftEditors.delete(editKey);
-        await refreshComments();
+        ctx.openDraftEditors.delete(editKey);
+        await ctx.onRefresh();
       }
     });
     actions.appendChild(deleteBtn);
@@ -338,19 +333,21 @@
     publishBtn.textContent = "Publish for Agent";
     publishBtn.disabled = frozen;
     publishBtn.addEventListener("click", async () => {
-      if (!bridge || bridge.getBranchFrozen()) return;
-      const ok = await publishDraft(comment.id);
+      const bridge2 = ctx.getBridge();
+      if (!bridge2 || bridge2.getBranchFrozen()) return;
+      const ok = await publishDraft(ctx, comment.id);
       if (ok) {
-        await refreshComments();
+        await ctx.onRefresh();
       }
     });
     actions.appendChild(publishBtn);
     return actions;
   }
-  function buildPublishedActions(comment) {
+  function buildPublishedActions(ctx, comment) {
     const actions = document.createElement("div");
     actions.className = "review-comment-actions";
-    const frozen = bridge ? bridge.getBranchFrozen() : false;
+    const activeBridge = ctx.getBridge();
+    const frozen = activeBridge ? activeBridge.getBranchFrozen() : false;
     const isResolved = Boolean(comment.resolved);
     const toggleBtn = document.createElement("button");
     toggleBtn.type = "button";
@@ -360,26 +357,28 @@
     toggleBtn.textContent = isResolved ? "Reopen" : "Resolve";
     toggleBtn.disabled = frozen;
     toggleBtn.addEventListener("click", async () => {
-      if (!bridge || bridge.getBranchFrozen()) return;
+      const bridge2 = ctx.getBridge();
+      if (!bridge2 || bridge2.getBranchFrozen()) return;
       toggleBtn.disabled = true;
-      const ok = await setCommentResolved(comment.id, !isResolved);
+      const ok = await setCommentResolved(ctx, comment.id, !isResolved);
       if (ok) {
-        await refreshComments();
+        await ctx.onRefresh();
       } else {
-        toggleBtn.disabled = bridge.getBranchFrozen();
+        toggleBtn.disabled = bridge2.getBranchFrozen();
       }
     });
     actions.appendChild(toggleBtn);
     return actions;
   }
-  function buildCommentCard(comment) {
+  function buildCommentCard(ctx, comment) {
     const editKey = draftKeyForEdit(comment.id);
-    if (comment.state === "draft" && openDraftEditors.has(editKey)) {
+    if (comment.state === "draft" && ctx.openDraftEditors.has(editKey)) {
       const wrap = document.createElement("div");
       wrap.className = "review-comment-card review-comment-editing";
       wrap.dataset.commentId = comment.id;
       wrap.appendChild(
         buildEditorForm(
+          ctx,
           editKey,
           {
             commentId: comment.id,
@@ -388,7 +387,7 @@
             severity: comment.severity,
             body: comment.body
           },
-          { onClose: rerenderActiveComments }
+          { onClose: ctx.onRerender }
         )
       );
       return wrap;
@@ -413,11 +412,218 @@
     body.textContent = comment.body;
     card.appendChild(body);
     if (comment.state === "draft") {
-      card.appendChild(buildDraftActions(comment, editKey));
+      card.appendChild(buildDraftActions(ctx, comment, editKey));
     } else if (comment.state === "published") {
-      card.appendChild(buildPublishedActions(comment));
+      card.appendChild(buildPublishedActions(ctx, comment));
     }
     return card;
+  }
+
+  // web/src/review/comments/comment-render.ts
+  function clearRenderedCommentNodes(root) {
+    const selector = ".review-section-comments, .review-file-comments, .review-orphaned-panel, .review-resolved-panel, .review-line-comments-row";
+    for (const node of root.querySelectorAll(selector)) {
+      node.remove();
+    }
+  }
+  function matchingNewDraftEditors(openDraftEditors2, activePath, kind, predicate) {
+    return Array.from(openDraftEditors2.values()).filter(
+      (entry) => !entry.commentId && entry.path === activePath && entry.anchor !== null && entry.anchor.kind === kind && (!predicate || predicate(entry))
+    );
+  }
+  function renderFileComments(ctx, root, activePath, activeComments) {
+    const openNewFileEditors = matchingNewDraftEditors(ctx.openDraftEditors, activePath, "file");
+    const fileComments = activeComments.filter((comment) => comment.anchor.kind === "file");
+    if (fileComments.length === 0 && openNewFileEditors.length === 0) return;
+    const container = document.createElement("div");
+    container.className = "review-file-comments";
+    for (const comment of fileComments) {
+      container.appendChild(buildCommentCard(ctx, comment));
+    }
+    for (const entry of openNewFileEditors) {
+      container.appendChild(buildEditorForm(ctx, entry.draftKey, entry, { onClose: ctx.onRerender }));
+    }
+    root.insertBefore(container, root.firstChild);
+  }
+  function renderSectionComments(ctx, root, activePath, activeComments) {
+    for (const sectionEl of root.querySelectorAll("section.review-section")) {
+      const rawKey = sectionEl.dataset.sectionKey;
+      const matching = activeComments.filter(
+        (comment) => comment.anchor.kind === "section" && sectionKeyIdFromAnchor(comment.anchor) === rawKey
+      );
+      const matchingEditors = matchingNewDraftEditors(
+        ctx.openDraftEditors,
+        activePath,
+        "section",
+        (entry) => sectionKeyIdFromAnchor(entry.anchor) === rawKey
+      );
+      if (matching.length === 0 && matchingEditors.length === 0) continue;
+      const container = document.createElement("div");
+      container.className = "review-section-comments";
+      for (const comment of matching) {
+        container.appendChild(buildCommentCard(ctx, comment));
+      }
+      for (const entry of matchingEditors) {
+        container.appendChild(
+          buildEditorForm(ctx, entry.draftKey, entry, { onClose: ctx.onRerender })
+        );
+      }
+      const footer = sectionEl.querySelector(".review-section-footer");
+      if (footer && footer.nextSibling) {
+        sectionEl.insertBefore(container, footer.nextSibling);
+      } else {
+        sectionEl.appendChild(container);
+      }
+    }
+  }
+  function renderLineComments(ctx, root, activePath, activeComments) {
+    for (const tbody of root.querySelectorAll(".source-table tbody")) {
+      const byEndLine = /* @__PURE__ */ new Map();
+      const bucketFor = (lineNo) => {
+        let bucket = byEndLine.get(lineNo);
+        if (!bucket) {
+          bucket = { comments: [], editors: [] };
+          byEndLine.set(lineNo, bucket);
+        }
+        return bucket;
+      };
+      for (const comment of activeComments) {
+        if (comment.anchor.kind !== "lines") continue;
+        bucketFor(comment.anchor.end_line).comments.push(comment);
+      }
+      for (const entry of matchingNewDraftEditors(ctx.openDraftEditors, activePath, "lines")) {
+        if (entry.anchor && entry.anchor.kind === "lines") {
+          bucketFor(entry.anchor.end_line).editors.push(entry);
+        }
+      }
+      const lineNumbers = Array.from(byEndLine.keys()).sort((a, b) => a - b);
+      for (const lineNo of lineNumbers) {
+        const row = tbody.querySelector(`tr[data-commentable-line="${lineNo}"]`);
+        if (!row || !row.parentNode) continue;
+        const bucket = byEndLine.get(lineNo);
+        if (!bucket) continue;
+        const tr = document.createElement("tr");
+        tr.className = "review-line-comments-row";
+        const td = document.createElement("td");
+        td.colSpan = Math.max(1, row.cells ? row.cells.length : 2);
+        for (const comment of bucket.comments) {
+          td.appendChild(buildCommentCard(ctx, comment));
+        }
+        for (const entry of bucket.editors) {
+          td.appendChild(buildEditorForm(ctx, entry.draftKey, entry, { onClose: ctx.onRerender }));
+        }
+        tr.appendChild(td);
+        row.parentNode.insertBefore(tr, row.nextSibling);
+      }
+    }
+  }
+  function renderOrphanedComments(ctx, root, orphanedComments) {
+    if (orphanedComments.length === 0) return;
+    const panel = document.createElement("section");
+    panel.className = "review-orphaned-panel";
+    const heading = document.createElement("h2");
+    heading.className = "review-orphaned-title";
+    heading.textContent = `Orphaned Comments (${orphanedComments.length})`;
+    panel.appendChild(heading);
+    for (const comment of orphanedComments) {
+      panel.appendChild(buildCommentCard(ctx, comment));
+    }
+    root.appendChild(panel);
+  }
+  function renderResolvedComments(ctx, root, activePath, resolvedComments) {
+    if (resolvedComments.length === 0) {
+      ctx.showResolvedByPath.delete(activePath);
+      return;
+    }
+    const panel = document.createElement("section");
+    panel.className = "review-resolved-panel";
+    panel.dataset.resolvedPanel = "1";
+    const isOpen = ctx.showResolvedByPath.has(activePath);
+    const toggleBtn = document.createElement("button");
+    toggleBtn.type = "button";
+    toggleBtn.className = "review-resolved-toggle";
+    toggleBtn.dataset.showResolvedToggle = "1";
+    toggleBtn.setAttribute("aria-expanded", isOpen ? "true" : "false");
+    toggleBtn.textContent = `Show Resolved (${resolvedComments.length})`;
+    const list = document.createElement("div");
+    list.className = "review-resolved-list";
+    list.dataset.resolvedList = "1";
+    list.hidden = !isOpen;
+    for (const comment of resolvedComments) {
+      list.appendChild(buildCommentCard(ctx, comment));
+    }
+    toggleBtn.addEventListener("click", () => {
+      const nextOpen = !ctx.showResolvedByPath.has(activePath);
+      if (nextOpen) {
+        ctx.showResolvedByPath.add(activePath);
+      } else {
+        ctx.showResolvedByPath.delete(activePath);
+      }
+      toggleBtn.setAttribute("aria-expanded", nextOpen ? "true" : "false");
+      list.hidden = !nextOpen;
+    });
+    panel.appendChild(toggleBtn);
+    panel.appendChild(list);
+    root.appendChild(panel);
+  }
+  function renderActiveComments(ctx, allComments2, root) {
+    const bridge2 = ctx.getBridge();
+    if (!root || !bridge2) return;
+    clearRenderedCommentNodes(root);
+    const activePath = bridge2.getActivePath();
+    if (!activePath) return;
+    const pathComments = allComments2.filter((comment) => commentAnchorPath(comment) === activePath);
+    const unresolvedComments = pathComments.filter((comment) => !comment.resolved);
+    const resolvedComments = pathComments.filter((comment) => Boolean(comment.resolved));
+    const activeComments = unresolvedComments.filter((comment) => !comment.orphaned);
+    const orphanedComments = unresolvedComments.filter((comment) => Boolean(comment.orphaned));
+    renderFileComments(ctx, root, activePath, activeComments);
+    renderSectionComments(ctx, root, activePath, activeComments);
+    renderLineComments(ctx, root, activePath, activeComments);
+    renderOrphanedComments(ctx, root, orphanedComments);
+    renderResolvedComments(ctx, root, activePath, resolvedComments);
+  }
+
+  // web/src/review/review-comments.ts
+  var preservation = window.LensReviewPreservation;
+  var exportModal = window.LensReviewExportModal || null;
+  var bridge = null;
+  var allComments = [];
+  var lastClickedLine = null;
+  var openDraftEditors = /* @__PURE__ */ new Map();
+  var showResolvedByPath = /* @__PURE__ */ new Set();
+  function rerenderActiveComments() {
+    if (bridge && bridge.docRoot) {
+      renderActiveComments(renderCtx, allComments, bridge.docRoot);
+    }
+  }
+  async function publishAllDrafts() {
+    if (!bridge || bridge.getBranchFrozen()) return;
+    const ok = await publishAllDraftsRequest(renderCtx);
+    if (ok) {
+      await refreshComments();
+    }
+  }
+  var renderCtx = {
+    getBridge: () => bridge,
+    preservation,
+    openDraftEditors,
+    showResolvedByPath,
+    onRerender: rerenderActiveComments,
+    onRefresh: refreshComments
+  };
+  function openNewDraftEditor(draftKey, path, anchor) {
+    if (!openDraftEditors.has(draftKey)) {
+      openDraftEditors.set(draftKey, {
+        draftKey,
+        path,
+        anchor,
+        severity: "Question",
+        body: "",
+        commentId: null
+      });
+    }
+    rerenderActiveComments();
   }
   function openExportModal() {
     if (exportModal) exportModal.open();
@@ -562,172 +768,6 @@
       });
     }
   }
-  function clearRenderedCommentNodes(root) {
-    const selector = ".review-section-comments, .review-file-comments, .review-orphaned-panel, .review-resolved-panel, .review-line-comments-row";
-    for (const node of root.querySelectorAll(selector)) {
-      node.remove();
-    }
-  }
-  function matchingNewDraftEditors(activePath, kind, predicate) {
-    return Array.from(openDraftEditors.values()).filter(
-      (entry) => !entry.commentId && entry.path === activePath && entry.anchor !== null && entry.anchor.kind === kind && (!predicate || predicate(entry))
-    );
-  }
-  function renderFileComments(root, activePath, activeComments) {
-    const openNewFileEditors = matchingNewDraftEditors(activePath, "file");
-    const fileComments = activeComments.filter((comment) => comment.anchor.kind === "file");
-    if (fileComments.length === 0 && openNewFileEditors.length === 0) return;
-    const container = document.createElement("div");
-    container.className = "review-file-comments";
-    for (const comment of fileComments) {
-      container.appendChild(buildCommentCard(comment));
-    }
-    for (const entry of openNewFileEditors) {
-      container.appendChild(buildEditorForm(entry.draftKey, entry, { onClose: rerenderActiveComments }));
-    }
-    root.insertBefore(container, root.firstChild);
-  }
-  function renderSectionComments(root, activePath, activeComments) {
-    for (const sectionEl of root.querySelectorAll("section.review-section")) {
-      const rawKey = sectionEl.dataset.sectionKey;
-      const matching = activeComments.filter(
-        (comment) => comment.anchor.kind === "section" && sectionKeyIdFromAnchor(comment.anchor) === rawKey
-      );
-      const matchingEditors = matchingNewDraftEditors(
-        activePath,
-        "section",
-        (entry) => sectionKeyIdFromAnchor(entry.anchor) === rawKey
-      );
-      if (matching.length === 0 && matchingEditors.length === 0) continue;
-      const container = document.createElement("div");
-      container.className = "review-section-comments";
-      for (const comment of matching) {
-        container.appendChild(buildCommentCard(comment));
-      }
-      for (const entry of matchingEditors) {
-        container.appendChild(
-          buildEditorForm(entry.draftKey, entry, { onClose: rerenderActiveComments })
-        );
-      }
-      const footer = sectionEl.querySelector(".review-section-footer");
-      if (footer && footer.nextSibling) {
-        sectionEl.insertBefore(container, footer.nextSibling);
-      } else {
-        sectionEl.appendChild(container);
-      }
-    }
-  }
-  function renderLineComments(root, activePath, activeComments) {
-    for (const tbody of root.querySelectorAll(".source-table tbody")) {
-      const byEndLine = /* @__PURE__ */ new Map();
-      const bucketFor = (lineNo) => {
-        let bucket = byEndLine.get(lineNo);
-        if (!bucket) {
-          bucket = { comments: [], editors: [] };
-          byEndLine.set(lineNo, bucket);
-        }
-        return bucket;
-      };
-      for (const comment of activeComments) {
-        if (comment.anchor.kind !== "lines") continue;
-        bucketFor(comment.anchor.end_line).comments.push(comment);
-      }
-      for (const entry of matchingNewDraftEditors(activePath, "lines")) {
-        if (entry.anchor && entry.anchor.kind === "lines") {
-          bucketFor(entry.anchor.end_line).editors.push(entry);
-        }
-      }
-      const lineNumbers = Array.from(byEndLine.keys()).sort((a, b) => a - b);
-      for (const lineNo of lineNumbers) {
-        const row = tbody.querySelector(`tr[data-commentable-line="${lineNo}"]`);
-        if (!row || !row.parentNode) continue;
-        const bucket = byEndLine.get(lineNo);
-        if (!bucket) continue;
-        const tr = document.createElement("tr");
-        tr.className = "review-line-comments-row";
-        const td = document.createElement("td");
-        td.colSpan = Math.max(1, row.cells ? row.cells.length : 2);
-        for (const comment of bucket.comments) {
-          td.appendChild(buildCommentCard(comment));
-        }
-        for (const entry of bucket.editors) {
-          td.appendChild(buildEditorForm(entry.draftKey, entry, { onClose: rerenderActiveComments }));
-        }
-        tr.appendChild(td);
-        row.parentNode.insertBefore(tr, row.nextSibling);
-      }
-    }
-  }
-  function renderOrphanedComments(root, orphanedComments) {
-    if (orphanedComments.length === 0) return;
-    const panel = document.createElement("section");
-    panel.className = "review-orphaned-panel";
-    const heading = document.createElement("h2");
-    heading.className = "review-orphaned-title";
-    heading.textContent = `Orphaned Comments (${orphanedComments.length})`;
-    panel.appendChild(heading);
-    for (const comment of orphanedComments) {
-      panel.appendChild(buildCommentCard(comment));
-    }
-    root.appendChild(panel);
-  }
-  function renderResolvedComments(root, activePath, resolvedComments) {
-    if (resolvedComments.length === 0) {
-      showResolvedByPath.delete(activePath);
-      return;
-    }
-    const panel = document.createElement("section");
-    panel.className = "review-resolved-panel";
-    panel.dataset.resolvedPanel = "1";
-    const isOpen = showResolvedByPath.has(activePath);
-    const toggleBtn = document.createElement("button");
-    toggleBtn.type = "button";
-    toggleBtn.className = "review-resolved-toggle";
-    toggleBtn.dataset.showResolvedToggle = "1";
-    toggleBtn.setAttribute("aria-expanded", isOpen ? "true" : "false");
-    toggleBtn.textContent = `Show Resolved (${resolvedComments.length})`;
-    const list = document.createElement("div");
-    list.className = "review-resolved-list";
-    list.dataset.resolvedList = "1";
-    list.hidden = !isOpen;
-    for (const comment of resolvedComments) {
-      list.appendChild(buildCommentCard(comment));
-    }
-    toggleBtn.addEventListener("click", () => {
-      const nextOpen = !showResolvedByPath.has(activePath);
-      if (nextOpen) {
-        showResolvedByPath.add(activePath);
-      } else {
-        showResolvedByPath.delete(activePath);
-      }
-      toggleBtn.setAttribute("aria-expanded", nextOpen ? "true" : "false");
-      list.hidden = !nextOpen;
-    });
-    panel.appendChild(toggleBtn);
-    panel.appendChild(list);
-    root.appendChild(panel);
-  }
-  function renderActiveComments(root) {
-    if (!root || !bridge) return;
-    clearRenderedCommentNodes(root);
-    const activePath = bridge.getActivePath();
-    if (!activePath) return;
-    const pathComments = allComments.filter((comment) => commentAnchorPath(comment) === activePath);
-    const unresolvedComments = pathComments.filter((comment) => !comment.resolved);
-    const resolvedComments = pathComments.filter((comment) => Boolean(comment.resolved));
-    const activeComments = unresolvedComments.filter((comment) => !comment.orphaned);
-    const orphanedComments = unresolvedComments.filter((comment) => Boolean(comment.orphaned));
-    renderFileComments(root, activePath, activeComments);
-    renderSectionComments(root, activePath, activeComments);
-    renderLineComments(root, activePath, activeComments);
-    renderOrphanedComments(root, orphanedComments);
-    renderResolvedComments(root, activePath, resolvedComments);
-  }
-  function rerenderActiveComments() {
-    if (bridge && bridge.docRoot) {
-      renderActiveComments(bridge.docRoot);
-    }
-  }
   async function refreshComments() {
     if (!bridge) return;
     const response = await fetch("/review/comments", {
@@ -750,7 +790,7 @@
     const docRoot = bridge.docRoot;
     if (!docRoot) return;
     if (!preservation) {
-      renderActiveComments(docRoot);
+      renderActiveComments(renderCtx, allComments, docRoot);
       return;
     }
     const draftValues = preservation.captureDraftFields(docRoot);
@@ -758,7 +798,7 @@
       const editor = openDraftEditors.get(key);
       if (editor) editor.body = stored.value;
     }
-    renderActiveComments(docRoot);
+    renderActiveComments(renderCtx, allComments, docRoot);
     preservation.restoreDraftFields(docRoot, draftValues);
   }
   function enhanceDocument(root) {
@@ -771,7 +811,7 @@
     } else if (kind === "source" || kind === "plantuml") {
       bindSourceLineButtons(root, path);
     }
-    renderActiveComments(root);
+    renderActiveComments(renderCtx, allComments, root);
   }
   function syncControlStates(frozen) {
     if (!bridge) return;
