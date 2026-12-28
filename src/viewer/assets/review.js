@@ -278,8 +278,21 @@
       navigationId += 1;
     }
 
+    const unreviewed = ui.createUnreviewedController({
+      docRoot,
+      hasActiveMarkdown: () => viewState.hasActiveMarkdown(),
+      readStickyOffset: () => preservation.readStickyOffset(96),
+      beginProgrammaticScroll,
+      syncStickyOffset,
+      clearChangedOnly:
+        diffUI && typeof diffUI.setChangedOnly === 'function'
+          ? () => diffUI.setChangedOnly(false)
+          : null,
+    });
+
     function syncControlStates(sectionsOverride) {
       ui.syncReviewedButtons(docRoot, sectionsOverride, viewState.branchFrozen);
+      unreviewed.syncControls();
       if (commentsUI) commentsUI.syncControlStates(viewState.branchFrozen);
     }
 
@@ -319,10 +332,12 @@
         media.renderMermaid(root, { idPrefix: 'review-mermaid-svg' });
       }
       if (lightboxUI) lightboxUI.enhanceDocument(root);
+      unreviewed.syncControls();
       syncStickyOffset();
       if (!preserveScroll) {
         const targetHash = hash === undefined ? window.location.hash : hash;
         if (diffUI && targetHash) diffUI.revealFragmentTarget(root, targetHash);
+        if (targetHash) unreviewed.revealFragmentIfReviewedHidden(root, targetHash);
         if (targetHash) {
           beginProgrammaticScroll();
         } else {
@@ -543,6 +558,7 @@
 
     function renderEmptyState() {
       cancelActiveNavigation();
+      unreviewed.reset();
       viewState.clearActiveFile();
       if (diffUI) diffUI.clearComparison();
       document.title = `Lens Review: ${viewState.base}`;
@@ -550,6 +566,7 @@
       syncDrawerToggleState();
       syncStickyOffset();
       if (docRoot) {
+        docRoot.classList.remove('is-unreviewed-only');
         if (lightboxUI) lightboxUI.close();
         if (media) media.revokeMermaidBlobUrls(docRoot);
         docRoot.replaceChildren(ui.buildEmptyDocument(viewState.base));
@@ -704,6 +721,9 @@
         const data = await response.json();
         if (requestId !== navigationId) return;
         viewState.commitSnapshot(data.snapshot_id, data.head_sha);
+        if (data.path !== viewState.activePath) {
+          unreviewed.reset();
+        }
         if (diffUI && data.path !== viewState.activePath) diffUI.clearComparison();
         viewState.setActiveFile(data.path, data.kind, data.status || '');
         document.title = `Lens Review: ${data.path}`;
@@ -829,6 +849,7 @@
     window.addEventListener('hashchange', () => {
       if (docRoot) {
         if (diffUI) diffUI.revealFragmentTarget(docRoot, window.location.hash);
+        unreviewed.revealFragmentIfReviewedHidden(docRoot, window.location.hash);
         beginProgrammaticScroll();
         ui.scrollToFragment(docRoot, window.location.hash, false);
       }
@@ -839,6 +860,10 @@
         beginProgrammaticScroll,
         onSourceModeChanged: () => {
           if (commentsUI && docRoot) commentsUI.enhanceDocument(docRoot);
+          syncStickyOffset();
+        },
+        onFilterChanged: () => {
+          unreviewed.syncControls();
           syncStickyOffset();
         },
       });
