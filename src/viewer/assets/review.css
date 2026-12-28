@@ -62,6 +62,11 @@ body { margin: 0; background: #f4f1ea; color: #1d2826; font-family: Georgia, ser
 .review-section[data-section-state="updated"][data-base-status="added"] { box-shadow: inset 3px 0 0 #1d7a8a; }
 .review-section:focus { outline: 2px solid #2b6cb0; outline-offset: 2px; }
 .review-document.is-changed-only section.review-section[data-base-status="unchanged"] { display: none; }
+.review-document.is-unreviewed-only section.review-section[data-section-state="reviewed"] { display: none; }
+.review-unreviewed-only-btn[aria-pressed="true"] { background: #7c3513; border-color: #7c3513; color: #fffdf8; }
+.review-section[data-section-state="reviewed"] .review-section-body { opacity: .65; transition: opacity 150ms ease; }
+.review-section[data-section-state="reviewed"]:hover .review-section-body, .review-section[data-section-state="reviewed"]:focus-within .review-section-body { opacity: 1; }
+.review-unreviewed-empty { display: flex; flex-wrap: wrap; gap: .6rem 1rem; align-items: center; justify-content: space-between; margin: 0 0 1rem; }
 .review-base-badge { padding: .08rem .4rem; border-radius: 3px; font-size: .68rem; font-weight: 700; letter-spacing: .03em; text-transform: uppercase; }
 .review-base-badge-modified { background: #dbeafe; color: #1e4273; }
 .review-base-badge-added { background: #d4eff2; color: #0f525d; }
@@ -102,8 +107,8 @@ body { margin: 0; background: #f4f1ea; color: #1d2826; font-family: Georgia, ser
 .review-section-footer { display: flex; flex-wrap: wrap; gap: .45rem; align-items: center; justify-content: flex-end; margin-top: .75rem; padding-top: .5rem; border-top: 1px solid #dfd9cd; font-family: system-ui, sans-serif; }
 .review-section-label { margin-right: auto; font-size: .72rem; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: #5c5a54; }
 .review-section-status { padding: .08rem .4rem; border-radius: 3px; font-size: .68rem; font-weight: 700; letter-spacing: .03em; text-transform: uppercase; }
-.review-section-status-unreviewed { background: #e6e1d6; color: #4a4740; }
-.review-section-status-reviewed { background: #dceee2; color: #1a5430; }
+.review-section-status-unreviewed { background: #f3e0cd; color: #7c3513; }
+.review-section-status-reviewed { background: transparent; border: 1px solid #b6cabd; color: #467357; }
 .review-section-status-updated { background: #f8e8c8; color: #6e4500; }
 section.review-section, .review-document h1, .review-document h2, .review-document h3, .review-document h4, .review-document h5, .review-document h6, .source-table tr[id^="L"], .source-table tr:target, .source-table tr.source-line-targeted { scroll-margin-top: var(--review-sticky-offset, 96px); }
 .review-document { max-width: 960px; min-width: 0; }

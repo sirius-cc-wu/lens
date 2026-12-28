@@ -541,6 +541,26 @@
     return banner;
   }
 
+  function buildUnreviewedEmptyNotice(message, onShowAll) {
+    const notice = document.createElement('div');
+    notice.className = 'review-notice review-unreviewed-empty';
+    notice.setAttribute('role', 'status');
+    notice.dataset.unreviewedEmpty = '1';
+    const text = document.createElement('p');
+    text.textContent = message;
+    notice.appendChild(text);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'review-comment-btn';
+    btn.dataset.showAllSectionsBtn = '1';
+    btn.textContent = 'Show All Sections';
+    btn.addEventListener('click', () => {
+      if (typeof onShowAll === 'function') onShowAll();
+    });
+    notice.appendChild(btn);
+    return notice;
+  }
+
   window.LensReviewUi = {
     encodeReviewPath,
     computeFileButtonState,
@@ -562,5 +582,6 @@
     buildErrorBanner,
     buildBranchBanner,
     buildUpdateBanner,
+    buildUnreviewedEmptyNotice,
   };
 })();

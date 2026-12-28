@@ -283,15 +283,17 @@
   function setChangedOnly(nextValue) {
     changedOnly = Boolean(nextValue);
     applyChangedOnlyState();
+    if (bridge && typeof bridge.onFilterChanged === 'function') bridge.onFilterChanged();
   }
 
   function jumpToNextChanged() {
     if (!currentDocRoot) return;
+    const isUnreviewedOnly = currentDocRoot.classList.contains('is-unreviewed-only');
     const targets = Array.from(
       currentDocRoot.querySelectorAll(
         'section.review-section[data-base-status="added"], section.review-section[data-base-status="modified"]',
       ),
-    );
+    ).filter((sec) => !(isUnreviewedOnly && sec.dataset.sectionState === 'reviewed'));
     if (targets.length === 0) return;
 
     lastChangedIndex = (lastChangedIndex + 1) % targets.length;
@@ -498,7 +500,7 @@
     const counts = summarizeComparison(currentComparison);
     if (counts.totalDiffCount === 0) return;
 
-    const anchor = targetWrap.querySelector('[data-mark-file-reviewed]') || null;
+    const anchor = targetWrap.querySelector('[data-unreviewed-only-toggle], [data-mark-file-reviewed]') || null;
 
     const changedOnlyBtn = document.createElement('button');
     changedOnlyBtn.type = 'button';
@@ -657,6 +659,7 @@
     enhanceDocument,
     revealFragmentTarget,
     syncPlantUmlTab,
+    setChangedOnly,
     clearComparison,
   };
 })();
