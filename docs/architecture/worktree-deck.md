@@ -12,14 +12,14 @@ generated: { by: "agent/thinker", at: "2026-12-28T19:20:00+08:00" }
 
 > **Essence `draft` Seed:** This compact blueprint captures concrete internal HTTP/SSE routes, browser-platform mechanisms, and build choices routed out of [`REQ-WORKTREE-DECK`](../requirements/worktree-deck.md). It is **non-binding** until expanded to full living architecture (`status: "accepted"`) before implementation.
 
-## 1. PWA Installability & Offline Storage Boundary (`D4`)
+## 1. PWA Installability & Offline Storage Boundary (`R-DK-4`)
 
 - Gateway must serve unauthenticated `/manifest.webmanifest` (`display: "standalone"`, `start_url: "/"`, zero secrets), bundled PNG/SVG icons, `/offline.html`, and minimal `/sw.js`.
 - `/sw.js` must cache **only** unauthenticated public shell assets (`/manifest.webmanifest`, bundled icons, `/offline.html`) in `CacheStorage`.
 - Authenticated deck HTML, API responses, card payloads, progress snapshots, review comments, and worktree file contents must **not** be stored in `CacheStorage`.
 - Unreachable-host navigation requests must fall back to `/offline.html` without reload loops.
 
-## 2. Pairing, Cookie Auth & HTTP Security Headers (`D2`)
+## 2. Pairing, Cookie Auth & HTTP Security Headers (`R-DK-2`)
 
 - `GET /pair` (including `?code=<code>`) must render the pairing form and must **not** consume the code.
 - Only `POST /pair` may atomically consume a valid, unexpired in-memory pairing code (held hashed, cleared on `lens stop`), persist a paired device session using only a salted cryptographic hash (never raw tokens), record `last_pairing_origin` when `--origin` was supplied, set an `HttpOnly; Secure; SameSite=Strict` cookie (never downgraded; requires `https://` on macOS Safari and remote devices, while Chromium/Firefox treat `127.0.0.1`/`localhost` as secure contexts), and redirect to `/` (stripping `?code=` from history/bookmarks).
@@ -27,7 +27,7 @@ generated: { by: "agent/thinker", at: "2026-12-28T19:20:00+08:00" }
 - All HTTP routes and SSE streams except `/manifest.webmanifest`, bundled icons, `/sw.js`, `/offline.html`, and `/pair` must verify the session cookie in constant time and return `HTTP 401` before inspecting cards, snapshots, worktrees, or store.
 - Gateway must never authenticate via `Tailscale-User-Login` or proxy headers alone, must set restrictive CSP (zero external CDNs, zero inline `<script>`), `Referrer-Policy: no-referrer`, and `Cache-Control: no-store` on API, HTML, and SSE responses.
 
-## 3. Internal HTTP/SSE Routes & Card Review Mount (`D5`, `D7`)
+## 3. Internal HTTP/SSE Routes & Card Review Mount (`R-DK-5`, `R-DK-7`)
 
 - `GET /deck/cards` serves the current deck cards and progress snapshots for the authenticated session.
 - `GET /deck/events` streams Server-Sent Events (`card_pushed`, `card_updated` on in-place revision bump or **Defer** reorder, `card_resolved`, `progress_updated`, `progress_removed`, and `resync` on lag/reconnect) with periodic keepalives and `Cache-Control: no-store`; revoking a device closes its active SSE stream immediately.
