@@ -6,6 +6,7 @@ import type {
   ReviewFileHeaderData,
   ReviewFilesResponse,
   ReviewPendingUpdate,
+  ReviewSectionStatus,
   ReviewSectionStatusEntry,
   ReviewSectionStatusInput,
   ReviewSidebarEntry,
@@ -31,13 +32,16 @@ function formatByteSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function sectionStatusLabel(status: string | undefined): string {
+function sectionStatusLabel(status: ReviewSectionStatus | undefined): string {
   if (status === 'reviewed') return 'Reviewed';
   if (status === 'updated') return 'Updated';
   return 'Unreviewed';
 }
 
-function computeSectionButtonState(status: string | undefined, frozen?: boolean): ReviewButtonState {
+function computeSectionButtonState(
+  status: ReviewSectionStatus | undefined,
+  frozen?: boolean,
+): ReviewButtonState {
   const isReviewed = status === 'reviewed';
   return {
     label: isReviewed ? 'Mark Unreviewed' : 'Mark Reviewed',
@@ -51,7 +55,10 @@ function computeFileButtonState(
   frozen?: boolean,
 ): ReviewFileButtonState {
   const total = Array.isArray(sections) ? sections.length : 0;
-  const allReviewed = total > 0 && sections !== null && sections !== undefined && sections.every((sec) => sec.status === 'reviewed');
+  const allReviewed =
+    Array.isArray(sections) &&
+    sections.length > 0 &&
+    sections.every((sec) => sec.status === 'reviewed');
   return {
     allReviewed,
     label: allReviewed ? 'Mark File Unreviewed' : 'Mark File Reviewed',

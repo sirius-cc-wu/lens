@@ -94,7 +94,7 @@ function readStickyOffset(fallback: number): number {
 }
 
 function isVisibleSection(el: HTMLElement | null): boolean {
-  return Boolean(el) && el !== null && el.getClientRects().length > 0;
+  return el !== null && el.getClientRects().length > 0;
 }
 
 function captureActiveAnchor(docRoot: ParentNode): PreservedAnchor | null {

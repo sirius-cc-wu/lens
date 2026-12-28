@@ -30,7 +30,7 @@
   }
   function computeFileButtonState(sections, frozen) {
     const total = Array.isArray(sections) ? sections.length : 0;
-    const allReviewed = total > 0 && sections !== null && sections !== void 0 && sections.every((sec) => sec.status === "reviewed");
+    const allReviewed = Array.isArray(sections) && sections.length > 0 && sections.every((sec) => sec.status === "reviewed");
     return {
       allReviewed,
       label: allReviewed ? "Mark File Unreviewed" : "Mark File Reviewed",

@@ -76,7 +76,7 @@
     return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
   }
   function isVisibleSection(el) {
-    return Boolean(el) && el !== null && el.getClientRects().length > 0;
+    return el !== null && el.getClientRects().length > 0;
   }
   function captureActiveAnchor(docRoot) {
     if (/^#L\d+(?:-L\d+)?$/.test(window.location.hash)) {

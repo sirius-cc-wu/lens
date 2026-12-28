@@ -1,6 +1,7 @@
 import type {
   BranchChangedEventPayload,
   ReviewSseConnectOptions,
+  ReviewSseEventArgs,
   WorktreeUpdatedEventPayload,
 } from './types';
 
@@ -20,7 +21,8 @@ function connect(options?: ReviewSseConnectOptions): void {
     return;
   }
   const token = options && options.token ? options.token : '';
-  const onEvent = options && options.onEvent ? options.onEvent : () => {};
+  const onEvent: (...args: ReviewSseEventArgs) => void =
+    options && options.onEvent ? options.onEvent : () => {};
   const onReconnect = options && options.onReconnect ? options.onReconnect : () => {};
 
   let eventSource: EventSource | null = null;

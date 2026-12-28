@@ -32,9 +32,7 @@
     return Math.min(max, Math.max(min, value));
   }
   function isDiagramElement(el) {
-    if (!(el instanceof Element) || el.nodeType !== 1) return false;
-    const tag = el.tagName ? el.tagName.toLowerCase() : "";
-    return tag === "img" || tag === "svg";
+    return el instanceof HTMLImageElement || el instanceof SVGSVGElement;
   }
   function resolveDiagramLabel(el) {
     const tag = el.tagName ? el.tagName.toLowerCase() : "";
@@ -117,7 +115,7 @@
     });
   }
   function rewriteIdList(value, idMap) {
-    return value.split(/\s+/).map((token) => idMap.has(token) ? idMap.get(token) : token).join(" ");
+    return value.split(/\s+/).map((token) => idMap.get(token) ?? token).join(" ");
   }
   function rewriteStyleReferences(text, idMap) {
     return text.replace(/#([^"'\s).,;:>{}+\[~\]/\\]+)/g, (match, id) => {

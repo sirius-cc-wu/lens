@@ -14,12 +14,6 @@ export type ReviewDiffLineKind = 'added' | 'removed' | 'context' | (string & {})
 
 export type ReviewSourceViewMode = 'diff' | 'full';
 
-export type ReviewSseEventType =
-  | 'worktree_updated'
-  | 'branch_changed'
-  | 'state_synced'
-  | 'resync';
-
 export interface SectionKey {
   heading_path: string[];
   occurrence: number;
@@ -79,14 +73,15 @@ export interface BranchChangedEventPayload {
   new_branch?: string;
 }
 
-export type ReviewSseEventData =
-  | WorktreeUpdatedEventPayload
-  | BranchChangedEventPayload
-  | null;
+export type ReviewSseEventArgs =
+  | [type: 'worktree_updated', data: WorktreeUpdatedEventPayload]
+  | [type: 'branch_changed', data: BranchChangedEventPayload]
+  | [type: 'state_synced', data: null]
+  | [type: 'resync', data: null];
 
 export interface ReviewSseConnectOptions {
   token?: string;
-  onEvent?: (type: ReviewSseEventType, data: ReviewSseEventData) => void;
+  onEvent?: (...args: ReviewSseEventArgs) => void;
   onReconnect?: () => void;
 }
 
@@ -117,12 +112,12 @@ export interface ReviewFilesResponse {
 }
 
 export interface ReviewSectionStatusInput {
-  status: string;
+  status: ReviewSectionStatus;
 }
 
 export interface ReviewSectionStatusEntry {
   key_id: string;
-  status: string;
+  status: ReviewSectionStatus;
 }
 
 export interface ReviewSectionsResponse {

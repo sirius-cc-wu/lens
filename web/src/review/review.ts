@@ -1,21 +1,16 @@
 import type {
-  BranchChangedEventPayload,
   ReviewBaseComparison,
   ReviewFilesResponse,
   ReviewPendingUpdate,
   ReviewSectionStatusInput,
   ReviewSectionsResponse,
-  ReviewSseEventData,
-  ReviewSseEventType,
+  ReviewSseEventArgs,
   ReviewViewResponse,
-  WorktreeUpdatedEventPayload,
 } from './types';
 
-interface ReviewScope {
-  kind: 'section' | 'file';
-  heading_path?: string[];
-  occurrence?: number;
-}
+type ReviewScope =
+  | { kind: 'section'; heading_path: string[]; occurrence: number }
+  | { kind: 'file' };
 
 interface ReviewViewState {
   readonly snapshotId: string;
@@ -816,19 +811,18 @@ function init(): void {
     refreshCommentsSafe();
   }
 
-  function handleSseEvent(type: ReviewSseEventType, data: ReviewSseEventData): void {
-    if (type === 'worktree_updated' && data) {
-      const update = data as WorktreeUpdatedEventPayload;
-      if (Number(update.snapshot_id) <= Number(viewState.snapshotId)) return;
+  function handleSseEvent(...args: ReviewSseEventArgs): void {
+    const [type, data] = args;
+    if (type === 'worktree_updated') {
+      if (Number(data.snapshot_id) <= Number(viewState.snapshotId)) return;
       pendingUpdate = {
-        ...update,
-        head_changed: Boolean(update.head_sha && update.head_sha !== viewState.headSha),
+        ...data,
+        head_changed: Boolean(data.head_sha && data.head_sha !== viewState.headSha),
       };
       renderBanners();
-    } else if (type === 'branch_changed' && data) {
-      const branchChange = data as BranchChangedEventPayload;
-      viewState.setBranch(branchChange.old_branch || viewState.branch);
-      syncBranchFreezeState(true, branchChange.new_branch || viewState.pendingBranch);
+    } else if (type === 'branch_changed') {
+      viewState.setBranch(data.old_branch || viewState.branch);
+      syncBranchFreezeState(true, data.new_branch || viewState.pendingBranch);
       renderBanners();
     } else if (type === 'state_synced') {
       handleStateSynced().catch(() => {});

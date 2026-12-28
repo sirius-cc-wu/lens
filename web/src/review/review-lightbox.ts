@@ -73,10 +73,8 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-function isDiagramElement(el: unknown): el is DiagramElement {
-  if (!(el instanceof Element) || el.nodeType !== 1) return false;
-  const tag = el.tagName ? el.tagName.toLowerCase() : '';
-  return tag === 'img' || tag === 'svg';
+function isDiagramElement(el: unknown): el is HTMLImageElement | SVGSVGElement {
+  return el instanceof HTMLImageElement || el instanceof SVGSVGElement;
 }
 
 function resolveDiagramLabel(el: DiagramElement): string {
@@ -171,7 +169,7 @@ function rewriteUrlRefs(value: string, idMap: Map<string, string>): string {
 function rewriteIdList(value: string, idMap: Map<string, string>): string {
   return value
     .split(/\s+/)
-    .map((token) => (idMap.has(token) ? (idMap.get(token) as string) : token))
+    .map((token) => idMap.get(token) ?? token)
     .join(' ');
 }
 
@@ -435,9 +433,7 @@ function handlePointerDown(event: PointerEvent): void {
   if (typeof overlay.stage.setPointerCapture === 'function') {
     try {
       overlay.stage.setPointerCapture(event.pointerId);
-    } catch {
-      void 0;
-    }
+    } catch {}
   }
 }
 
@@ -474,9 +470,7 @@ function handlePointerEnd(event: PointerEvent): void {
   if (overlay && typeof overlay.stage.releasePointerCapture === 'function') {
     try {
       overlay.stage.releasePointerCapture(event.pointerId);
-    } catch {
-      void 0;
-    }
+    } catch {}
   }
   if (activePointers.size < 2) pinchState = null;
   if (activePointers.size === 0) dragStart = null;
