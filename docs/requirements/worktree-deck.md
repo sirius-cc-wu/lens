@@ -219,18 +219,18 @@ Lens must never write inside any target worktree or `.git/`.
 
 ## 3. Black-Box Card State Lifecycle
 
-```mermaid
-stateDiagram-v2
-    [*] --> waiting: push review card
-    waiting --> waiting: re-push same ID or Defer
-    note right of waiting
-        re-push same ID: revision + 1, prior waiter superseded
-        Defer: move to back of queue, waiter keeps waiting
-    end note
-    waiting --> completed: Complete Review (publish drafts)
-    waiting --> dismissed: Dismiss (keep drafts unpublished)
-    completed --> [*]
-    dismissed --> [*]
+```plantuml
+@startuml
+hide empty description
+
+[*] --> waiting : push review card
+waiting --> waiting : re-push same ID\n(revision + 1, prior waiter superseded)
+waiting --> waiting : Defer\n(move to back of queue, waiter keeps waiting)
+waiting --> completed : Complete Review\n(publish drafts or 0-comment approval)
+waiting --> dismissed : Dismiss\n(drafts stay unpublished)
+completed --> [*]
+dismissed --> [*]
+@enduml
 ```
 
 ## 4. System Sequence Diagrams
