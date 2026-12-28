@@ -66,7 +66,82 @@ flowchart LR
 | `lens card list` / `export` | Offline-capable; reads persisted state without starting service (`D3`). |
 | `lens card remove <progress-id> [--json]` | Offline-capable; updates persisted store directly (syncs live when running) (`D3`, `D8`). |
 
-## 2. Prescriptive Rules & Example Mapping
+## 2. System Sequence Diagrams
+
+### SSD-DK-1: Pair Device & Open Installed PWA
+
+```mermaid
+sequenceDiagram
+    actor Reviewer
+    participant CLI as lens CLI
+    participant Deck as Lens Deck Gateway
+    participant App as Phone / Desktop PWA
+
+    Reviewer->>CLI: lens deck pair --origin https://host.ts.net --label phone
+    CLI->>Deck: Create single-use pairing code (300s TTL)
+    Deck-->>CLI: Return code and pairing link
+    Reviewer->>App: Open pairing link (does not consume code)
+    Reviewer->>App: Submit pairing form
+    App->>Deck: Submit pairing code
+    Deck-->>App: Consume code, issue paired device session, open deck home
+    App->>Deck: Load PWA shell, cards, progress snapshots, live updates
+    Deck-->>App: Return shell, cards, progress snapshots, live stream
+```
+
+### SSD-DK-2: Push Review Card (`--wait`), Complete Review & Return Export
+
+```mermaid
+sequenceDiagram
+    actor Agent as Coding Agent
+    participant CLI as lens card CLI
+    participant Deck as Lens Deck Gateway
+    participant App as Phone / Desktop PWA
+    actor Reviewer
+
+    Agent->>CLI: lens card push --kind review --title Review-spec --wait
+    CLI->>Deck: OC-DK-1 push_card (validate worktree and base, persist waiting card, subscribe waiter)
+    Deck-->>App: Live card arrival update
+    Reviewer->>App: Open review card
+    App->>Deck: Load isolated review workbench for card worktree
+    Deck-->>App: Serve rendered specs, diagrams, and single-column diffs
+    Reviewer->>App: Click Complete Review
+    App->>Deck: OC-DK-2 resolve_card (complete with revision and snapshot_id)
+    Deck->>Deck: Publish remaining drafts and transition waiting to completed
+    Deck-->>App: Live card resolved update
+    Deck-->>CLI: Unblock waiter (completed and review_export JSON)
+    CLI-->>Agent: Exit 0 with deterministic JSON on stdout
+```
+
+### SSD-DK-3: Push Essence Progress & Multi-Device Sync
+
+```mermaid
+sequenceDiagram
+    actor Agent as Coding Agent
+    participant CLI as lens card CLI
+    participant Deck as Lens Deck Gateway
+    participant Phone as Phone PWA
+    participant Desktop as Desktop Browser
+    actor Reviewer
+
+    Agent->>CLI: lens card push --kind progress --file progress.json
+    CLI->>Deck: OC-DK-1 push_card (validate strict 3-alpha schema, upsert progress card)
+    Deck-->>CLI: Exit 0
+    Deck-->>Phone: Live progress update
+    Deck-->>Desktop: Live progress update
+    Reviewer->>Phone: Inspect Essence Progress tab
+    Note over Phone,Desktop: Waiting for You count remains unchanged
+```
+
+## 3. Selective Operation Contracts
+
+Only the two multi-entity atomic SSD operations carry explicit contracts below; single-entity CLI and management commands (`D1`–`D4`, `D6`, `D7`) are governed directly by their rules and acceptance examples.
+
+| ID | Operation | Source / SSD | Preconditions | Postconditions | Failures |
+|---|---|---|---|---|---|
+| `OC-DK-1` | `push_card(kind, payload, id?, wait?, timeout?)` | `SSD-DK-2`, `SSD-DK-3` (`D3`, `D6`) | Running gateway (except `progress --wait`); closed kind; `<= 65,536` B (`progress` JSON or compact `review` metadata JSON); valid worktree/base or strict 3-alpha JSON; no second `waiting` card for same `(worktree, branch)`; `--wait` only on `review` (`D3`, `D6`). | Persists `waiting` `review` card (in-place `--id` replace resets omitted optional fields to `null`) or upserts `progress`; blocks if `--wait`. | Per `D3`, `D6`, `D8`. |
+| `OC-DK-2` | `resolve_card(session, card_id, action, revision, snapshot_id?)` | `SSD-DK-2` (`D5`, `D6`) | Valid paired session (`D2`); `waiting` `review` card; matching `revision`; `snapshot_id` required for `complete` (`D5`). | `complete` sets `resolved_at`/`updated_at`, publishes drafts (or 0-comment approval), freezes full `published` snapshot, notifies devices live, and emits default `review_export` to waiters; `defer` updates `queue_at`/`updated_at`, keeps `waiting`, drafts, and waiters intact, and notifies devices to reorder; `dismiss` sets `resolved_at`/`updated_at`, keeps drafts unpublished, notifies devices live, and unblocks waiters with `dismissed`. | Per `D2`, `D5`, `D8`. |
+
+## 4. Prescriptive Rules & Example Mapping
 
 ### D1: Dedicated Single-Port Deck Gateway (`lens deck`)
 
@@ -289,78 +364,3 @@ Lens must never write inside any target worktree or `.git/`.
 - **Ex 8.2:** `lens stop` then `lens deck` preserves paired device sessions, cards, and progress snapshots (active unexchanged pairing codes are invalidated).
 - **Ex 8.3 (fail):** `LENS_STATE_DIR` inside any Git worktree, read-only, pointing at corrupt JSON, or mismatched against a running gateway's active deck state dir or review store dir (for example, gateway started under `XDG_STATE_HOME=/tmp/xdg` and caller passing `LENS_STATE_DIR=/tmp/xdg/lens`) exits non-zero on `stderr` with zero repo writes and zero truncation.
 - **Ex 8.4:** With open live streams and an active `lens card wait`, `lens stop` completes within `1000ms` unblocking the waiter with `service_stopped`.
-
-## 3. System Sequence Diagrams
-
-### SSD-DK-1: Pair Device & Open Installed PWA
-
-```mermaid
-sequenceDiagram
-    actor Reviewer
-    participant CLI as lens CLI
-    participant Deck as Lens Deck Gateway
-    participant App as Phone / Desktop PWA
-
-    Reviewer->>CLI: lens deck pair --origin https://host.ts.net --label phone
-    CLI->>Deck: Create single-use pairing code (300s TTL)
-    Deck-->>CLI: Return code and pairing link
-    Reviewer->>App: Open pairing link (does not consume code)
-    Reviewer->>App: Submit pairing form
-    App->>Deck: Submit pairing code
-    Deck-->>App: Consume code, issue paired device session, open deck home
-    App->>Deck: Load PWA shell, cards, progress snapshots, live updates
-    Deck-->>App: Return shell, cards, progress snapshots, live stream
-```
-
-### SSD-DK-2: Push Review Card (`--wait`), Complete Review & Return Export
-
-```mermaid
-sequenceDiagram
-    actor Agent as Coding Agent
-    participant CLI as lens card CLI
-    participant Deck as Lens Deck Gateway
-    participant App as Phone / Desktop PWA
-    actor Reviewer
-
-    Agent->>CLI: lens card push --kind review --title Review-spec --wait
-    CLI->>Deck: OC-DK-1 push_card (validate worktree and base, persist waiting card, subscribe waiter)
-    Deck-->>App: Live card arrival update
-    Reviewer->>App: Open review card
-    App->>Deck: Load isolated review workbench for card worktree
-    Deck-->>App: Serve rendered specs, diagrams, and single-column diffs
-    Reviewer->>App: Click Complete Review
-    App->>Deck: OC-DK-2 resolve_card (complete with revision and snapshot_id)
-    Deck->>Deck: Publish remaining drafts and transition waiting to completed
-    Deck-->>App: Live card resolved update
-    Deck-->>CLI: Unblock waiter (completed and review_export JSON)
-    CLI-->>Agent: Exit 0 with deterministic JSON on stdout
-```
-
-### SSD-DK-3: Push Essence Progress & Multi-Device Sync
-
-```mermaid
-sequenceDiagram
-    actor Agent as Coding Agent
-    participant CLI as lens card CLI
-    participant Deck as Lens Deck Gateway
-    participant Phone as Phone PWA
-    participant Desktop as Desktop Browser
-    actor Reviewer
-
-    Agent->>CLI: lens card push --kind progress --file progress.json
-    CLI->>Deck: OC-DK-1 push_card (validate strict 3-alpha schema, upsert progress card)
-    Deck-->>CLI: Exit 0
-    Deck-->>Phone: Live progress update
-    Deck-->>Desktop: Live progress update
-    Reviewer->>Phone: Inspect Essence Progress tab
-    Note over Phone,Desktop: Waiting for You count remains unchanged
-```
-
-## 4. Selective Operation Contracts
-
-Only the two multi-entity atomic SSD operations carry explicit contracts below; single-entity CLI and management commands (`D1`–`D4`, `D6`, `D7`) are governed directly by their rules and acceptance examples.
-
-| ID | Operation | Source / SSD | Preconditions | Postconditions | Failures |
-|---|---|---|---|---|---|
-| `OC-DK-1` | `push_card(kind, payload, id?, wait?, timeout?)` | `SSD-DK-2`, `SSD-DK-3` (`D3`, `D6`) | Running gateway (except `progress --wait`); closed kind; `<= 65,536` B (`progress` JSON or compact `review` metadata JSON); valid worktree/base or strict 3-alpha JSON; no second `waiting` card for same `(worktree, branch)`; `--wait` only on `review` (`D3`, `D6`). | Persists `waiting` `review` card (in-place `--id` replace resets omitted optional fields to `null`) or upserts `progress`; blocks if `--wait`. | Per `D3`, `D6`, `D8`. |
-| `OC-DK-2` | `resolve_card(session, card_id, action, revision, snapshot_id?)` | `SSD-DK-2` (`D5`, `D6`) | Valid paired session (`D2`); `waiting` `review` card; matching `revision`; `snapshot_id` required for `complete` (`D5`). | `complete` sets `resolved_at`/`updated_at`, publishes drafts (or 0-comment approval), freezes full `published` snapshot, notifies devices live, and emits default `review_export` to waiters; `defer` updates `queue_at`/`updated_at`, keeps `waiting`, drafts, and waiters intact, and notifies devices to reorder; `dismiss` sets `resolved_at`/`updated_at`, keeps drafts unpublished, notifies devices live, and unblocks waiters with `dismissed`. | Per `D2`, `D5`, `D8`. |
