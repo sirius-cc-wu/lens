@@ -2,7 +2,6 @@ import type { ReviewScope } from './view-state';
 
 export interface ReviewApiClient {
   authHeaders(extra?: Record<string, string>): Record<string, string>;
-  viewJsonUrl(path: string, snapshotId: string): string;
   fetchFiles(snapshotId: string | null): Promise<Response>;
   fetchView(path: string, snapshotId: string): Promise<Response>;
   fetchViewUrl(url: URL, signal: AbortSignal): Promise<Response>;
@@ -87,7 +86,6 @@ export function createReviewApi(
 
   return {
     authHeaders,
-    viewJsonUrl,
     fetchFiles,
     fetchView,
     fetchViewUrl,

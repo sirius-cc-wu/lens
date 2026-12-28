@@ -16,6 +16,7 @@ export interface ReviewViewState {
   readonly activeStatus: string;
   readonly pendingUpdate: ReviewPendingUpdate | null;
   commitSnapshot(snapshotId: number | string, headSha?: string): void;
+  acceptSnapshot(snapshotId: number | string, headSha?: string): void;
   setPendingUpdate(next: ReviewPendingUpdate | null): void;
   setHeadSha(headSha?: string): void;
   setContext(branch: string, base: string): void;
@@ -83,6 +84,13 @@ export function createViewState(shell: HTMLElement): ReviewViewState {
     }
   }
 
+  function commitSnapshot(snapshotId: number | string, headSha?: string): void {
+    state.snapshotId = String(snapshotId);
+    state.headSha = headSha || state.headSha;
+    shell.dataset.snapshotId = state.snapshotId;
+    shell.dataset.headSha = state.headSha;
+  }
+
   return {
     get snapshotId(): string { return state.snapshotId; },
     get headSha(): string { return state.headSha; },
@@ -94,11 +102,9 @@ export function createViewState(shell: HTMLElement): ReviewViewState {
     get activeKind(): string { return state.activeKind; },
     get activeStatus(): string { return state.activeStatus; },
     get pendingUpdate(): ReviewPendingUpdate | null { return state.pendingUpdate; },
-    commitSnapshot(snapshotId: number | string, headSha?: string): void {
-      state.snapshotId = String(snapshotId);
-      state.headSha = headSha || state.headSha;
-      shell.dataset.snapshotId = state.snapshotId;
-      shell.dataset.headSha = state.headSha;
+    commitSnapshot,
+    acceptSnapshot(snapshotId: number | string, headSha?: string): void {
+      commitSnapshot(snapshotId, headSha);
       state.pendingUpdate = null;
     },
     setPendingUpdate(next: ReviewPendingUpdate | null): void {

@@ -59,7 +59,6 @@
     }
     return {
       authHeaders,
-      viewJsonUrl,
       fetchFiles,
       fetchView,
       fetchViewUrl,
@@ -102,6 +101,12 @@
         delete shell.dataset[key];
       }
     }
+    function commitSnapshot(snapshotId, headSha) {
+      state.snapshotId = String(snapshotId);
+      state.headSha = headSha || state.headSha;
+      shell.dataset.snapshotId = state.snapshotId;
+      shell.dataset.headSha = state.headSha;
+    }
     return {
       get snapshotId() {
         return state.snapshotId;
@@ -133,11 +138,9 @@
       get pendingUpdate() {
         return state.pendingUpdate;
       },
-      commitSnapshot(snapshotId, headSha) {
-        state.snapshotId = String(snapshotId);
-        state.headSha = headSha || state.headSha;
-        shell.dataset.snapshotId = state.snapshotId;
-        shell.dataset.headSha = state.headSha;
+      commitSnapshot,
+      acceptSnapshot(snapshotId, headSha) {
+        commitSnapshot(snapshotId, headSha);
         state.pendingUpdate = null;
       },
       setPendingUpdate(next) {
@@ -333,7 +336,7 @@
     }
     function resetContextToSnapshot(data, clearActiveView) {
       viewState.setContext(data.branch, data.base);
-      viewState.commitSnapshot(data.snapshot_id, data.head_sha);
+      viewState.acceptSnapshot(data.snapshot_id, data.head_sha);
       if (!clearActiveView) return;
       if (commentsUI) commentsUI.resetDraftContext();
       renderEmptyState();
@@ -379,7 +382,7 @@
       const latestId = String(filesData.snapshot_id);
       const activePath = viewState.activePath;
       if (!activePath) {
-        viewState.commitSnapshot(latestId, filesData.head_sha);
+        viewState.acceptSnapshot(latestId, filesData.head_sha);
         renderBanners();
         applySidebarData(filesData);
         return;
@@ -387,7 +390,7 @@
       const saved = preservation2.captureState(docRoot);
       const viewRes = await api.fetchView(activePath, latestId);
       if (viewRes.status === 404) {
-        viewState.commitSnapshot(latestId, filesData.head_sha);
+        viewState.acceptSnapshot(latestId, filesData.head_sha);
         renderBanners();
         applySidebarData(filesData);
         renderEmptyState();
@@ -399,7 +402,7 @@
         return;
       }
       const viewData = await viewRes.json();
-      viewState.commitSnapshot(viewData.snapshot_id, filesData.head_sha || viewData.head_sha);
+      viewState.acceptSnapshot(viewData.snapshot_id, filesData.head_sha || viewData.head_sha);
       viewState.setActiveKind(viewData.kind);
       viewState.setActiveStatus(viewData.status || "");
       renderBanners();

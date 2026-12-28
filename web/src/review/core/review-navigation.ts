@@ -207,7 +207,7 @@ export function createReviewNavigation(deps: ReviewNavigationDeps): ReviewNaviga
 
   function resetContextToSnapshot(data: ReviewFilesResponse, clearActiveView: boolean): void {
     viewState.setContext(data.branch, data.base);
-    viewState.commitSnapshot(data.snapshot_id, data.head_sha);
+    viewState.acceptSnapshot(data.snapshot_id, data.head_sha);
     if (!clearActiveView) return;
     if (commentsUI) commentsUI.resetDraftContext();
     renderEmptyState();
@@ -256,7 +256,7 @@ export function createReviewNavigation(deps: ReviewNavigationDeps): ReviewNaviga
     const latestId = String(filesData.snapshot_id);
     const activePath = viewState.activePath;
     if (!activePath) {
-      viewState.commitSnapshot(latestId, filesData.head_sha);
+      viewState.acceptSnapshot(latestId, filesData.head_sha);
       renderBanners();
       applySidebarData(filesData);
       return;
@@ -265,7 +265,7 @@ export function createReviewNavigation(deps: ReviewNavigationDeps): ReviewNaviga
     const saved = preservation.captureState(docRoot);
     const viewRes = await api.fetchView(activePath, latestId);
     if (viewRes.status === 404) {
-      viewState.commitSnapshot(latestId, filesData.head_sha);
+      viewState.acceptSnapshot(latestId, filesData.head_sha);
       renderBanners();
       applySidebarData(filesData);
       renderEmptyState();
@@ -277,7 +277,7 @@ export function createReviewNavigation(deps: ReviewNavigationDeps): ReviewNaviga
       return;
     }
     const viewData = (await viewRes.json()) as ReviewViewResponse;
-    viewState.commitSnapshot(viewData.snapshot_id, filesData.head_sha || viewData.head_sha);
+    viewState.acceptSnapshot(viewData.snapshot_id, filesData.head_sha || viewData.head_sha);
     viewState.setActiveKind(viewData.kind);
     viewState.setActiveStatus(viewData.status || '');
     renderBanners();
