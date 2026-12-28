@@ -10,7 +10,7 @@ generated: { by: "agent/thinker", at: "2026-12-29T01:26:00+08:00" }
 
 # Agent-Pushed Review Card Inbox and Mobile PWA Requirements
 
-Provenance: [`PROP-AGENT-PUSHED-CARD-INBOX`](../proposals/agent-pushed-card-inbox-and-mobile-pwa.md) · [`PROP-ESSENCE-PROGRESS-DECK`](../proposals/essence-progress-deck-tab.md) · [`REQ-REVIEW-WORKBENCH`](review-workbench.md) · [`VISION`](../../VISION.md) · [`glossary.md`](../glossary.md)
+Provenance: [`PROP-AGENT-PUSHED-CARD-INBOX`](../proposals/agent-pushed-card-inbox-and-mobile-pwa.md) · [`PROP-ESSENCE-PROGRESS-DECK`](../proposals/essence-progress-deck-tab.md) · [`PROP-BLOCKING-CARD-WAITERS`](../proposals/blocking-card-waiters.md) · [`REQ-REVIEW-WORKBENCH`](review-workbench.md) · [`VISION`](../../VISION.md) · [`glossary.md`](../glossary.md)
 
 ## 1. Purpose, Scope, Actors & Journey
 
@@ -43,7 +43,7 @@ flowchart LR
 - No native Android APK, GitHub PR sync, CI polling, background `git fetch`, or hosted review submission.
 - No directory crawling, repository registry, side-by-side diffs, or writes inside any target repository or `.git/`.
 - No agent-authored HTML/JS frames, cloud hosting, cross-machine repo syncing, multi-host switcher, or public `tailscale funnel`.
-- No blocking CLI waiter commands (`--wait` / `lens card wait`), no **Essence Progress** tab or `progress` snapshot cards (deferred to [`PROP-ESSENCE-PROGRESS-DECK`](../proposals/essence-progress-deck-tab.md)), and no interactive decision cards (outside the closed `{review}` kind set in `R-DK-3`), chat UI, editor, terminal, or agent runner.
+- No blocking CLI waiter commands (`--wait` / `lens card wait`, deferred to [`PROP-BLOCKING-CARD-WAITERS`](../proposals/blocking-card-waiters.md)), no **Essence Progress** tab or `progress` snapshot cards (deferred to [`PROP-ESSENCE-PROGRESS-DECK`](../proposals/essence-progress-deck-tab.md)), and no interactive decision cards (outside the closed `{review}` kind set in `R-DK-3`), chat UI, editor, terminal, or agent runner.
 
 ### Happy-Path Journey
 
@@ -53,7 +53,7 @@ flowchart LR
 4. Phone and desktop update live: **Waiting for You** shows the new `review` card.
 5. Reviewer opens the card, inspects rendered specs/diagrams/single-column diffs, adds comments (or none), and clicks **Complete Review**.
 6. Lens publishes remaining drafts for that card's `(worktree, branch)` and retires the card live across paired devices.
-7. Coding Agent runs `lens card export <card-id> --json` (online or offline) to read the frozen `published` comments.
+7. Reviewer taps **Copy Handoff** or **Copy Export** on the completed card summary to paste into an agent chat (or the Coding Agent runs `lens card export <card-id> --json`, online or offline) to read the frozen `published` comments.
 
 ### Stopped-Gateway CLI Matrix
 
@@ -245,7 +245,7 @@ Opening a `waiting` `review` card must open the full [`REQ-REVIEW-WORKBENCH`](re
   - **`Complete Review`** must require the active card `revision` and the displayed `snapshot_id`. Missing/unknown/evicted/cross-branch `snapshot_id`, stale `revision` (after in-place replace), branch switch, or unreadable/deleted worktree must be rejected without publishing drafts or mutating the card. Otherwise it publishes remaining `draft` comments for that `(worktree, branch)` (or records zero-comment approval), transitions `waiting` to `completed`, sets `card.resolved_at` and `card.updated_at` to the RFC 3339 UTC resolution timestamp, persists the card's immutable full `R7` `published` comment snapshot (including `resolved: true` comments, never `draft`) so `lens card export <id> [--include-resolved]` filters deterministically from that frozen snapshot, and notifies paired devices live.
   - **`Defer`** must check matching `revision` (else reject with zero mutation), leave `status: "waiting"`, `resolved_at: null`, and any `draft` comments untouched, update `card.queue_at` and `card.updated_at` to the current RFC 3339 UTC timestamp (moving the card to the back of **Waiting for You**), and notify paired devices live to reorder. **`Defer`** must stay usable even when the worktree was deleted or switched branches.
   - **`Dismiss`** must check matching `revision` (else reject with zero mutation), transition `waiting` to `dismissed` **without publishing any `draft` comments**, set `card.resolved_at` and `card.updated_at` to the RFC 3339 UTC resolution timestamp, and notify paired devices live. **`Dismiss`** must stay usable even when the worktree was deleted or switched branches.
-- Mutating any terminal card must be rejected; opening a terminal card renders a read-only summary with no active controls.
+- Mutating any terminal card must be rejected; opening a terminal card renders a read-only summary with no mutation controls (**Complete Review**, **Defer**, and **Dismiss** unavailable). For a `completed` card (both immediately upon completion and when reopened), the read-only summary must provide a 1-tap **Copy Handoff** control (copying a ready-to-paste instruction referencing `lens card export <card-id> --json`) and a **Copy Export** control (copying the card's frozen `R7` Markdown export, default `resolved`-excluded, never `draft`), each degrading to visible selectable text if clipboard access is denied; a `dismissed` card must not expose copy-export controls.
 - Accessing an unauthenticated card view or action fails closed; accessing an unknown card ID while authenticated is rejected as not found.
 - Deleted/unreadable `waiting` card worktrees—or worktrees whose checked-out branch changed prior to opening the card or across `lens stop`/`lens deck` restart—must render an inline unavailable-worktree or branch-mismatch notice (naming the push-time branch vs current branch and never loading wrong-branch files), keeping **`Defer`** and **`Dismiss`** usable and rejecting **`Complete Review`**, while other cards remain usable.
 
@@ -255,6 +255,7 @@ Opening a `waiting` `review` card must open the full [`REQ-REVIEW-WORKBENCH`](re
 - **Ex 5.4 (fail):** Repeat `complete`/`defer`/`dismiss` on a terminal card, stale `revision`, or missing/evicted `snapshot_id` on `complete` is rejected with zero mutation; after a mid-review commit or branch switch, `complete` binds strictly to the displayed `snapshot_id` (or fails on branch switch) while `Dismiss` still succeeds.
 - **Ex 5.5 (fail):** Opening a nonexistent card ID fails closed when unauthenticated and reports not found when authenticated.
 - **Ex 5.6:** Deleting a card's worktree—or switching its branch before opening the card or across restart—shows an inline unavailable-worktree or branch-mismatch notice (never loading wrong-branch files) with **`Defer`** and **`Dismiss`** usable and **`Complete Review`** rejected, while other cards work normally.
+- **Ex 5.7:** Completing a card (or reopening a `completed` card) shows the read-only summary with no mutation controls plus **Copy Handoff** (referencing `lens card export <card-id> --json`) and **Copy Export** (frozen `published` Markdown, zero `draft` comments), falling back to selectable text when clipboard access is denied; reopening a `dismissed` card shows a read-only summary with no mutation or copy-export controls.
 
 ### R-DK-6: Live Multi-Device Sync & Resilience
 
