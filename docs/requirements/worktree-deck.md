@@ -14,7 +14,7 @@ Provenance: [`PROP-AGENT-PUSHED-CARD-INBOX`](../proposals/agent-pushed-card-inbo
 
 ## 1. Purpose, Scope, Actors & Journey
 
-`lens deck` provides a human-pulled (zero push notifications) inbox of agent-pushed `review` cards over a single-port loopback gateway (`127.0.0.1:<port>`), reached privately over `HTTPS` (or directly on loopback for local checks in localhost-secure-context browsers such as Chromium or Firefox; macOS Safari and remote devices require `HTTPS`). It serves an installable Progressive Web App (`PWA`) featuring the **Waiting for You** inbox, storing all state outside target Git repositories with owner-only `0700`/`0600` permissions. Coding agents push `review` cards and read exported review comments exclusively through the `lens card` CLI without agent-specific API coupling or human working-tree management. Standalone `lens <path>` and `lens review` remain unchanged.
+`lens deck` provides a human-pulled (zero push notifications) inbox of agent-pushed `review` cards over a single-port loopback gateway (`127.0.0.1:<port>`), reached privately over `HTTPS` (or directly on loopback for local checks in browsers that treat loopback as a secure context; remote devices require `HTTPS`). It serves an installable Progressive Web App (`PWA`) featuring the **Waiting for You** inbox, storing all state outside target Git repositories with owner-only `0700`/`0600` permissions. Coding agents push `review` cards and read exported review comments exclusively through the `lens card` CLI without agent-specific API coupling or human working-tree management. Standalone `lens <path>` and `lens review` remain unchanged.
 
 ### Actors
 
@@ -170,7 +170,7 @@ state "Paired Device Session" as Session {
 @enduml
 ```
 
-`lens deck pair [--origin <ORIGIN>] [--label <LABEL>]` must require a running gateway, generate a single-use pairing code (`>= 128` bits of entropy, `300s` TTL, invalidated on `lens stop`), print the manual code to `stdout`, and—when `--origin` is supplied or a prior bare pairing origin is persisted—print a pairing link built from that bare origin. `--origin` must be a bare origin (`https://` for cross-browser parity including macOS Safari and remote phones, or loopback `http://127.0.0.1[:port]` / `http://localhost[:port]` for local checks in Chromium/Firefox; no path beyond optional `/`, no query, no fragment, no userinfo). Invalid origins or stopped gateways must exit non-zero on `stderr` without creating a code.
+`lens deck pair [--origin <ORIGIN>] [--label <LABEL>]` must require a running gateway, generate a single-use pairing code (`>= 128` bits of entropy, `300s` TTL, invalidated on `lens stop`), print the manual code to `stdout`, and—when `--origin` is supplied or a prior bare pairing origin is persisted—print a pairing link built from that bare origin. `--origin` must be a bare origin (`https://` for remote devices and full browser parity, or loopback `http://127.0.0.1[:port]` / `http://localhost[:port]` for local checks in secure-context browsers; no path beyond optional `/`, no query, no fragment, no userinfo). Invalid origins or stopped gateways must exit non-zero on `stderr` without creating a code.
 
 - Viewing the pairing page (even when opening a link containing the code) must **not** consume the code. Only explicit pairing submission may atomically consume a valid, unexpired code, create an independent paired device session (never persisting raw session credentials), persist `last_pairing_origin` (when `--origin` was used), issue a secure session credential without leaving secrets in URLs, history, or bookmarks, and redirect cleanly to the deck home view.
 - Expired, malformed, unknown, or replayed pairing codes must be denied without issuing a session. Repeated failed pairing attempts must be rate-limited without revealing code validity.
@@ -210,7 +210,7 @@ state "Paired Device Session" as Session {
 
 ### R-DK-4: Calm Installable Mobile Inbox App
 
-The deck must be installable as a standalone (full-screen, no browser chrome) web app on Android Chrome and desktop, carrying zero secrets in public install metadata, and must display a calm offline notice when the host is unreachable without reload loops.
+The deck must be installable as a standalone (full-screen, no browser chrome) web app on mobile and desktop, carrying zero secrets in public install metadata, and must display a calm offline notice when the host is unreachable without reload loops.
 
 - **Private data never cached offline:** Authenticated deck views, card payloads, review comments, and worktree file contents must **never** be persisted in offline browser storage—only unauthenticated public app-shell assets (install metadata, icons, and the offline notice) may be retained offline.
 - Lens must never request notification permissions, display badges, register Web Push, or load external CDNs.
