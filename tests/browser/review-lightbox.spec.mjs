@@ -90,6 +90,14 @@ async function openFileFromSidebar(page, filePath) {
   await expect(page.locator("#review-file-title")).toHaveText(filePath);
 }
 
+async function dispatchWheel(stage, init) {
+  return stage.evaluate((el, wheelInit) => {
+    const event = new WheelEvent("wheel", { bubbles: true, cancelable: true, ...wheelInit });
+    el.dispatchEvent(event);
+    return event.defaultPrevented;
+  }, init);
+}
+
 test("narrow_viewport_diagrams_and_wide_math_then_render_inline_with_contained_math_scroll", async ({
   page,
   reviewFixture,
@@ -458,7 +466,7 @@ test("zoomed_wide_diagram_with_single_axis_overflow_then_clamps_fitting_axis_to_
   await expect(canvas).toHaveAttribute("data-pan-y", "0");
 });
 
-test("lightbox_wheel_and_backdrop_click_then_zoom_pan_reset_and_close", async ({
+test("lightbox_fit_scale_wheel_and_ctrl_pinch_then_suppresses_scroll_and_zooms_proportionally", async ({
   page,
   reviewFixture,
 }) => {
@@ -477,21 +485,13 @@ test("lightbox_wheel_and_backdrop_click_then_zoom_pan_reset_and_close", async ({
   await expect(dialog).toBeVisible();
   await expect(zoomReadout).toHaveText("100%");
 
-  const fitWheelPrevented = await stage.evaluate((el) => {
-    const event = new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaX: 60, deltaY: 40 });
-    el.dispatchEvent(event);
-    return event.defaultPrevented;
-  });
+  const fitWheelPrevented = await dispatchWheel(stage, { deltaX: 60, deltaY: 40 });
   expect(fitWheelPrevented).toBe(true);
   await expect(canvas).toHaveAttribute("data-zoom-scale", "1");
   await expect(canvas).toHaveAttribute("data-pan-x", "0");
   await expect(canvas).toHaveAttribute("data-pan-y", "0");
 
-  const smallPinchPrevented = await stage.evaluate((el) => {
-    const event = new WheelEvent("wheel", { bubbles: true, cancelable: true, ctrlKey: true, deltaY: -2 });
-    el.dispatchEvent(event);
-    return event.defaultPrevented;
-  });
+  const smallPinchPrevented = await dispatchWheel(stage, { ctrlKey: true, deltaY: -2 });
   expect(smallPinchPrevented).toBe(true);
   const smallPinchScale = Number(await canvas.getAttribute("data-zoom-scale"));
   expect(smallPinchScale).toBeGreaterThan(1);
@@ -500,37 +500,47 @@ test("lightbox_wheel_and_backdrop_click_then_zoom_pan_reset_and_close", async ({
   await dialog.locator("[data-lightbox-reset]").click();
   await expect(canvas).toHaveAttribute("data-zoom-scale", "1");
 
-  const singleZoomPrevented = await stage.evaluate((el) => {
-    const event = new WheelEvent("wheel", { bubbles: true, cancelable: true, ctrlKey: true, deltaY: -100 });
-    el.dispatchEvent(event);
-    return event.defaultPrevented;
-  });
+  const singleZoomPrevented = await dispatchWheel(stage, { ctrlKey: true, deltaY: -100 });
   expect(singleZoomPrevented).toBe(true);
   expect(Number(await canvas.getAttribute("data-zoom-scale"))).toBeCloseTo(1.25, 2);
 
-  await stage.evaluate((el) => {
-    for (let i = 0; i < 3; i += 1) {
-      el.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, ctrlKey: true, deltaY: -100 }));
-    }
-  });
+  for (let i = 0; i < 3; i += 1) {
+    await dispatchWheel(stage, { ctrlKey: true, deltaY: -100 });
+  }
   const zoomedInScale = Number(await canvas.getAttribute("data-zoom-scale"));
   expect(zoomedInScale).toBeGreaterThan(2);
 
-  const zoomOutPrevented = await stage.evaluate((el) => {
-    const event = new WheelEvent("wheel", { bubbles: true, cancelable: true, ctrlKey: true, deltaY: 100 });
-    el.dispatchEvent(event);
-    return event.defaultPrevented;
-  });
+  const zoomOutPrevented = await dispatchWheel(stage, { ctrlKey: true, deltaY: 100 });
   expect(zoomOutPrevented).toBe(true);
   const zoomedOutScale = Number(await canvas.getAttribute("data-zoom-scale"));
   expect(zoomedOutScale).toBeLessThan(zoomedInScale);
   expect(zoomedOutScale).toBeGreaterThan(1);
+});
 
-  const panWheelPrevented = await stage.evaluate((el) => {
-    const event = new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaX: 60, deltaY: 40 });
-    el.dispatchEvent(event);
-    return event.defaultPrevented;
-  });
+test("zoomed_lightbox_wheel_pixel_and_line_deltas_then_pans_in_expected_direction", async ({
+  page,
+  reviewFixture,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(reviewFixture.session.url);
+  await openFileFromSidebar(page, "docs/requirements/visuals.md");
+
+  const mermaidSvg = page.locator('#review-document .mermaid-target svg[data-diagram-ready="1"]');
+  await expect(mermaidSvg).toBeVisible();
+  await mermaidSvg.click();
+
+  const dialog = page.locator('[role="dialog"][aria-modal="true"]');
+  const stage = page.locator("[data-lightbox-stage]");
+  const canvas = page.locator("[data-lightbox-canvas]");
+  const zoomReadout = page.locator("[data-lightbox-zoom]");
+  await expect(dialog).toBeVisible();
+
+  for (let i = 0; i < 4; i += 1) {
+    await dispatchWheel(stage, { ctrlKey: true, deltaY: -100 });
+  }
+  expect(Number(await canvas.getAttribute("data-zoom-scale"))).toBeGreaterThan(2);
+
+  const panWheelPrevented = await dispatchWheel(stage, { deltaX: 60, deltaY: 40 });
   expect(panWheelPrevented).toBe(true);
   const wheelPanX = Number(await canvas.getAttribute("data-pan-x"));
   const wheelPanY = Number(await canvas.getAttribute("data-pan-y"));
@@ -538,27 +548,17 @@ test("lightbox_wheel_and_backdrop_click_then_zoom_pan_reset_and_close", async ({
   expect(wheelPanY).toBeLessThanOrEqual(0);
   expect(wheelPanX < 0 || wheelPanY < 0).toBe(true);
 
-  const linePanPrevented = await stage.evaluate((el) => {
-    const event = new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaMode: 1, deltaX: 3 });
-    el.dispatchEvent(event);
-    return event.defaultPrevented;
-  });
+  const linePanPrevented = await dispatchWheel(stage, { deltaMode: 1, deltaX: 3 });
   expect(linePanPrevented).toBe(true);
   const linePanX = Number(await canvas.getAttribute("data-pan-x"));
   expect(linePanX - wheelPanX).toBe(-48);
 
-  await stage.evaluate((el) => {
-    for (let i = 0; i < 6; i += 1) {
-      el.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, ctrlKey: true, deltaY: -100 }));
-    }
-  });
+  for (let i = 0; i < 6; i += 1) {
+    await dispatchWheel(stage, { ctrlKey: true, deltaY: -100 });
+  }
   expect(Number(await canvas.getAttribute("data-zoom-scale"))).toBe(6);
   const linePanYBefore = Number(await canvas.getAttribute("data-pan-y"));
-  const linePanYPrevented = await stage.evaluate((el) => {
-    const event = new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaMode: 1, deltaY: 3 });
-    el.dispatchEvent(event);
-    return event.defaultPrevented;
-  });
+  const linePanYPrevented = await dispatchWheel(stage, { deltaMode: 1, deltaY: 3 });
   expect(linePanYPrevented).toBe(true);
   const linePanYAfter = Number(await canvas.getAttribute("data-pan-y"));
   expect(linePanYAfter - linePanYBefore).toBe(-48);
@@ -568,6 +568,24 @@ test("lightbox_wheel_and_backdrop_click_then_zoom_pan_reset_and_close", async ({
   await expect(canvas).toHaveAttribute("data-zoom-scale", "1");
   await expect(canvas).toHaveAttribute("data-pan-x", "0");
   await expect(canvas).toHaveAttribute("data-pan-y", "0");
+});
+
+test("zoomed_lightbox_backdrop_click_then_closes_without_drag", async ({
+  page,
+  reviewFixture,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(reviewFixture.session.url);
+  await openFileFromSidebar(page, "docs/requirements/visuals.md");
+
+  const mermaidSvg = page.locator('#review-document .mermaid-target svg[data-diagram-ready="1"]');
+  await expect(mermaidSvg).toBeVisible();
+  await mermaidSvg.click();
+
+  const dialog = page.locator('[role="dialog"][aria-modal="true"]');
+  const stage = page.locator("[data-lightbox-stage]");
+  const canvas = page.locator("[data-lightbox-canvas]");
+  await expect(dialog).toBeVisible();
 
   await dialog.locator("[data-lightbox-zoom-in]").click();
   expect(Number(await canvas.getAttribute("data-zoom-scale"))).toBeGreaterThan(1);

@@ -19,6 +19,13 @@ interface LightboxOverlay {
   canvas: HTMLDivElement;
 }
 
+interface ReparentedImage {
+  img: HTMLImageElement;
+  placeholder: HTMLSpanElement;
+  savedStyleCssText: string;
+  savedDraggableAttr: string | null;
+}
+
 interface PointerPoint {
   x: number;
   y: number;
@@ -51,15 +58,14 @@ const MAX_SCALE = 6;
 const ZOOM_STEP = 1.25;
 const STAGE_PADDING = 24;
 const DRAG_THRESHOLD_PX = 3;
+const WHEEL_LINE_PX = 16;
+const WHEEL_ZOOM_NOTCH_PX = 100;
 
 let activeRoot: HTMLElement | null = null;
 let observer: MutationObserver | null = null;
 let overlay: LightboxOverlay | null = null;
 let activeTrigger: DiagramElement | null = null;
-let activeKind = '';
-let placeholder: HTMLSpanElement | null = null;
-let savedStyleCssText = '';
-let savedDraggableAttr: string | null = null;
+let reparentedImage: ReparentedImage | null = null;
 let intrinsicWidth = 600;
 let intrinsicHeight = 400;
 let baseWidth = 600;
@@ -67,6 +73,7 @@ let baseHeight = 400;
 let scale = 1;
 let tx = 0;
 let ty = 0;
+let isPannable = false;
 let isOpen = false;
 let didDrag = false;
 let pointerDownOnBackdrop = false;
@@ -215,12 +222,68 @@ function getStageAvailability(): LightboxSize {
 
 function normalizeWheelDeltas(event: WheelEvent, avail: LightboxSize): PointerPoint {
   if (event.deltaMode === WheelEvent.DOM_DELTA_LINE) {
-    return { x: event.deltaX * 16, y: event.deltaY * 16 };
+    return { x: event.deltaX * WHEEL_LINE_PX, y: event.deltaY * WHEEL_LINE_PX };
   }
   if (event.deltaMode === WheelEvent.DOM_DELTA_PAGE) {
     return { x: event.deltaX * avail.width, y: event.deltaY * avail.height };
   }
   return { x: event.deltaX, y: event.deltaY };
+}
+
+function setDraggingState(stage: HTMLDivElement, active: boolean): void {
+  if (active) {
+    stage.dataset.dragging = '1';
+  } else {
+    delete stage.dataset.dragging;
+  }
+}
+
+function mountImage(
+  img: HTMLImageElement,
+  canvas: HTMLDivElement,
+): { session: ReparentedImage; width: number; height: number } {
+  const rect = img.getBoundingClientRect();
+  const width = img.naturalWidth || rect.width || 600;
+  const height = img.naturalHeight || rect.height || 400;
+  const savedStyleCssText = img.style.cssText;
+  const savedDraggableAttr = img.getAttribute('draggable');
+  img.setAttribute('draggable', 'false');
+  const placeholder = document.createElement('span');
+  placeholder.className = 'review-lightbox-placeholder';
+  placeholder.setAttribute('aria-hidden', 'true');
+  if (rect.width > 0) placeholder.style.width = `${rect.width}px`;
+  if (rect.height > 0) placeholder.style.height = `${rect.height}px`;
+  if (img.parentNode) {
+    img.parentNode.insertBefore(placeholder, img);
+  }
+  img.style.width = '100%';
+  img.style.height = '100%';
+  img.style.maxWidth = 'none';
+  img.style.maxHeight = 'none';
+  img.style.display = 'block';
+  img.style.objectFit = 'contain';
+  canvas.appendChild(img);
+  clearTriggerPresentation(img);
+  return {
+    session: { img, placeholder, savedStyleCssText, savedDraggableAttr },
+    width,
+    height,
+  };
+}
+
+function restoreImage(session: ReparentedImage, canvas: HTMLDivElement): void {
+  const { img, placeholder, savedStyleCssText, savedDraggableAttr } = session;
+  if (placeholder.parentNode) {
+    placeholder.parentNode.replaceChild(img, placeholder);
+  } else if (img.parentNode === canvas) {
+    img.remove();
+  }
+  img.style.cssText = savedStyleCssText;
+  if (savedDraggableAttr === null) {
+    img.removeAttribute('draggable');
+  } else {
+    img.setAttribute('draggable', savedDraggableAttr);
+  }
 }
 
 function clampPan(avail: LightboxSize): boolean {
@@ -238,7 +301,7 @@ function clampPan(avail: LightboxSize): boolean {
 
 function applyTransform(avail: LightboxSize = getStageAvailability()): void {
   if (!overlay) return;
-  const isPannable = clampPan(avail);
+  isPannable = clampPan(avail);
   const roundedX = Math.round(tx);
   const roundedY = Math.round(ty);
   const roundedScale = Number(scale.toFixed(4));
@@ -246,7 +309,7 @@ function applyTransform(avail: LightboxSize = getStageAvailability()): void {
     overlay.stage.dataset.pannable = '1';
   } else {
     delete overlay.stage.dataset.pannable;
-    delete overlay.stage.dataset.dragging;
+    setDraggingState(overlay.stage, false);
   }
   overlay.canvas.style.transform = `translate3d(${roundedX}px, ${roundedY}px, 0) scale(${roundedScale})`;
   overlay.canvas.dataset.zoomScale = String(roundedScale);
@@ -289,6 +352,19 @@ function getTwoPointerMetrics(): TwoPointerMetrics {
   };
 }
 
+function startPinchGesture(): void {
+  const metrics = getTwoPointerMetrics();
+  dragStart = null;
+  pinchState = {
+    startDistance: metrics.distance,
+    startScale: scale,
+    startMidX: metrics.midX,
+    startMidY: metrics.midY,
+    startTx: tx,
+    startTy: ty,
+  };
+}
+
 function handlePointerDown(event: PointerEvent): void {
   if (!isOpen || !overlay) return;
   if (event.pointerType === 'mouse' && event.button !== 0) return;
@@ -303,29 +379,16 @@ function handlePointerDown(event: PointerEvent): void {
     pointerDownOnBackdrop = targetIsBackdrop;
     dragStart = { x: event.clientX, y: event.clientY, tx, ty };
     pinchState = null;
-    if (isPrimaryMouse && overlay.stage.dataset.pannable === '1') {
-      overlay.stage.dataset.dragging = '1';
-    } else {
-      delete overlay.stage.dataset.dragging;
-    }
+    setDraggingState(overlay.stage, isPrimaryMouse && isPannable);
   } else if (activePointers.size === 2) {
     pointerDownOnBackdrop = false;
-    const metrics = getTwoPointerMetrics();
-    dragStart = null;
-    delete overlay.stage.dataset.dragging;
-    pinchState = {
-      startDistance: metrics.distance,
-      startScale: scale,
-      startMidX: metrics.midX,
-      startMidY: metrics.midY,
-      startTx: tx,
-      startTy: ty,
-    };
+    setDraggingState(overlay.stage, false);
+    startPinchGesture();
   } else {
     pointerDownOnBackdrop = false;
     dragStart = null;
     pinchState = null;
-    delete overlay.stage.dataset.dragging;
+    setDraggingState(overlay.stage, false);
   }
   if (typeof overlay.stage.setPointerCapture === 'function') {
     try {
@@ -372,21 +435,21 @@ function handlePointerEnd(event: PointerEvent): void {
   if (activePointers.size < 2) pinchState = null;
   if (activePointers.size === 0) {
     dragStart = null;
-    if (overlay) delete overlay.stage.dataset.dragging;
+    if (overlay) setDraggingState(overlay.stage, false);
   }
 }
 
 function handleWheel(event: WheelEvent): void {
   if (!isOpen || !overlay) return;
   event.preventDefault();
+  const isZoomGesture = event.ctrlKey || event.metaKey;
+  if (isZoomGesture ? event.deltaY === 0 : scale <= 1) return;
   const avail = getStageAvailability();
   const delta = normalizeWheelDeltas(event, avail);
-  if (event.ctrlKey || event.metaKey) {
-    if (delta.y !== 0) {
-      const step = Math.pow(ZOOM_STEP, clamp(-delta.y / 100, -1, 1));
-      setScale(scale * step, avail);
-    }
-  } else if (scale > 1) {
+  if (isZoomGesture) {
+    const step = Math.pow(ZOOM_STEP, clamp(-delta.y / WHEEL_ZOOM_NOTCH_PX, -1, 1));
+    setScale(scale * step, avail);
+  } else {
     tx -= delta.x;
     ty -= delta.y;
     applyTransform(avail);
@@ -410,37 +473,17 @@ function open(triggerEl: DiagramElement): void {
 
   const ui = ensureOverlay();
   const label = resolveDiagramLabel(triggerEl);
-  const tag = triggerEl.tagName.toLowerCase();
 
   activeTrigger = triggerEl;
-  activeKind = tag;
   ui.backdrop.setAttribute('aria-label', label);
   ui.titleEl.textContent = label;
   ui.canvas.replaceChildren();
 
   if (triggerEl instanceof HTMLImageElement) {
-    const rect = triggerEl.getBoundingClientRect();
-    intrinsicWidth = triggerEl.naturalWidth || rect.width || 600;
-    intrinsicHeight = triggerEl.naturalHeight || rect.height || 400;
-    savedStyleCssText = triggerEl.style.cssText;
-    savedDraggableAttr = triggerEl.getAttribute('draggable');
-    triggerEl.setAttribute('draggable', 'false');
-    placeholder = document.createElement('span');
-    placeholder.className = 'review-lightbox-placeholder';
-    placeholder.setAttribute('aria-hidden', 'true');
-    if (rect.width > 0) placeholder.style.width = `${rect.width}px`;
-    if (rect.height > 0) placeholder.style.height = `${rect.height}px`;
-    if (triggerEl.parentNode) {
-      triggerEl.parentNode.insertBefore(placeholder, triggerEl);
-    }
-    triggerEl.style.width = '100%';
-    triggerEl.style.height = '100%';
-    triggerEl.style.maxWidth = 'none';
-    triggerEl.style.maxHeight = 'none';
-    triggerEl.style.display = 'block';
-    triggerEl.style.objectFit = 'contain';
-    ui.canvas.appendChild(triggerEl);
-    clearTriggerPresentation(triggerEl);
+    const mounted = mountImage(triggerEl, ui.canvas);
+    reparentedImage = mounted.session;
+    intrinsicWidth = mounted.width;
+    intrinsicHeight = mounted.height;
   } else {
     const size = measureSvgIntrinsicSize(triggerEl);
     intrinsicWidth = size.width;
@@ -479,33 +522,19 @@ function close(): void {
   pinchState = null;
   didDrag = false;
   pointerDownOnBackdrop = false;
-  delete overlay.stage.dataset.dragging;
+  isPannable = false;
+  setDraggingState(overlay.stage, false);
   delete overlay.stage.dataset.pannable;
   overlay.backdrop.hidden = true;
 
   const triggerToFocus = activeTrigger;
-  if (activeKind === 'img' && activeTrigger) {
-    if (placeholder && placeholder.parentNode) {
-      placeholder.parentNode.replaceChild(activeTrigger, placeholder);
-    } else if (activeTrigger.parentNode === overlay.canvas) {
-      activeTrigger.remove();
-    }
-    activeTrigger.style.cssText = savedStyleCssText;
-    if (activeTrigger instanceof HTMLImageElement) {
-      if (savedDraggableAttr === null) {
-        activeTrigger.removeAttribute('draggable');
-      } else {
-        activeTrigger.setAttribute('draggable', savedDraggableAttr);
-      }
-    }
+  if (reparentedImage) {
+    restoreImage(reparentedImage, overlay.canvas);
+    reparentedImage = null;
   }
 
   overlay.canvas.replaceChildren();
   activeTrigger = null;
-  activeKind = '';
-  placeholder = null;
-  savedStyleCssText = '';
-  savedDraggableAttr = null;
 
   if (triggerToFocus && triggerToFocus.isConnected) {
     syncTrigger(triggerToFocus, isInsideOverlay);
