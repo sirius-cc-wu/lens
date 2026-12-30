@@ -145,6 +145,7 @@
   var activeKind = "";
   var placeholder = null;
   var savedStyleCssText = "";
+  var savedDraggableAttr = null;
   var intrinsicWidth = 600;
   var intrinsicHeight = 400;
   var baseWidth = 600;
@@ -253,6 +254,9 @@
         close();
       }
     });
+    stage.addEventListener("dragstart", (event) => {
+      event.preventDefault();
+    });
     stage.addEventListener("pointerdown", handlePointerDown);
     stage.addEventListener("pointermove", handlePointerMove);
     stage.addEventListener("pointerup", handlePointerEnd);
@@ -271,24 +275,39 @@
       height: Math.max(1, rect.height - STAGE_PADDING * 2)
     };
   }
-  function clampPan() {
+  function normalizeWheelDeltas(event, avail) {
+    if (event.deltaMode === WheelEvent.DOM_DELTA_LINE) {
+      return { x: event.deltaX * 16, y: event.deltaY * 16 };
+    }
+    if (event.deltaMode === WheelEvent.DOM_DELTA_PAGE) {
+      return { x: event.deltaX * avail.width, y: event.deltaY * avail.height };
+    }
+    return { x: event.deltaX, y: event.deltaY };
+  }
+  function clampPan(avail) {
     if (scale <= 1) {
       tx = 0;
       ty = 0;
-      return;
+      return false;
     }
-    const avail = getStageAvailability();
-    const maxPanX = Math.max(baseWidth * (scale - 1) * 0.5, (baseWidth * scale - avail.width) * 0.5);
-    const maxPanY = Math.max(baseHeight * (scale - 1) * 0.5, (baseHeight * scale - avail.height) * 0.5);
+    const maxPanX = Math.max(0, (baseWidth * scale - avail.width) * 0.5);
+    const maxPanY = Math.max(0, (baseHeight * scale - avail.height) * 0.5);
     tx = clamp(tx, -maxPanX, maxPanX);
     ty = clamp(ty, -maxPanY, maxPanY);
+    return maxPanX > 0 || maxPanY > 0;
   }
-  function applyTransform() {
+  function applyTransform(avail = getStageAvailability()) {
     if (!overlay) return;
-    clampPan();
+    const isPannable = clampPan(avail);
     const roundedX = Math.round(tx);
     const roundedY = Math.round(ty);
     const roundedScale = Number(scale.toFixed(4));
+    if (isPannable) {
+      overlay.stage.dataset.pannable = "1";
+    } else {
+      delete overlay.stage.dataset.pannable;
+      delete overlay.stage.dataset.dragging;
+    }
     overlay.canvas.style.transform = `translate3d(${roundedX}px, ${roundedY}px, 0) scale(${roundedScale})`;
     overlay.canvas.dataset.zoomScale = String(roundedScale);
     overlay.canvas.dataset.panX = String(roundedX);
@@ -303,11 +322,11 @@
     baseHeight = Math.max(1, Math.round(intrinsicHeight * fitRatio));
     overlay.canvas.style.width = `${baseWidth}px`;
     overlay.canvas.style.height = `${baseHeight}px`;
-    applyTransform();
+    applyTransform(avail);
   }
-  function setScale(nextScale) {
+  function setScale(nextScale, avail) {
     scale = clamp(nextScale, MIN_SCALE, MAX_SCALE);
-    applyTransform();
+    applyTransform(avail);
   }
   function resetTransform() {
     scale = 1;
@@ -328,17 +347,27 @@
   function handlePointerDown(event) {
     if (!isOpen || !overlay) return;
     if (event.pointerType === "mouse" && event.button !== 0) return;
+    const isPrimaryMouse = event.pointerType === "mouse";
     const targetIsBackdrop = event.target === overlay.backdrop || event.target === overlay.stage;
+    if (isPrimaryMouse && (scale > 1 || !targetIsBackdrop)) {
+      event.preventDefault();
+    }
     activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
     if (activePointers.size === 1) {
       didDrag = false;
       pointerDownOnBackdrop = targetIsBackdrop;
       dragStart = { x: event.clientX, y: event.clientY, tx, ty };
       pinchState = null;
+      if (isPrimaryMouse && overlay.stage.dataset.pannable === "1") {
+        overlay.stage.dataset.dragging = "1";
+      } else {
+        delete overlay.stage.dataset.dragging;
+      }
     } else if (activePointers.size === 2) {
       pointerDownOnBackdrop = false;
       const metrics = getTwoPointerMetrics();
       dragStart = null;
+      delete overlay.stage.dataset.dragging;
       pinchState = {
         startDistance: metrics.distance,
         startScale: scale,
@@ -351,6 +380,7 @@
       pointerDownOnBackdrop = false;
       dragStart = null;
       pinchState = null;
+      delete overlay.stage.dataset.dragging;
     }
     if (typeof overlay.stage.setPointerCapture === "function") {
       try {
@@ -395,7 +425,26 @@
       }
     }
     if (activePointers.size < 2) pinchState = null;
-    if (activePointers.size === 0) dragStart = null;
+    if (activePointers.size === 0) {
+      dragStart = null;
+      if (overlay) delete overlay.stage.dataset.dragging;
+    }
+  }
+  function handleWheel(event) {
+    if (!isOpen || !overlay) return;
+    event.preventDefault();
+    const avail = getStageAvailability();
+    const delta = normalizeWheelDeltas(event, avail);
+    if (event.ctrlKey || event.metaKey) {
+      if (delta.y !== 0) {
+        const step = Math.pow(ZOOM_STEP, clamp(-delta.y / 100, -1, 1));
+        setScale(scale * step, avail);
+      }
+    } else if (scale > 1) {
+      tx -= delta.x;
+      ty -= delta.y;
+      applyTransform(avail);
+    }
   }
   function handleEscapeKeydown(event) {
     if (event.key !== "Escape" || !isOpen) return;
@@ -422,6 +471,8 @@
       intrinsicWidth = triggerEl.naturalWidth || rect.width || 600;
       intrinsicHeight = triggerEl.naturalHeight || rect.height || 400;
       savedStyleCssText = triggerEl.style.cssText;
+      savedDraggableAttr = triggerEl.getAttribute("draggable");
+      triggerEl.setAttribute("draggable", "false");
       placeholder = document.createElement("span");
       placeholder.className = "review-lightbox-placeholder";
       placeholder.setAttribute("aria-hidden", "true");
@@ -452,6 +503,7 @@
     isOpen = true;
     ui.backdrop.hidden = false;
     document.addEventListener("keydown", handleEscapeKeydown, true);
+    ui.backdrop.addEventListener("wheel", handleWheel, { passive: false });
     window.addEventListener("resize", handleViewportChange, { passive: true });
     window.addEventListener("orientationchange", handleViewportChange, { passive: true });
     refit();
@@ -461,6 +513,7 @@
     if (!isOpen || !overlay) return;
     isOpen = false;
     document.removeEventListener("keydown", handleEscapeKeydown, true);
+    overlay.backdrop.removeEventListener("wheel", handleWheel);
     window.removeEventListener("resize", handleViewportChange);
     window.removeEventListener("orientationchange", handleViewportChange);
     activePointers.clear();
@@ -468,6 +521,8 @@
     pinchState = null;
     didDrag = false;
     pointerDownOnBackdrop = false;
+    delete overlay.stage.dataset.dragging;
+    delete overlay.stage.dataset.pannable;
     overlay.backdrop.hidden = true;
     const triggerToFocus = activeTrigger;
     if (activeKind === "img" && activeTrigger) {
@@ -477,12 +532,20 @@
         activeTrigger.remove();
       }
       activeTrigger.style.cssText = savedStyleCssText;
+      if (activeTrigger instanceof HTMLImageElement) {
+        if (savedDraggableAttr === null) {
+          activeTrigger.removeAttribute("draggable");
+        } else {
+          activeTrigger.setAttribute("draggable", savedDraggableAttr);
+        }
+      }
     }
     overlay.canvas.replaceChildren();
     activeTrigger = null;
     activeKind = "";
     placeholder = null;
     savedStyleCssText = "";
+    savedDraggableAttr = null;
     if (triggerToFocus && triggerToFocus.isConnected) {
       syncTrigger(triggerToFocus, isInsideOverlay);
       if (typeof triggerToFocus.focus === "function") {
