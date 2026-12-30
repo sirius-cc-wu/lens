@@ -750,8 +750,8 @@ mod tests {
         assert!(document.html.contains(
             r#"<section class="review-section" data-section-key="[[&quot;Top&quot;,&quot;Next&quot;],0]" data-section-state="reviewed" data-heading-level="2">"#
         ));
-        assert!(document.html.contains("<h2>Note</h2>"));
-        let note_pos = document.html.find("<h2>Note</h2>").unwrap();
+        assert!(document.html.contains(r#"<h2 id="note">Note</h2>"#));
+        let note_pos = document.html.find(r#"<h2 id="note">Note</h2>"#).unwrap();
         let next_section_pos = document
             .html
             .find(r#"data-section-key="[[&quot;Top&quot;,&quot;Next&quot;],0]""#)

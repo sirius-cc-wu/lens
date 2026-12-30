@@ -1,6 +1,10 @@
-use std::{collections::BTreeSet, fmt::Write as _, path::Path};
+use std::{
+    collections::{BTreeSet, HashMap, HashSet},
+    fmt::Write as _,
+    path::Path,
+};
 
-use pulldown_cmark::{html, CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{html, CodeBlockKind, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd};
 use serde_yaml::{Mapping, Value};
 
 use crate::source_link::{encode_route_path, normalize_relative_link, SourceLinkResolver};
@@ -95,6 +99,8 @@ pub(crate) fn render_markdown_with_hooks(
     let mut image_depth: usize = 0;
     let mut container_depth: usize = 0;
     let mut heading_index: usize = 0;
+    let mut used_heading_ids = HeadingIdRegistry::default();
+    let mut active_heading: Option<(usize, String)> = None;
     let (preamble_open, mut active_close) = match preamble_wrapper {
         Some((open, close)) => (Some(open), Some(close)),
         None => (None, None),
@@ -127,6 +133,17 @@ pub(crate) fn render_markdown_with_hooks(
                 _ => {}
             }
             continue;
+        }
+
+        if let Some((_, ref mut heading_text)) = active_heading {
+            match &event {
+                Event::Text(text)
+                | Event::Code(text)
+                | Event::InlineMath(text)
+                | Event::DisplayMath(text) => heading_text.push_str(text),
+                Event::SoftBreak | Event::HardBreak => heading_text.push(' '),
+                _ => {}
+            }
         }
 
         match event {
@@ -237,6 +254,15 @@ pub(crate) fn render_markdown_with_hooks(
                     classes,
                     attrs: Vec::new(),
                 }));
+                active_heading = Some((events.len() - 1, String::new()));
+            }
+            Event::End(TagEnd::Heading(level)) => {
+                if let Some((start_idx, heading_text)) = active_heading.take() {
+                    if let Some(Event::Start(Tag::Heading { id, .. })) = events.get_mut(start_idx) {
+                        *id = allocate_heading_id(&mut used_heading_ids, id.take(), &heading_text);
+                    }
+                }
+                events.push(Event::End(TagEnd::Heading(level)));
             }
             Event::Html(value) | Event::InlineHtml(value) => events.push(Event::Text(value)),
             event => events.push(event),
@@ -256,6 +282,60 @@ pub(crate) fn render_markdown_with_hooks(
     };
     html::push_html(&mut html, events.into_iter());
     RenderedDocument { html, diagrams }
+}
+
+#[derive(Default)]
+struct HeadingIdRegistry {
+    emitted: HashSet<String>,
+    base_counts: HashMap<String, usize>,
+}
+
+fn gfm_heading_slug(text: &str) -> String {
+    let mut slug = String::with_capacity(text.len());
+    for ch in text.chars() {
+        for lc in ch.to_lowercase() {
+            if lc == ' ' {
+                slug.push('-');
+            } else if lc.is_alphanumeric() || lc == '-' || lc == '_' {
+                slug.push(lc);
+            }
+        }
+    }
+    slug
+}
+
+fn allocate_heading_id<'a>(
+    registry: &mut HeadingIdRegistry,
+    explicit_id: Option<CowStr<'a>>,
+    heading_text: &str,
+) -> Option<CowStr<'a>> {
+    if let Some(raw) = explicit_id {
+        let key = raw.as_ref().to_owned();
+        registry.emitted.insert(key.clone());
+        registry.base_counts.entry(key).or_insert(1);
+        return Some(raw);
+    }
+
+    let base = gfm_heading_slug(heading_text);
+    if base.is_empty() {
+        return None;
+    }
+
+    let mut suffix = *registry.base_counts.get(&base).unwrap_or(&0);
+    let candidate = loop {
+        let candidate = if suffix == 0 {
+            base.clone()
+        } else {
+            format!("{base}-{suffix}")
+        };
+        suffix += 1;
+        if !registry.emitted.contains(&candidate) {
+            break candidate;
+        }
+    };
+    registry.base_counts.insert(base, suffix);
+    registry.emitted.insert(candidate.clone());
+    Some(CowStr::Boxed(candidate.into_boxed_str()))
 }
 
 struct Frontmatter<'a> {
@@ -1036,7 +1116,7 @@ mod tests {
             .contains("<th scope=\"row\">title</th><td>Lens guide</td>"));
         assert!(document.html.contains("<li>rust</li>"));
         assert!(document.html.contains(">audience</dt><dd>maintainers</dd>"));
-        assert!(document.html.contains("<h1>Guide</h1>"));
+        assert!(document.html.contains("<h1 id=\"guide\">Guide</h1>"));
         assert!(!document.html.contains("<hr"));
     }
 
@@ -1052,7 +1132,7 @@ mod tests {
         assert!(document
             .html
             .contains("<th scope=\"row\">title</th><td colspan=\"3\">Alternate delimiter</td>"));
-        assert!(document.html.contains("<h1>Guide</h1>"));
+        assert!(document.html.contains("<h1 id=\"guide\">Guide</h1>"));
         assert!(!document.html.contains("<p>title: Alternate delimiter</p>"));
     }
 
@@ -1070,7 +1150,7 @@ mod tests {
         assert!(document
             .html
             .contains("Fix the YAML between the opening and closing delimiters."));
-        assert!(document.html.contains("<h1>Guide</h1>"));
+        assert!(document.html.contains("<h1 id=\"guide\">Guide</h1>"));
     }
 
     #[test]
@@ -1102,7 +1182,7 @@ mod tests {
             .html
             .contains("A closing `---` or `...` delimiter is required."));
         assert!(document.html.contains("title: Unclosed metadata"));
-        assert!(document.html.contains("<h1>Guide</h1>"));
+        assert!(document.html.contains("<h1 id=\"guide\">Guide</h1>"));
     }
 
     #[test]
@@ -1304,7 +1384,7 @@ mod tests {
         assert!(!document.html.contains("style"));
         assert!(!document.html.contains("data-diagram"));
         assert!(!document.html.contains("href"));
-        assert!(document.html.contains("<h1>Title</h1>"));
+        assert!(document.html.contains("<h1 id=\"title\">Title</h1>"));
     }
 
     #[test]
@@ -1560,7 +1640,7 @@ mod tests {
 
         // Assert
         assert!(document.html.contains(
-            r#"<h1>Chapter <span class="math-inline" data-math-inline>1</span>: <span class="math-inline" data-math-inline>x + y</span></h1>"#
+            r#"<h1 id="chapter-1-x--y">Chapter <span class="math-inline" data-math-inline>1</span>: <span class="math-inline" data-math-inline>x + y</span></h1>"#
         ));
     }
 
@@ -1592,9 +1672,9 @@ mod tests {
         let document = render_test(markdown, 0, "document.md", &BTreeSet::new());
 
         // Assert
-        assert!(document
-            .html
-            .contains(r#"<h1>Heading <span class="math-inline" data-math-inline>h</span></h1>"#));
+        assert!(document.html.contains(
+            r#"<h1 id="heading-h">Heading <span class="math-inline" data-math-inline>h</span></h1>"#
+        ));
         assert!(document.html.contains(
             r#"<a href="https://example.com"><span class="math-inline" data-math-inline>l</span></a>"#
         ));
@@ -2001,6 +2081,65 @@ mod tests {
         let (fm_unclosed, body_unclosed) = super::split_frontmatter_body(unclosed);
         assert_eq!(fm_unclosed, "");
         assert_eq!(body_unclosed, unclosed);
+    }
+
+    #[test]
+    fn heading_with_em_dash_and_parentheses_then_emits_github_compatible_slug_id() {
+        let markdown = concat!(
+            "## R1 — Host identity\n\n",
+            "### E20 (R8, R10) — Claude escalation never auto-selects Fable or host CLI\n\n",
+            "#### `final_code`\n",
+        );
+
+        let document = render_test(markdown, 0, "document.md", &BTreeSet::new());
+
+        assert!(document
+            .html
+            .contains(r#"<h2 id="r1--host-identity">R1 — Host identity</h2>"#));
+        assert!(document.html.contains(
+            r#"<h3 id="e20-r8-r10--claude-escalation-never-auto-selects-fable-or-host-cli">E20 (R8, R10) — Claude escalation never auto-selects Fable or host CLI</h3>"#
+        ));
+        assert!(document
+            .html
+            .contains(r#"<h4 id="final_code"><code>final_code</code></h4>"#));
+    }
+
+    #[test]
+    fn duplicate_headings_then_appends_incrementing_numeric_suffix() {
+        let markdown = "# Overview\n\n## Overview\n\n### Overview\n";
+
+        let document = render_test(markdown, 0, "document.md", &BTreeSet::new());
+
+        assert!(document.html.contains(r#"<h1 id="overview">Overview</h1>"#));
+        assert!(document
+            .html
+            .contains(r#"<h2 id="overview-1">Overview</h2>"#));
+        assert!(document
+            .html
+            .contains(r#"<h3 id="overview-2">Overview</h3>"#));
+    }
+
+    #[test]
+    fn explicit_heading_id_then_preserves_explicit_id_and_avoids_collision() {
+        let markdown = "# First {#foo-1}\n\n# Foo\n\n# Foo\n\n# Bar {#bar}\n\n# Bar\n";
+
+        let document = render_test(markdown, 0, "document.md", &BTreeSet::new());
+
+        assert!(document.html.contains(r#"<h1 id="foo-1">First</h1>"#));
+        assert!(document.html.contains(r#"<h1 id="foo">Foo</h1>"#));
+        assert!(document.html.contains(r#"<h1 id="foo-2">Foo</h1>"#));
+        assert!(document.html.contains(r#"<h1 id="bar">Bar</h1>"#));
+        assert!(document.html.contains(r#"<h1 id="bar-1">Bar</h1>"#));
+    }
+
+    #[test]
+    fn punctuation_only_heading_then_omits_id_attribute() {
+        let markdown = "# ???\n\n## —\n";
+
+        let document = render_test(markdown, 0, "document.md", &BTreeSet::new());
+
+        assert!(document.html.contains("<h1>???</h1>"));
+        assert!(document.html.contains("<h2>—</h2>"));
     }
 
     fn temporary_source_link_root(name: &str) -> PathBuf {
