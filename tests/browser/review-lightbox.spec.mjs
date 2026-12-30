@@ -373,6 +373,7 @@ test("zoomed_plantuml_image_mouse_drag_on_desktop_then_pans_without_native_drag_
   await expect(plantUmlImg).toBeVisible();
   const initialDraggable = await plantUmlImg.evaluate((el) => el.draggable);
   expect(initialDraggable).toBe(true);
+  expect(await plantUmlImg.getAttribute("draggable")).toBeNull();
 
   await plantUmlImg.click();
   const dialog = page.locator('[role="dialog"][aria-modal="true"]');
@@ -402,7 +403,8 @@ test("zoomed_plantuml_image_mouse_drag_on_desktop_then_pans_without_native_drag_
   const pannedY = Number(await canvas.getAttribute("data-pan-y"));
   await page.mouse.up();
   expect(await stage.getAttribute("data-dragging")).toBeNull();
-  expect(pannedX !== 0 || pannedY !== 0).toBe(true);
+  expect(pannedX).toBeGreaterThan(0);
+  expect(pannedY).toBeGreaterThan(0);
   await expect(dialog).toBeVisible();
 
   await dialog.locator("[data-lightbox-close]").click();
@@ -410,6 +412,7 @@ test("zoomed_plantuml_image_mouse_drag_on_desktop_then_pans_without_native_drag_
   expect(await stage.getAttribute("data-pannable")).toBeNull();
   expect(await stage.getAttribute("data-dragging")).toBeNull();
   expect(await plantUmlImg.evaluate((el) => el.draggable)).toBe(initialDraggable);
+  expect(await plantUmlImg.getAttribute("draggable")).toBeNull();
 });
 
 test("zoomed_wide_diagram_with_single_axis_overflow_then_clamps_fitting_axis_to_zero", async ({
@@ -474,38 +477,100 @@ test("lightbox_wheel_and_backdrop_click_then_zoom_pan_reset_and_close", async ({
   await expect(dialog).toBeVisible();
   await expect(zoomReadout).toHaveText("100%");
 
-  const stageBox = await stage.boundingBox();
-  const centerX = stageBox.x + stageBox.width / 2;
-  const centerY = stageBox.y + stageBox.height / 2;
-  await page.mouse.move(centerX, centerY);
+  const fitWheelPrevented = await stage.evaluate((el) => {
+    const event = new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaX: 60, deltaY: 40 });
+    el.dispatchEvent(event);
+    return event.defaultPrevented;
+  });
+  expect(fitWheelPrevented).toBe(true);
+  await expect(canvas).toHaveAttribute("data-zoom-scale", "1");
+  await expect(canvas).toHaveAttribute("data-pan-x", "0");
+  await expect(canvas).toHaveAttribute("data-pan-y", "0");
+
+  const smallPinchPrevented = await stage.evaluate((el) => {
+    const event = new WheelEvent("wheel", { bubbles: true, cancelable: true, ctrlKey: true, deltaY: -2 });
+    el.dispatchEvent(event);
+    return event.defaultPrevented;
+  });
+  expect(smallPinchPrevented).toBe(true);
+  const smallPinchScale = Number(await canvas.getAttribute("data-zoom-scale"));
+  expect(smallPinchScale).toBeGreaterThan(1);
+  expect(smallPinchScale).toBeLessThan(1.05);
+
+  await dialog.locator("[data-lightbox-reset]").click();
+  await expect(canvas).toHaveAttribute("data-zoom-scale", "1");
+
+  const singleZoomPrevented = await stage.evaluate((el) => {
+    const event = new WheelEvent("wheel", { bubbles: true, cancelable: true, ctrlKey: true, deltaY: -100 });
+    el.dispatchEvent(event);
+    return event.defaultPrevented;
+  });
+  expect(singleZoomPrevented).toBe(true);
+  expect(Number(await canvas.getAttribute("data-zoom-scale"))).toBeCloseTo(1.25, 2);
 
   await stage.evaluate((el) => {
-    for (let i = 0; i < 4; i += 1) {
+    for (let i = 0; i < 3; i += 1) {
       el.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, ctrlKey: true, deltaY: -100 }));
     }
   });
   const zoomedInScale = Number(await canvas.getAttribute("data-zoom-scale"));
-  expect(zoomedInScale).toBeGreaterThan(1);
+  expect(zoomedInScale).toBeGreaterThan(2);
 
-  await stage.evaluate((el) => {
-    el.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, ctrlKey: true, deltaY: 100 }));
+  const zoomOutPrevented = await stage.evaluate((el) => {
+    const event = new WheelEvent("wheel", { bubbles: true, cancelable: true, ctrlKey: true, deltaY: 100 });
+    el.dispatchEvent(event);
+    return event.defaultPrevented;
   });
+  expect(zoomOutPrevented).toBe(true);
   const zoomedOutScale = Number(await canvas.getAttribute("data-zoom-scale"));
   expect(zoomedOutScale).toBeLessThan(zoomedInScale);
   expect(zoomedOutScale).toBeGreaterThan(1);
 
-  await stage.evaluate((el) => {
-    el.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaX: 80, deltaY: 60 }));
+  const panWheelPrevented = await stage.evaluate((el) => {
+    const event = new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaX: 60, deltaY: 40 });
+    el.dispatchEvent(event);
+    return event.defaultPrevented;
   });
+  expect(panWheelPrevented).toBe(true);
   const wheelPanX = Number(await canvas.getAttribute("data-pan-x"));
   const wheelPanY = Number(await canvas.getAttribute("data-pan-y"));
-  expect(wheelPanX !== 0 || wheelPanY !== 0).toBe(true);
+  expect(wheelPanX).toBeLessThanOrEqual(0);
+  expect(wheelPanY).toBeLessThanOrEqual(0);
+  expect(wheelPanX < 0 || wheelPanY < 0).toBe(true);
+
+  const linePanPrevented = await stage.evaluate((el) => {
+    const event = new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaMode: 1, deltaX: 3 });
+    el.dispatchEvent(event);
+    return event.defaultPrevented;
+  });
+  expect(linePanPrevented).toBe(true);
+  const linePanX = Number(await canvas.getAttribute("data-pan-x"));
+  expect(linePanX - wheelPanX).toBe(-48);
+
+  await stage.evaluate((el) => {
+    for (let i = 0; i < 6; i += 1) {
+      el.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, ctrlKey: true, deltaY: -100 }));
+    }
+  });
+  expect(Number(await canvas.getAttribute("data-zoom-scale"))).toBe(6);
+  const linePanYBefore = Number(await canvas.getAttribute("data-pan-y"));
+  const linePanYPrevented = await stage.evaluate((el) => {
+    const event = new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaMode: 1, deltaY: 3 });
+    el.dispatchEvent(event);
+    return event.defaultPrevented;
+  });
+  expect(linePanYPrevented).toBe(true);
+  const linePanYAfter = Number(await canvas.getAttribute("data-pan-y"));
+  expect(linePanYAfter - linePanYBefore).toBe(-48);
 
   await dialog.locator("[data-lightbox-reset]").click();
   await expect(zoomReadout).toHaveText("100%");
   await expect(canvas).toHaveAttribute("data-zoom-scale", "1");
   await expect(canvas).toHaveAttribute("data-pan-x", "0");
   await expect(canvas).toHaveAttribute("data-pan-y", "0");
+
+  await dialog.locator("[data-lightbox-zoom-in]").click();
+  expect(Number(await canvas.getAttribute("data-zoom-scale"))).toBeGreaterThan(1);
 
   await stage.click({ position: { x: 10, y: 10 } });
   await expect(dialog).toBeHidden();
