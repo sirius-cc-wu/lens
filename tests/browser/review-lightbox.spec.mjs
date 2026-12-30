@@ -49,6 +49,16 @@ const STANDALONE_PUML = [
   "",
 ].join("\n");
 
+const WIDE_DIAGRAM_SPEC = [
+  "# Wide Diagram",
+  "",
+  "```mermaid",
+  "flowchart LR",
+  "  A[Client] --> B[Edge] --> C[Gateway] --> D[Auth] --> E[Router] --> F[Service] --> G[Cache] --> H[Store]",
+  "```",
+  "",
+].join("\n");
+
 const test = base.extend({
   reviewFixture: async ({}, use) => {
     const fixture = await startReviewFixture({
@@ -59,6 +69,7 @@ const test = base.extend({
       featureFiles: {
         "docs/requirements/visuals.md": RICH_DIAGRAM_SPEC,
         "docs/requirements/broken.md": INVALID_DIAGRAM_SPEC,
+        "docs/requirements/wide.md": WIDE_DIAGRAM_SPEC,
         "diagrams/flow.puml": STANDALONE_PUML,
       },
     });
@@ -348,4 +359,154 @@ test("failed_plantuml_and_mermaid_renders_then_keep_error_disclosure_and_never_o
   await expect(sources.nth(0)).not.toHaveAttribute("open", "");
   await expect(sources.nth(1)).not.toHaveAttribute("open", "");
   await expect(page.locator('[role="dialog"]:visible')).toHaveCount(0);
+});
+
+test("zoomed_plantuml_image_mouse_drag_on_desktop_then_pans_without_native_drag_and_restores_draggable", async ({
+  page,
+  reviewFixture,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(reviewFixture.session.url);
+  await openFileFromSidebar(page, "docs/requirements/visuals.md");
+
+  const plantUmlImg = page.locator('#review-document img[data-diagram][data-diagram-ready="1"]');
+  await expect(plantUmlImg).toBeVisible();
+  const initialDraggable = await plantUmlImg.evaluate((el) => el.draggable);
+  expect(initialDraggable).toBe(true);
+
+  await plantUmlImg.click();
+  const dialog = page.locator('[role="dialog"][aria-modal="true"]');
+  const stage = page.locator("[data-lightbox-stage]");
+  const canvas = page.locator("[data-lightbox-canvas]");
+  const zoomInBtn = dialog.locator("[data-lightbox-zoom-in]");
+  await expect(dialog).toBeVisible();
+
+  const modalImg = canvas.locator("img[data-diagram]");
+  await expect(modalImg).toBeVisible();
+  expect(await modalImg.evaluate((el) => el.draggable)).toBe(false);
+  expect(await stage.getAttribute("data-pannable")).toBeNull();
+
+  for (let i = 0; i < 4; i += 1) {
+    await zoomInBtn.click();
+  }
+  await expect(stage).toHaveAttribute("data-pannable", "1");
+
+  const imgBox = await modalImg.boundingBox();
+  const startX = imgBox.x + imgBox.width / 2;
+  const startY = imgBox.y + imgBox.height / 2;
+  await page.mouse.move(startX, startY);
+  await page.mouse.down();
+  await expect(stage).toHaveAttribute("data-dragging", "1");
+  await page.mouse.move(startX + 120, startY + 90, { steps: 6 });
+  const pannedX = Number(await canvas.getAttribute("data-pan-x"));
+  const pannedY = Number(await canvas.getAttribute("data-pan-y"));
+  await page.mouse.up();
+  expect(await stage.getAttribute("data-dragging")).toBeNull();
+  expect(pannedX !== 0 || pannedY !== 0).toBe(true);
+  await expect(dialog).toBeVisible();
+
+  await dialog.locator("[data-lightbox-close]").click();
+  await expect(dialog).toBeHidden();
+  expect(await stage.getAttribute("data-pannable")).toBeNull();
+  expect(await stage.getAttribute("data-dragging")).toBeNull();
+  expect(await plantUmlImg.evaluate((el) => el.draggable)).toBe(initialDraggable);
+});
+
+test("zoomed_wide_diagram_with_single_axis_overflow_then_clamps_fitting_axis_to_zero", async ({
+  page,
+  reviewFixture,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(reviewFixture.session.url);
+  await openFileFromSidebar(page, "docs/requirements/wide.md");
+
+  const mermaidSvg = page.locator('#review-document .mermaid-target svg[data-diagram-ready="1"]');
+  await expect(mermaidSvg).toBeVisible();
+  await mermaidSvg.click();
+
+  const dialog = page.locator('[role="dialog"][aria-modal="true"]');
+  const stage = page.locator("[data-lightbox-stage]");
+  const canvas = page.locator("[data-lightbox-canvas]");
+  await expect(dialog).toBeVisible();
+
+  await dialog.locator("[data-lightbox-zoom-in]").click();
+  await expect(stage).toHaveAttribute("data-pannable", "1");
+
+  const overflow = await page.evaluate(() => {
+    const stageRect = document.querySelector("[data-lightbox-stage]").getBoundingClientRect();
+    const canvasEl = document.querySelector("[data-lightbox-canvas]");
+    const canvasRect = canvasEl.getBoundingClientRect();
+    return {
+      overflowsX: canvasRect.width > stageRect.width - 48,
+      overflowsY: canvasRect.height > stageRect.height - 48,
+    };
+  });
+  expect(overflow).toEqual({ overflowsX: true, overflowsY: false });
+
+  const stageBox = await stage.boundingBox();
+  const centerX = stageBox.x + stageBox.width / 2;
+  const centerY = stageBox.y + stageBox.height / 2;
+  await page.mouse.move(centerX, centerY);
+  await page.mouse.down();
+  await page.mouse.move(centerX + 140, centerY + 140, { steps: 6 });
+  await page.mouse.up();
+
+  expect(Number(await canvas.getAttribute("data-pan-x"))).toBeGreaterThan(0);
+  await expect(canvas).toHaveAttribute("data-pan-y", "0");
+});
+
+test("lightbox_wheel_and_backdrop_click_then_zoom_pan_reset_and_close", async ({
+  page,
+  reviewFixture,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(reviewFixture.session.url);
+  await openFileFromSidebar(page, "docs/requirements/visuals.md");
+
+  const mermaidSvg = page.locator('#review-document .mermaid-target svg[data-diagram-ready="1"]');
+  await expect(mermaidSvg).toBeVisible();
+  await mermaidSvg.click();
+
+  const dialog = page.locator('[role="dialog"][aria-modal="true"]');
+  const stage = page.locator("[data-lightbox-stage]");
+  const canvas = page.locator("[data-lightbox-canvas]");
+  const zoomReadout = page.locator("[data-lightbox-zoom]");
+  await expect(dialog).toBeVisible();
+  await expect(zoomReadout).toHaveText("100%");
+
+  const stageBox = await stage.boundingBox();
+  const centerX = stageBox.x + stageBox.width / 2;
+  const centerY = stageBox.y + stageBox.height / 2;
+  await page.mouse.move(centerX, centerY);
+
+  await stage.evaluate((el) => {
+    for (let i = 0; i < 4; i += 1) {
+      el.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, ctrlKey: true, deltaY: -100 }));
+    }
+  });
+  const zoomedInScale = Number(await canvas.getAttribute("data-zoom-scale"));
+  expect(zoomedInScale).toBeGreaterThan(1);
+
+  await stage.evaluate((el) => {
+    el.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, ctrlKey: true, deltaY: 100 }));
+  });
+  const zoomedOutScale = Number(await canvas.getAttribute("data-zoom-scale"));
+  expect(zoomedOutScale).toBeLessThan(zoomedInScale);
+  expect(zoomedOutScale).toBeGreaterThan(1);
+
+  await stage.evaluate((el) => {
+    el.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaX: 80, deltaY: 60 }));
+  });
+  const wheelPanX = Number(await canvas.getAttribute("data-pan-x"));
+  const wheelPanY = Number(await canvas.getAttribute("data-pan-y"));
+  expect(wheelPanX !== 0 || wheelPanY !== 0).toBe(true);
+
+  await dialog.locator("[data-lightbox-reset]").click();
+  await expect(zoomReadout).toHaveText("100%");
+  await expect(canvas).toHaveAttribute("data-zoom-scale", "1");
+  await expect(canvas).toHaveAttribute("data-pan-x", "0");
+  await expect(canvas).toHaveAttribute("data-pan-y", "0");
+
+  await stage.click({ position: { x: 10, y: 10 } });
+  await expect(dialog).toBeHidden();
 });

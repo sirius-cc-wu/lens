@@ -59,6 +59,7 @@ let activeTrigger: DiagramElement | null = null;
 let activeKind = '';
 let placeholder: HTMLSpanElement | null = null;
 let savedStyleCssText = '';
+let savedDraggable = true;
 let intrinsicWidth = 600;
 let intrinsicHeight = 400;
 let baseWidth = 600;
@@ -187,6 +188,9 @@ function buildOverlay(): LightboxOverlay {
     }
   });
 
+  stage.addEventListener('dragstart', (event: DragEvent) => {
+    event.preventDefault();
+  });
   stage.addEventListener('pointerdown', handlePointerDown);
   stage.addEventListener('pointermove', handlePointerMove);
   stage.addEventListener('pointerup', handlePointerEnd);
@@ -216,8 +220,8 @@ function clampPan(): void {
     return;
   }
   const avail = getStageAvailability();
-  const maxPanX = Math.max(baseWidth * (scale - 1) * 0.5, (baseWidth * scale - avail.width) * 0.5);
-  const maxPanY = Math.max(baseHeight * (scale - 1) * 0.5, (baseHeight * scale - avail.height) * 0.5);
+  const maxPanX = Math.max(0, (baseWidth * scale - avail.width) * 0.5);
+  const maxPanY = Math.max(0, (baseHeight * scale - avail.height) * 0.5);
   tx = clamp(tx, -maxPanX, maxPanX);
   ty = clamp(ty, -maxPanY, maxPanY);
 }
@@ -228,6 +232,14 @@ function applyTransform(): void {
   const roundedX = Math.round(tx);
   const roundedY = Math.round(ty);
   const roundedScale = Number(scale.toFixed(4));
+  const avail = getStageAvailability();
+  const isPannable = scale > 1 && (baseWidth * scale > avail.width || baseHeight * scale > avail.height);
+  if (isPannable) {
+    overlay.stage.dataset.pannable = '1';
+  } else {
+    delete overlay.stage.dataset.pannable;
+    delete overlay.stage.dataset.dragging;
+  }
   overlay.canvas.style.transform = `translate3d(${roundedX}px, ${roundedY}px, 0) scale(${roundedScale})`;
   overlay.canvas.dataset.zoomScale = String(roundedScale);
   overlay.canvas.dataset.panX = String(roundedX);
@@ -273,16 +285,25 @@ function handlePointerDown(event: PointerEvent): void {
   if (!isOpen || !overlay) return;
   if (event.pointerType === 'mouse' && event.button !== 0) return;
   const targetIsBackdrop = event.target === overlay.backdrop || event.target === overlay.stage;
+  if (event.pointerType === 'mouse' && event.button === 0 && (scale > 1 || !targetIsBackdrop)) {
+    event.preventDefault();
+  }
   activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
   if (activePointers.size === 1) {
     didDrag = false;
     pointerDownOnBackdrop = targetIsBackdrop;
     dragStart = { x: event.clientX, y: event.clientY, tx, ty };
     pinchState = null;
+    if (event.pointerType === 'mouse' && event.button === 0 && overlay.stage.dataset.pannable === '1') {
+      overlay.stage.dataset.dragging = '1';
+    } else {
+      delete overlay.stage.dataset.dragging;
+    }
   } else if (activePointers.size === 2) {
     pointerDownOnBackdrop = false;
     const metrics = getTwoPointerMetrics();
     dragStart = null;
+    delete overlay.stage.dataset.dragging;
     pinchState = {
       startDistance: metrics.distance,
       startScale: scale,
@@ -295,6 +316,7 @@ function handlePointerDown(event: PointerEvent): void {
     pointerDownOnBackdrop = false;
     dragStart = null;
     pinchState = null;
+    delete overlay.stage.dataset.dragging;
   }
   if (typeof overlay.stage.setPointerCapture === 'function') {
     try {
@@ -339,7 +361,24 @@ function handlePointerEnd(event: PointerEvent): void {
     } catch {}
   }
   if (activePointers.size < 2) pinchState = null;
-  if (activePointers.size === 0) dragStart = null;
+  if (activePointers.size === 0) {
+    dragStart = null;
+    if (overlay) delete overlay.stage.dataset.dragging;
+  }
+}
+
+function handleWheel(event: WheelEvent): void {
+  if (!isOpen || !overlay) return;
+  event.preventDefault();
+  if (event.ctrlKey || event.metaKey) {
+    if (event.deltaY !== 0) {
+      setScale(scale * (event.deltaY < 0 ? ZOOM_STEP : 1 / ZOOM_STEP));
+    }
+  } else if (scale > 1) {
+    tx -= event.deltaX;
+    ty -= event.deltaY;
+    applyTransform();
+  }
 }
 
 function handleEscapeKeydown(event: KeyboardEvent): void {
@@ -372,6 +411,8 @@ function open(triggerEl: DiagramElement): void {
     intrinsicWidth = triggerEl.naturalWidth || rect.width || 600;
     intrinsicHeight = triggerEl.naturalHeight || rect.height || 400;
     savedStyleCssText = triggerEl.style.cssText;
+    savedDraggable = triggerEl.draggable;
+    triggerEl.draggable = false;
     placeholder = document.createElement('span');
     placeholder.className = 'review-lightbox-placeholder';
     placeholder.setAttribute('aria-hidden', 'true');
@@ -404,6 +445,7 @@ function open(triggerEl: DiagramElement): void {
   ui.backdrop.hidden = false;
 
   document.addEventListener('keydown', handleEscapeKeydown, true);
+  ui.backdrop.addEventListener('wheel', handleWheel, { passive: false });
   window.addEventListener('resize', handleViewportChange, { passive: true });
   window.addEventListener('orientationchange', handleViewportChange, { passive: true });
 
@@ -416,6 +458,7 @@ function close(): void {
   isOpen = false;
 
   document.removeEventListener('keydown', handleEscapeKeydown, true);
+  overlay.backdrop.removeEventListener('wheel', handleWheel);
   window.removeEventListener('resize', handleViewportChange);
   window.removeEventListener('orientationchange', handleViewportChange);
 
@@ -424,6 +467,8 @@ function close(): void {
   pinchState = null;
   didDrag = false;
   pointerDownOnBackdrop = false;
+  delete overlay.stage.dataset.dragging;
+  delete overlay.stage.dataset.pannable;
   overlay.backdrop.hidden = true;
 
   const triggerToFocus = activeTrigger;
@@ -434,6 +479,9 @@ function close(): void {
       activeTrigger.remove();
     }
     activeTrigger.style.cssText = savedStyleCssText;
+    if (activeTrigger instanceof HTMLImageElement) {
+      activeTrigger.draggable = savedDraggable;
+    }
   }
 
   overlay.canvas.replaceChildren();
@@ -441,6 +489,7 @@ function close(): void {
   activeKind = '';
   placeholder = null;
   savedStyleCssText = '';
+  savedDraggable = true;
 
   if (triggerToFocus && triggerToFocus.isConnected) {
     syncTrigger(triggerToFocus, isInsideOverlay);

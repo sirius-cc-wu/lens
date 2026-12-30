@@ -179,6 +179,8 @@ section.review-section, .review-document h1, .review-document h2, .review-docume
 .review-lightbox-btn { padding: .3rem .65rem; border: 1px solid #8f897d; border-radius: 3px; background: #fffdf8; color: #1d2826; font-family: system-ui, sans-serif; font-size: .8rem; font-weight: 600; cursor: pointer; }
 .review-lightbox-btn:focus-visible { outline: 3px solid #f4c27a; outline-offset: 2px; }
 .review-lightbox-stage { flex: 1 1 auto; min-height: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; padding: 24px; touch-action: none; user-select: none; }
+.review-lightbox-stage[data-pannable="1"] { cursor: grab; }
+.review-lightbox-stage[data-dragging="1"] { cursor: grabbing; }
 .review-lightbox-canvas { display: flex; align-items: center; justify-content: center; flex: none; background: #fffdf8; border-radius: 4px; box-shadow: 0 12px 36px rgba(0, 0, 0, .4); transform-origin: center center; will-change: transform; }
 .review-lightbox-canvas img, .review-lightbox-canvas svg { display: block; width: 100%; height: 100%; max-width: none; max-height: none; }
 @media (max-height: 500px) {
