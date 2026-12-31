@@ -3,9 +3,10 @@ type: "Design System"
 title: "Lens Visual Design System"
 description: "Defines Lens's warm editorial paper color tokens, typography scale, spacing, semantic badges, responsive layout rules, and mobile PWA component grammar across viewer, review workbench, and deck surfaces."
 id: "UI-DESIGN-SYSTEM"
-status: "proposed"
+status: "accepted"
 tags: [ui, design-system, tokens, accessibility, pwa, lens]
 generated: { by: "agent/thinker", at: "2026-12-30T08:45:00+08:00" }
+verified: { by: "human:sirius", at: "2027-01-01T02:54:00+08:00" }
 ---
 
 # Lens Visual Design System
