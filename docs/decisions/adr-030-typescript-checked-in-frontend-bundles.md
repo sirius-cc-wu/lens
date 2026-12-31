@@ -1,12 +1,18 @@
 ---
 type: "Architecture Decision"
 title: "ADR-030: Strict Vanilla TypeScript Frontend with Checked-In Static Bundles"
-description: "Author new deck PWA frontend code in strict Vanilla TypeScript compiled into checked-in static bundles under src/viewer/assets/ so Rust builds stay zero-Node, migrating review scripts before card-mount parameterization."
+description: "Author all frontend modules under web/src/**/*.ts in strict Vanilla TypeScript compiled into checked-in JavaScript bundles under src/viewer/assets/ so Cargo builds remain zero-Node with CI anti-drift enforcement."
 id: "ADR-030"
-status: "draft"
-date: "2026-12-28"
+status: "accepted"
+date: "2027-01-01"
 tags: [architecture, decision, frontend, typescript, build, zero-node]
-generated: { by: "agent/thinker", at: "2026-12-28T19:20:00+08:00" }
+generated: { by: "agent/thinker", at: "2027-01-01T03:20:00+08:00" }
+verified: { by: "process:gate-1", at: "2027-01-01T03:28:00+08:00" }
+sources:
+  - "../requirements/worktree-deck.md"
+  - "https://github.com/sirius-cc-wu/lens/pull/53"
+  - "https://github.com/sirius-cc-wu/lens/pull/55"
+  - "https://github.com/sirius-cc-wu/lens/pull/56"
 ---
 
 # ADR-030: Strict Vanilla TypeScript Frontend with Checked-In Static Bundles
@@ -18,9 +24,9 @@ The deck gateway introduces a mobile PWA, live SSE reconciliation, and parameter
 ## Decision
 
 1. New deck PWA frontend modules must be authored in strict Vanilla TypeScript (`web/src/**/*.ts`, `strict: true`) with zero frontend framework runtime dependency.
-2. `tsc --noEmit` and `esbuild` must compile frontend sources into checked-in static bundles under `src/viewer/assets/` so Rust builds embed assets solely via `include_str!` with zero Node.js dependency at `cargo build` or `cargo install --locked` time.
-3. Continuous integration must run an anti-drift check verifying checked-in bundles under `src/viewer/assets/` match the compiled output of `web/src/**/*.ts`.
-4. Existing review workbench JavaScript modules must migrate into strict TypeScript before parameterizing `/cards/<id>/...` base-path routing and cookie authentication.
+2. `tsc --noEmit` and `esbuild` must compile authored frontend sources into checked-in JavaScript bundles under `src/viewer/assets/` so Rust builds embed text assets via `include_str!` (and binary static assets such as icons via `include_bytes!`) with zero Node.js dependency at `cargo build` or `cargo install --locked` time.
+3. Continuous integration must run an anti-drift check verifying checked-in authored JavaScript bundles under `src/viewer/assets/` match the compiled output of `web/src/**/*.ts` (excluding vendored third-party libraries and stylesheets).
+4. All authored frontend modules under `web/src/**/*.ts` (viewer, review workbench, and deck PWA) must maintain strict TypeScript compilation and clean modular boundaries so `/cards/<id>/...` parameterization and future UI extensions remain type-checked end-to-end.
 
 ## Consequences
 
@@ -29,5 +35,6 @@ The deck gateway introduces a mobile PWA, live SSE reconciliation, and parameter
 
 ## Trace
 
-- Affected subsystems: deck PWA frontend, review workbench frontend assets, CI verification workflow
+- Affected subsystems: viewer frontend, review workbench frontend assets, deck PWA frontend, CI verification workflow
 - Requirements / source: [`REQ-WORKTREE-DECK`](../requirements/worktree-deck.md)
+- Implementation evidence: PR #53 (`54234f9`, toolchain and viewer TS migration), PR #55 (`bd9d061`, review workbench TS migration), PR #56 (`1adc843`, modular TS decomposition)
