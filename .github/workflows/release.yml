@@ -4,12 +4,14 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
   verify-tag:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -31,6 +33,7 @@ jobs:
 
   package:
     needs: verify-tag
+    if: ${{ !cancelled() && (needs.verify-tag.result == 'success' || needs.verify-tag.result == 'skipped') }}
     strategy:
       fail-fast: false
       matrix:
@@ -39,6 +42,8 @@ jobs:
             target: x86_64-unknown-linux-gnu
           - runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
           - runner: macos-15-intel
             target: x86_64-apple-darwin
     runs-on: ${{ matrix.runner }}
@@ -49,9 +54,37 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+      - name: Install musl toolchain
+        if: endsWith(matrix.target, '-linux-musl')
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools musl-dev
       - name: Package native archive
         shell: bash
-        run: scripts/package-release.sh --target "${{ matrix.target }}" --output dist
+        run: |
+          if [[ "${{ matrix.target }}" == *-linux-musl ]]; then
+            export CC_aarch64_unknown_linux_musl=musl-gcc
+            export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc
+            export RUSTFLAGS="-C target-feature=+crt-static"
+          fi
+          scripts/package-release.sh --target "${{ matrix.target }}" --output dist
+      - name: Verify static musl binary
+        if: endsWith(matrix.target, '-linux-musl')
+        shell: bash
+        run: |
+          binary="target/${{ matrix.target }}/release/lens"
+          file_output="$(file "$binary")"
+          printf '%s\n' "$file_output"
+          if [[ "$file_output" == *"dynamically linked"* ]]; then
+            echo "Expected statically linked binary for ${{ matrix.target }}" >&2
+            exit 1
+          fi
+          if ldd "$binary" 2>&1 | grep -qE '=>|libc\.so'; then
+            echo "Unexpected dynamic library dependency in ${{ matrix.target }}" >&2
+            ldd "$binary" || true
+            exit 1
+          fi
       - name: Upload release artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -61,6 +94,7 @@ jobs:
 
   publish:
     needs: package
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - name: Download release artifacts
